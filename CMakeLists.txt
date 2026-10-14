@@ -27,7 +27,7 @@ function(xcode_define_schema new_schema)
 endfunction()
 
 project (AAMP)
-set(CMAKE_CXX_STANDARD 14)
+set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Werror=format -Wno-multichar -Wno-non-virtual-dtor -Wno-psabi")
@@ -335,6 +335,7 @@ set(LIBAAMP_SOURCES
 	dash/utils/Path.cpp
 	AampMPDDownloader.cpp AampMPDDownloader.h
 	AampMPDParseHelper.cpp AampMPDParseHelper.h
+	AampMPDTailTrim.cpp AampMPDTailTrim.h
 	AampMPDUtils.cpp AampMPDUtils.h
 	ElementaryProcessor.cpp ElementaryProcessor.h
 	AampStreamSinkManager.cpp AampStreamSinkManager.h
@@ -501,6 +502,7 @@ install(FILES
 	AampDRMLicPreFetcherInterface.h
 	AampMPDDownloader.h
 	AampMPDParseHelper.h
+	AampMPDTailTrim.h
 	AampMPDPeriodInfo.h
 	AampLLDASHData.h
 	AampTSBSessionManager.h
