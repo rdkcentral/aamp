@@ -4959,6 +4959,55 @@ bool PrivateInstanceAAMP::IsAsyncTuneAbortRequired(const char* manifestUrl, cons
 }
 
 /**
+ * @brief Stop stream abstraction and perform stream cleanup.
+ */
+void PrivateInstanceAAMP::StopStream(ContentType contentType, bool disableDownloads)
+{
+	auto streamStopStartTime = NOW_STEADY_TS_MS;
+	{
+		std::lock_guard<std::recursive_mutex> streamLock(mStreamLock);
+		// The stream is looked up under the lock instead of being passed in, so a stop that was
+		// requested earlier never uses a stream that another teardown has already deleted.
+		StreamAbstractionAAMP *stream = mpStreamAbstractionAAMP;
+		if (!stream)
+		{
+			AAMPLOG_WARN("TeardownStream: StreamAbstraction already stopped by another teardown, skipping");
+			return;
+		}
+		stream->StopUnderflowMonitor();
+		stream->Stop(disableDownloads);
+
+		if (contentType == ContentType_HDMIIN || contentType == ContentType_COMPOSITEIN || !IsLocalAAMPTsb())
+		{
+			mpStreamAbstractionAAMP = NULL;
+		}
+
+		if(contentType == ContentType_HDMIIN)
+		{
+			StreamAbstractionAAMP_HDMIIN::ResetInstance();
+		}
+		else if(contentType == ContentType_COMPOSITEIN)
+		{
+			StreamAbstractionAAMP_COMPOSITEIN::ResetInstance();
+		}
+		else if(!IsLocalAAMPTsb())
+		{
+			delete stream;
+		}
+	}
+	AAMPLOG_WARN("TeardownStream: StreamAbstraction stop and cleanup took %u ms",
+		(unsigned int)(NOW_STEADY_TS_MS - streamStopStartTime));
+}
+
+/**
+ * @brief Get mutex used to serialize DRM teardown across stop paths.
+ */
+std::mutex& PrivateInstanceAAMP::GetDRMTeardownMutex()
+{
+	return mDRMTeardownLock;
+}
+
+/**
  * @brief Terminate the stream
  */
 void PrivateInstanceAAMP::TeardownStream(bool newTune, bool disableDownloads)
@@ -5016,33 +5065,53 @@ void PrivateInstanceAAMP::TeardownStream(bool newTune, bool disableDownloads)
 	UnblockWaitForDiscontinuityProcessToComplete();
 	ResetTrackDiscontinuityIgnoredStatus();
 	lock.unlock();
+
+	// Only the full stop (downloads being disabled, i.e. Stop()) may run the stream stop in parallel with the sink stop,
+	// and only when enabled by config. The direct Rialto sink's stop resets its shared pipeline pointer, which the
+	// stream stop also reads (via StopTrackInjection), so the two must not overlap there.
+	const bool waitForStop = !(disableDownloads && ISCONFIGSET_PRIV(eAAMPConfig_AsyncStreamStop) && !UsingRialto());
+
+	// Asynchronous stream stop thread; joined below before this function returns
+	std::thread streamStopThread;
+
+	bool streamPresent = false;
+	ContentType contentType = mContentType;
+	// Using StreamLock to make sure this is not interfering with GetFile() from PreCachePlaylistDownloadTask
 	if (mpStreamAbstractionAAMP)
 	{
-		const auto streamAbstractionStopStartMs = NOW_STEADY_TS_MS;
-		// Using StreamLock to make sure this is not interfering with GetFile() from PreCachePlaylistDownloadTask
+		const auto streamStopInjectionStartMs  = NOW_STEADY_TS_MS;
+		AAMPLOG_INFO("TeardownStream: Stopping StreamAbstraction");
 		AcquireStreamLock();
-		mpStreamAbstractionAAMP->Stop(disableDownloads);
-		AAMPLOG_MIL("StreamAbstraction stop took %lld ms", (long long)(NOW_STEADY_TS_MS - streamAbstractionStopStartMs));
-
-		if(mContentType == ContentType_HDMIIN)
+		streamPresent = true;
+		if (!waitForStop)
 		{
-			StreamAbstractionAAMP_HDMIIN::ResetInstance();
-			mpStreamAbstractionAAMP = NULL;
+			mpStreamAbstractionAAMP->StopInjection();
+			AAMPLOG_MIL("StreamAbstraction stop injection took %lld ms", (long long)(NOW_STEADY_TS_MS - streamStopInjectionStartMs));
 		}
-		else if(mContentType == ContentType_COMPOSITEIN)
+	}
+	if (streamPresent)
+	{
+		if (waitForStop)
 		{
-			StreamAbstractionAAMP_COMPOSITEIN::ResetInstance();
-			mpStreamAbstractionAAMP = NULL;
+			StopStream(contentType, disableDownloads);
+			AAMPLOG_INFO("TeardownStream: StreamAbstraction stop and cleanup completed synchronously");
 		}
 		else
 		{
-			if(!IsLocalAAMPTsb())
+			try
 			{
-				SAFE_DELETE(mpStreamAbstractionAAMP);
+				streamStopThread = std::thread(&PrivateInstanceAAMP::StopStream, this,
+					contentType, disableDownloads);
+				AAMPLOG_INFO("TeardownStream: started asynchronous StreamAbstraction stop [%zx]",
+					GetPrintableThreadID(streamStopThread));
+			}
+			catch (const std::exception& e)
+			{
+				AAMPLOG_ERR("TeardownStream: failed to start asynchronous StreamAbstraction stop: %s", e.what());
+				StopStream(contentType, disableDownloads);
 			}
 		}
 		ReleaseStreamLock();
-		AAMPLOG_MIL("Total release time for StreamAbstraction %lld ms", (long long)(NOW_STEADY_TS_MS - streamAbstractionStopStartMs));
 	}
 	m_lastSubClockSyncTime = std::chrono::system_clock::time_point();
 
@@ -5103,6 +5172,10 @@ void PrivateInstanceAAMP::TeardownStream(bool newTune, bool disableDownloads)
 			mbTrackDownloadsBlocked[iTrack] = true;
 		}
 		streamerIsActive = true;
+	}
+	if (streamStopThread.joinable())
+	{
+		streamStopThread.join();
 	}
 	mAdProgressId = "";
 	std::queue<AAMPEventPtr> emptyEvQ;
@@ -7938,8 +8011,11 @@ void PrivateInstanceAAMP::Stop( bool isDestructing )
 	}
 	if(mTSBSessionManager)
 	{
+		auto tsbFlushStartTime = NOW_STEADY_TS_MS;
 		// Clear all the local TSB data
 		mTSBSessionManager->Flush();
+		AAMPLOG_WARN("AAMP Stop: TSB flush took %u ms",
+			(unsigned int)(NOW_STEADY_TS_MS - tsbFlushStartTime));
 	}
 
 	mId3MetadataCache.Reset();
@@ -8021,11 +8097,13 @@ void PrivateInstanceAAMP::Stop( bool isDestructing )
 	if (mDRMLicenseManager)
 	{
 		/** Reset the license fetcher only DRM handle is deleting **/
+		auto drmStopStartTime = NOW_STEADY_TS_MS;
+		std::lock_guard<std::mutex> drmTeardownLock(mDRMTeardownLock);
 		mDRMLicenseManager->Stop();
 
-		// Set Session Manager State to Inactive after StreamSink has been stopped
-		// to avoid any race condition between data still being streamed and DRM session manager
 		mDRMLicenseManager->setSessionMgrState(SessionMgrState::eSESSIONMGR_INACTIVE);
+		drmCleanupMs += (unsigned int)(NOW_STEADY_TS_MS - drmStopStartTime);
+		AAMPLOG_WARN("AAMP Stop: DRM cleanup took %u ms", drmCleanupMs);
 	}
 
 	SAFE_DELETE(mCdaiObject);
@@ -8052,7 +8130,10 @@ void PrivateInstanceAAMP::Stop( bool isDestructing )
 	SetFlushFdsNeededInCurlStore(false);
 	EnableDownloads();
 
+	auto deactivatePlayerStartTime = NOW_STEADY_TS_MS;
 	AampStreamSinkManager::GetInstance().DeactivatePlayer(this, true);
+	AAMPLOG_WARN("AAMP Stop: stream sink manager deactivation took %u ms",
+		(unsigned int)(NOW_STEADY_TS_MS - deactivatePlayerStartTime));
 	unsigned int mLastStopDurationMs = (unsigned)(NOW_STEADY_TS_MS - stopStartTime);
 	AAMPLOG_WARN("AAMP Stop took %u ms; streamLock %u, SetLicenceFetcher %u, Teardown %u",
 		mLastStopDurationMs,
