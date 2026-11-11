@@ -52,6 +52,7 @@
 #include <condition_variable>
 #include <queue>
 #include <algorithm>
+#include <thread>
 #include <glib.h>
 #include <cjson/cJSON.h>
 #include "AampConfig.h"
@@ -781,7 +782,8 @@ public:
 	 * @fn TeardownStream
 	 *
 	 * @param[in] newTune - true if operation is a new tune
-	 * @param[in] disableDownloads - true if downloads need to be disabled
+	 * @param[in] disableDownloads - true if downloads need to be disabled (full stop). With the asyncStreamStop config
+	 *            the stream stop then runs in parallel with the sink stop; it is always joined before returning.
 	 * @return void
 	 */
 	void TeardownStream( bool newTune, bool disableDownloads = false );
@@ -3633,6 +3635,11 @@ public:
 	void ReleaseStreamLock();
 
 	/**
+	 * @brief Get mutex used to serialize DRM teardown across stop paths.
+	 */
+	std::mutex& GetDRMTeardownMutex();
+
+	/**
 	 *  @fn UpdateLiveOffset
 	 *
 	 */
@@ -4397,6 +4404,7 @@ protected:
 	std::recursive_mutex mEventLock; 		/**< lock for operation on mPendingAsyncEvents */
 	int mEventPriority; 			/**< priority for async events */
 	std::recursive_mutex mStreamLock; 		/**< Mutex for accessing mpStreamAbstractionAAMP */
+	std::mutex mDRMTeardownLock;			/**< Serializes DRM cleanup during parallel stop */
 	int mHarvestCountLimit;			/**< Harvest count */
 	int mHarvestConfig;			/**< Harvest config */
 	std::string mAuxAudioLanguage; 		/**< auxiliary audio language */
@@ -4452,6 +4460,16 @@ private:
 	 * @return bool true if async abort is supported for the given format/type
 	 */
 	bool IsAsyncTuneSupportedForType(MediaFormat format, ContentType type) const;
+
+	/**
+	 * @brief Stop the current stream abstraction and perform stream cleanup.
+	 *        Looks up mpStreamAbstractionAAMP under mStreamLock; does nothing if it was already
+	 *        torn down by another thread.
+	 *
+	 * @param[in] contentType       - content type of the stream
+	 * @param[in] disableDownloads  - true to disable downloads while stopping
+	 */
+	void StopStream(ContentType contentType, bool disableDownloads);
 
 	/**
 	 * @brief Play from the start of the TSB
