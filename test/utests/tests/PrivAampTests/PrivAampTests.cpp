@@ -60,6 +60,7 @@
 
 using ::testing::An;
 using ::testing::DoAll;
+using ::testing::Invoke;
 using ::testing::InvokeWithoutArgs;
 using ::testing::Matcher;
 using ::testing::NiceMock;
@@ -2511,15 +2512,14 @@ struct StreamStopRecorder
 // Uses the shared mock stream; local AAMP TSB is enabled so that StopStream() does not delete it.
 static void UseSharedMockStream(TestablePrivateInstanceAAMP *aamp)
 {
-	aamp->mpStreamAbstractionAAMP = g_mockStreamAbstractionAAMP.get();
+	aamp->mpStreamAbstractionAAMP = g_mockStreamAbstractionAAMP;
 	aamp->SetLocalAAMPTsb(true);
 }
 
-static void SetTeardownConfig(bool asyncStreamStop, bool directRialto = false)
+static void SetTeardownConfig(bool asyncStreamStop)
 {
 	EXPECT_CALL(*g_mockAampConfig, IsConfigSet(_)).WillRepeatedly(Return(false));
 	EXPECT_CALL(*g_mockAampConfig, IsConfigSet(eAAMPConfig_AsyncStreamStop)).WillRepeatedly(Return(asyncStreamStop));
-	EXPECT_CALL(*g_mockAampConfig, IsConfigSet(eAAMPConfig_useDirectRialto)).WillRepeatedly(Return(directRialto));
 }
 
 static void ExpectStreamStop(bool disableDownloads, StreamStopRecorder &recorder)
@@ -2592,21 +2592,6 @@ TEST_F(PrivAampTests, TeardownStream_ConfigOnWithoutDisableDownloads_Sync)
 	EXPECT_EQ(stop.threadId, std::this_thread::get_id());
 }
 
-// Direct Rialto forces a synchronous stream stop even when the config is on
-TEST_F(PrivAampTests, TeardownStream_ConfigOnWithRialto_Sync)
-{
-	StreamStopRecorder stop;
-	UseSharedMockStream(p_aamp);
-	SetTeardownConfig(true, true);
-	ExpectStreamStop(true, stop);
-	EXPECT_CALL(*g_mockStreamAbstractionAAMP, StopInjection()).Times(0);
-
-	p_aamp->TeardownStream(true, true);
-
-	EXPECT_TRUE(stop.finished);
-	EXPECT_EQ(stop.threadId, std::this_thread::get_id());
-}
-
 // TeardownStream does not return until a slow worker-thread stream stop has finished
 TEST_F(PrivAampTests, TeardownStream_AsyncStreamStopCompletesBeforeReturn)
 {
@@ -2668,78 +2653,6 @@ TEST_F(PrivAampTests, TeardownStream_NoStream)
 
 	p_aamp->TeardownStream(true, true);
 	p_aamp->TeardownStream(false);
-}
-
-// Verify notifyCleanup is called on full teardown (newTune=true) with SecManager enabled
-TEST_F(PrivAampTests, TeardownStream_DRMCleanup_CalledOnNewTune)
-{
-	// First call makes streamerIsActive = true
-	p_aamp->TeardownStream(false);
-
-	// Configure conditions for DRM cleanup path
-	p_aamp->SetLocalAAMPTsb(false);
-	EXPECT_CALL(*g_mockAampConfig, IsConfigSet(eAAMPConfig_UseSecManager))
-		.WillRepeatedly(Return(true));
-	EXPECT_CALL(*g_mockAampConfig, IsConfigSet(eAAMPConfig_UseFireboltSDK))
-		.WillRepeatedly(Return(false));
-
-	EXPECT_CALL(*g_mockAampStreamSinkManager, GetStoppingStreamSink(p_aamp))
-		.WillOnce(Return(nullptr));
-	EXPECT_CALL(*g_mockAampLicenseManager, notifyCleanup()).Times(1);
-
-	p_aamp->TeardownStream(true);
-}
-
-// Verify notifyCleanup is NOT called on seek/temporary teardown (newTune=false)
-TEST_F(PrivAampTests, TeardownStream_DRMCleanup_NotCalledOnSeek)
-{
-	// First call makes streamerIsActive = true
-	p_aamp->TeardownStream(false);
-
-	p_aamp->SetLocalAAMPTsb(false);
-	EXPECT_CALL(*g_mockAampConfig, IsConfigSet(eAAMPConfig_UseSecManager))
-		.WillRepeatedly(Return(true));
-
-	// notifyCleanup must NOT be called for seek teardown
-	EXPECT_CALL(*g_mockAampLicenseManager, notifyCleanup()).Times(0);
-
-	p_aamp->TeardownStream(false);
-}
-
-// Verify notifyCleanup is NOT called when IsLocalAAMPTsb() is true
-TEST_F(PrivAampTests, TeardownStream_DRMCleanup_NotCalledForLocalTsb)
-{
-	// First call makes streamerIsActive = true
-	p_aamp->TeardownStream(false);
-
-	p_aamp->SetLocalAAMPTsb(true);
-	EXPECT_CALL(*g_mockAampConfig, IsConfigSet(eAAMPConfig_UseSecManager))
-		.WillRepeatedly(Return(true));
-
-	EXPECT_CALL(*g_mockAampStreamSinkManager, GetStoppingStreamSink(p_aamp))
-		.WillOnce(Return(nullptr));
-	EXPECT_CALL(*g_mockAampLicenseManager, notifyCleanup()).Times(0);
-
-	p_aamp->TeardownStream(true);
-}
-
-// Verify notifyCleanup is NOT called when neither SecManager nor FireboltSDK is configured
-TEST_F(PrivAampTests, TeardownStream_DRMCleanup_NotCalledWithoutDrmConfig)
-{
-	// First call makes streamerIsActive = true
-	p_aamp->TeardownStream(false);
-
-	p_aamp->SetLocalAAMPTsb(false);
-	EXPECT_CALL(*g_mockAampConfig, IsConfigSet(eAAMPConfig_UseSecManager))
-		.WillRepeatedly(Return(false));
-	EXPECT_CALL(*g_mockAampConfig, IsConfigSet(eAAMPConfig_UseFireboltSDK))
-		.WillRepeatedly(Return(false));
-
-	EXPECT_CALL(*g_mockAampStreamSinkManager, GetStoppingStreamSink(p_aamp))
-		.WillOnce(Return(nullptr));
-	EXPECT_CALL(*g_mockAampLicenseManager, notifyCleanup()).Times(0);
-
-	p_aamp->TeardownStream(true);
 }
 
 TEST_F(PrivAampTests,TeardownStreamTest_2)

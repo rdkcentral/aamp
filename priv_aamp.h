@@ -4460,7 +4460,7 @@ private:
 	 * @return bool true if async abort is supported for the given format/type
 	 */
 	bool IsAsyncTuneSupportedForType(MediaFormat format, ContentType type) const;
-
+	
 	/**
 	 * @brief Stop the current stream abstraction and perform stream cleanup.
 	 *        Looks up mpStreamAbstractionAAMP under mStreamLock; does nothing if it was already

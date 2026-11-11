@@ -216,7 +216,7 @@ typedef enum
 	eAAMPConfig_EnableChunkInjection,					/**< Config to enable chunk injection for low latency DASH */
 	eAAMPConfig_DisableTTML,					/**< Config to disable/exclude TTML tracks in DASH (default: TTML enabled) */
 	eAAMPConfig_EnableEventProfiling,			/**< Enable event round-trip time profiling (async queue dwell + sync delivery). Default: false */
-	eAAMPConfig_AsyncStreamStop,				/**< Run the stream abstraction stop in parallel with the sink stop during Stop(). Ignored (synchronous) with direct Rialto. Default: false */
+	eAAMPConfig_AsyncStreamStop,				/**< Run the stream abstraction stop in parallel with the sink stop during Stop().Default: true */
 	eAAMPConfig_BoolMaxValue				/**< Max value of bool config always last element */	
 
 } AAMPConfigSettingBool;
