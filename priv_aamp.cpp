@@ -4856,6 +4856,7 @@ bool PrivateInstanceAAMP::GetFile( std::string remoteUrl, AampMediaType mediaTyp
 			}
 			CURL_EASY_SETOPT_LONG(curl, CURLOPT_SSLVERSION, mSupportedTLSVersion);
 
+			context.dlStarted = true;
 			context.fragmentDurationMs = fragmentDurationMs;
 
 			SetCMCDTrackData(mediaType);
