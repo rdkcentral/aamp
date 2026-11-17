@@ -327,6 +327,7 @@ struct CurlCallbackContext
 	long long downloadNowUpdatedTime = -1; /**< Time (ms) of the last LL-DASH ABR progress report; recorded but not currently read */
 	bool dlStarted = false; /**< True until the first LL-DASH speed sample; tells getCurrentContentDownloadSpeed to restart its byte counter */
 	int fragmentDurationMs = -1; /**< Fragment duration (ms) of the request; recorded but not currently read */
+	size_t firstDataBytes = 0; /**< Size of the first body data block, recorded by the write callback together with dataTransferStartTime */
 
 	/**
 	 * @brief Constructor to initialize CurlCallbackContext
@@ -364,6 +365,7 @@ struct CurlCallbackContext
 		// ABR progress report, and dlStarted must be true again so the speed cache restarts its byte counter
 		downloadUpdatedTime = -1;
 		downloadSize = -1;
+		firstDataBytes = 0;
 		downloadNow = -1;
 		downloadNowUpdatedTime = -1;
 		dlStarted = true;
