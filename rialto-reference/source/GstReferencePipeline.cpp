@@ -1695,23 +1695,43 @@ private:
 
 	bool applyRateLocked(double rate)
 	{
-		bool ok = false;
 		if (m_options.rateChange == "instant_seek")
 		{
-			// Instant rate change (GStreamer >= 1.18): no flush.
-			ok = gst_element_seek(
-				m_pipeline, rate, GST_FORMAT_TIME,
-				GST_SEEK_FLAG_INSTANT_RATE_CHANGE, GST_SEEK_TYPE_NONE, 0,
-				GST_SEEK_TYPE_NONE, 0);
+			// The seek can wait on a streaming thread that needs m_mutex to
+			// deliver data to the client, so execute it asynchronously.
+			m_rate = rate;
+			gst_element_call_async(
+				m_pipeline,
+				[](GstElement *pipeline, gpointer data) {
+					const double requested = *static_cast<double *>(data);
+					const bool ok = gst_element_seek(
+						pipeline, requested, GST_FORMAT_TIME,
+						GST_SEEK_FLAG_INSTANT_RATE_CHANGE,
+						GST_SEEK_TYPE_NONE, 0, GST_SEEK_TYPE_NONE, 0);
+					RREF_LOG("playback rate to %f via instant_seek: %s",
+					         requested, ok ? "applied" : "failed");
+				},
+				new double(rate),
+				[](gpointer data) {
+					delete static_cast<double *>(data);
+				});
+			return true;
 		}
 		else if (m_options.rateChange == "custom_event")
 		{
 			GstStructure *structure =
 				gst_structure_new("custom-instant-rate-change", "rate",
 				                  G_TYPE_DOUBLE, rate, nullptr);
-			ok = gst_element_send_event(
+			const bool ok = gst_element_send_event(
 				m_pipeline, gst_event_new_custom(
 								GST_EVENT_CUSTOM_DOWNSTREAM_OOB, structure));
+			RREF_LOG("playback rate to %f via custom_event: %s", rate,
+			         ok ? "applied" : "failed");
+			if (ok)
+			{
+				m_rate = rate;
+			}
+			return ok;
 		}
 		else
 		{
@@ -1719,13 +1739,6 @@ private:
 			         rate);
 			return false;
 		}
-		RREF_LOG("playback rate to %f via %s: %s", rate,
-		         m_options.rateChange.c_str(), ok ? "applied" : "failed");
-		if (ok)
-		{
-			m_rate = rate;
-		}
-		return ok;
 	}
 
 	// ---- state ------------------------------------------------------------
