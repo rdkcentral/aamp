@@ -905,7 +905,8 @@ private:
 		stream.sink = chain.back();
 		if (stream.sink && (isVideo || isAudio))
 		{
-			g_object_set(stream.sink, "sync", m_sync ? TRUE : FALSE, nullptr);
+			const gboolean sync = m_sync ? TRUE : FALSE;
+			forEachBaseSink(stream.sink, [sync](GstElement *sink) { g_object_set(sink, "sync", sync, nullptr); });
 		}
 
 		gst_bin_add(GST_BIN(m_pipeline), appsrc);
@@ -1133,14 +1134,19 @@ private:
 	bool applyRateLocked(double rate)
 	{
 		// Instant rate change (GStreamer >= 1.18): no flush, timestamps unchanged.
-		const bool ok = gst_element_seek(m_pipeline, rate, GST_FORMAT_TIME, GST_SEEK_FLAG_INSTANT_RATE_CHANGE,
-		                                 GST_SEEK_TYPE_NONE, 0, GST_SEEK_TYPE_NONE, 0);
-		RREF_LOG("instant rate change to %f %s", rate, ok ? "applied" : "failed");
-		if (ok)
-		{
-			m_rate = rate;
-		}
-		return ok;
+		// The seek can wait on a streaming thread that is itself waiting for
+		// data the client delivers under m_mutex, so it runs off this thread.
+		m_rate = rate;
+		gst_element_call_async(
+			m_pipeline,
+			[](GstElement *pipeline, gpointer data) {
+				const double requested = *static_cast<double *>(data);
+				const bool ok = gst_element_seek(pipeline, requested, GST_FORMAT_TIME, GST_SEEK_FLAG_INSTANT_RATE_CHANGE,
+				                                 GST_SEEK_TYPE_NONE, 0, GST_SEEK_TYPE_NONE, 0);
+				RREF_LOG("instant rate change to %f %s", requested, ok ? "applied" : "failed");
+			},
+			new double(rate), [](gpointer data) { delete static_cast<double *>(data); });
+		return true;
 	}
 
 	// ---- state ------------------------------------------------------------

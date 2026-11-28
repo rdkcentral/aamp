@@ -140,6 +140,22 @@ const char *toCapsString(StreamFormat format)
 	}
 }
 
+const char *toCapsString(firebolt::rialto::Format format)
+{
+	static const char *const kNames[] = {"S8",       "U8",       "S16LE",    "S16BE",    "U16LE",    "U16BE",
+	                                     "S24_32LE", "S24_32BE", "U24_32LE", "U24_32BE", "S32LE",    "S32BE",
+	                                     "U32LE",    "U32BE",    "S24LE",    "S24BE",    "U24LE",    "U24BE",
+	                                     "S20LE",    "S20BE",    "U20LE",    "U20BE",    "S18LE",    "S18BE",
+	                                     "U18LE",    "U18BE",    "F32LE",    "F32BE",    "F64LE",    "F64BE"};
+	const auto index = static_cast<size_t>(format);
+	return index < sizeof(kNames) / sizeof(kNames[0]) ? kNames[index] : nullptr;
+}
+
+const char *toCapsString(firebolt::rialto::Layout layout)
+{
+	return layout == firebolt::rialto::Layout::NON_INTERLEAVED ? "non-interleaved" : "interleaved";
+}
+
 bool setIntIfChanged(GstStructure *structure, const char *field, int value)
 {
 	int current = 0;
@@ -211,6 +227,22 @@ GstCaps *buildSourceCaps(const IMediaPipeline::MediaSource &source)
 		if (!av.getCodecData() && !config.codecSpecificConfig.empty())
 		{
 			setCodecData(caps, CodecData{config.codecSpecificConfig, CodecDataType::BUFFER});
+		}
+		if (source.getMimeType() == "audio/x-raw" || source.getMimeType() == "audio/b-wav")
+		{
+			const char *format = config.format ? toCapsString(*config.format) : nullptr;
+			if (format)
+			{
+				gst_caps_set_simple(caps, "format", G_TYPE_STRING, format, nullptr);
+			}
+			if (config.layout)
+			{
+				gst_caps_set_simple(caps, "layout", G_TYPE_STRING, toCapsString(*config.layout), nullptr);
+			}
+			if (config.channelMask)
+			{
+				gst_caps_set_simple(caps, "channel-mask", GST_TYPE_BITMASK, *config.channelMask, nullptr);
+			}
 		}
 		if (config.numberOfChannels != firebolt::rialto::kInvalidAudioChannels)
 		{
