@@ -597,6 +597,10 @@ void MediaTrack::UpdateTSAfterChunkFetch()
 	//this should never HIT
 	assert(numberOfFragmentChunksCached <= mCachedFragmentChunksSize);
 
+	if (eTRACK_VIDEO == type && !mCachedFragmentChunks[fragmentChunkIdxToFetch].initFragment)
+	{
+		aamp->NotifyVideoFragmentCached();
+	}
 	fragmentChunkIdxToFetch = (fragmentChunkIdxToFetch+1) % mCachedFragmentChunksSize;
 
 	AAMPLOG_DEBUG("[%s] updated fragmentChunkIdxToFetch [%d] numberOfFragmentChunksCached [%d]",
@@ -1455,6 +1459,10 @@ void MediaTrack::ProcessAndInjectFragment(CachedFragment *cachedFragment, bool f
 			{
 				InjectFragmentInternal(cachedFragment, fragmentDiscarded, cachedFragment->discontinuity);
 			}
+		}
+		if (eTRACK_VIDEO == type && !cachedFragment->initFragment && !fragmentDiscarded)
+		{
+			aamp->NotifyVideoFragmentInjected();
 		}
 		class StreamAbstractionAAMP* pContext = GetContext();
 		if (eTRACK_VIDEO == type && pContext && pContext->GetProfileCount())

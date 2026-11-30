@@ -286,6 +286,22 @@ void PrivateInstanceAAMP::NotifySpeedChanged(float rate, bool changeState)
 	}
 }
 
+void PrivateInstanceAAMP::NotifyVideoFragmentCached()
+{
+}
+
+void PrivateInstanceAAMP::NotifyVideoFragmentInjected()
+{
+}
+
+void PrivateInstanceAAMP::StartTrickplayTransitionProfile(float fromRate, float toRate, long long startMs)
+{
+}
+
+void PrivateInstanceAAMP::MarkTrickplayTransition(TrickplayTransitionStage stage)
+{
+}
+
 void PrivateInstanceAAMP::NotifyReservationComplete(const std::string& reservationId)
 {
 	if (g_mockPrivateInstanceAAMP != nullptr)

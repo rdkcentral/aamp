@@ -689,6 +689,7 @@ void PlayerInstanceAAMP::SetRateInternal(float rate,int overshootcorrection)
 {
 	if( aamp )
 	{
+		const long long setRateStartMs = aamp_GetCurrentTimeMS();
 		AAMPLOG_INFO("PLAYER[%d] rate=%f.", aamp->mPlayerId, rate);
 		AAMPPlayerState state = GetState();
 
@@ -1009,6 +1010,7 @@ void PlayerInstanceAAMP::SetRateInternal(float rate,int overshootcorrection)
 					aamp->enableEventProcessing();
 					aamp->mbPlayEnabled = true;
 				}
+				const float previousRate = aamp->pipeline_paused ? AAMP_RATE_PAUSE : aamp->rate;
 
 				aamp->ActivatePlayer();
 				aamp->LogPlayerPreBuffered();
@@ -1033,6 +1035,7 @@ void PlayerInstanceAAMP::SetRateInternal(float rate,int overshootcorrection)
 				aamp->CalculateTrickModePositionEOS();
 				aamp->EnableDownloads();
 				aamp->ResumeDownloads();
+				aamp->StartTrickplayTransitionProfile(previousRate, rate, setRateStartMs);
 				{
 					PrivateInstanceAAMP::SetRateProtect setRateLock(aamp);
 					aamp->TuneHelper(eTUNETYPE_SEEK, false);
