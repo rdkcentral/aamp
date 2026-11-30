@@ -260,6 +260,12 @@ entry so events fire again as breaks are crossed.
   `load()`. The stitcher waits up to 10 s for outstanding resolutions, which delays
   tune. Breaks cannot be added or removed after tune; `cancelVodAdBreak` only works
   before `load()`.
+- **Pre-load cancellation.** Before `load()` there is no CDAI object yet, so
+  `registerVodAdBreak` and `setAlternateContent` calls are queued
+  (`mPendingVodAdBreaks`, `mPendingAlternateContents`) and replayed at tune.
+  `cancelVodAdBreak` removes the break and every alternate content queued for it,
+  whichever order they were called in. The cancelled break is neither registered
+  nor resolved at tune, and no `adResolved` event is sent for its ads.
 - **Period durations.** A period without `@duration` falls back to the MPD's
   `mediaPresentationDuration`, which is correct only for single-period content.
   `Period@start` in the main MPD is ignored; periods are assumed to be contiguous.

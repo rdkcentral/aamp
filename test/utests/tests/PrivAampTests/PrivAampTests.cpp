@@ -4579,6 +4579,64 @@ TEST_F(PrivAampTests,SetAlternateContentsTest)
 	p_aamp->SetAlternateContents("adBraeakId","adstringId","http://sampleurl.com");
 }
 
+// Before tune (no CDAI object yet), cancelling a VOD break must drop both its queued
+// registration and its queued alternate content, so the replay at tune neither registers
+// nor resolves it.  The other break is left queued for replay.
+TEST_F(PrivAampTests, CancelVodAdBreak_PreTune_RemovesQueuedBreakAndAlternateContent)
+{
+	EXPECT_CALL(*g_mockAampConfig, IsConfigSet(eAAMPConfig_EnableClientDai))
+		.WillRepeatedly(Return(true));
+	EXPECT_CALL(*g_mockAampEventManager, SendEvent(_, _)).Times(0);
+	ASSERT_EQ(p_aamp->mCdaiObject, nullptr);
+
+	p_aamp->RegisterVodAdBreak("brkA", 30.0, 15.0, "midroll");
+	p_aamp->RegisterVodAdBreak("brkB", 30.0, 20.0, "midroll");
+	p_aamp->SetAlternateContents("brkA", "brkA:ad", "http://ads.example.com/a.mpd");
+	p_aamp->SetAlternateContents("brkB", "brkB:ad", "http://ads.example.com/b.mpd");
+
+	p_aamp->CancelVodAdBreak("brkA");
+
+	ASSERT_EQ(p_aamp->mPendingVodAdBreaks.size(), 1u);
+	EXPECT_EQ(p_aamp->mPendingVodAdBreaks[0].breakId, "brkB");
+	ASSERT_EQ(p_aamp->mPendingAlternateContents.size(), 1u);
+	EXPECT_EQ(p_aamp->mPendingAlternateContents[0].adBreakId, "brkB");
+	EXPECT_EQ(p_aamp->mPendingAlternateContents[0].adId, "brkB:ad");
+	EXPECT_EQ(p_aamp->mPendingAlternateContents[0].url, "http://ads.example.com/b.mpd");
+}
+
+// Alternate content queued before the break is registered (PPJS calls setAlternateContent
+// first) is also dropped when the break is cancelled before tune.
+TEST_F(PrivAampTests, CancelVodAdBreak_PreTune_AlternateContentQueuedBeforeRegistration)
+{
+	EXPECT_CALL(*g_mockAampConfig, IsConfigSet(eAAMPConfig_EnableClientDai))
+		.WillRepeatedly(Return(true));
+
+	p_aamp->SetAlternateContents("brkA", "brkA:ad", "http://ads.example.com/a.mpd");
+	p_aamp->RegisterVodAdBreak("brkA", 0.0, 15.0, "preroll");
+
+	p_aamp->CancelVodAdBreak("brkA");
+
+	EXPECT_TRUE(p_aamp->mPendingVodAdBreaks.empty());
+	EXPECT_TRUE(p_aamp->mPendingAlternateContents.empty());
+}
+
+// Cancelling an unknown break before tune leaves both pending queues untouched.
+TEST_F(PrivAampTests, CancelVodAdBreak_PreTune_UnknownBreak_QueuesUntouched)
+{
+	EXPECT_CALL(*g_mockAampConfig, IsConfigSet(eAAMPConfig_EnableClientDai))
+		.WillRepeatedly(Return(true));
+
+	p_aamp->RegisterVodAdBreak("brkA", 30.0, 15.0, "midroll");
+	p_aamp->SetAlternateContents("brkA", "brkA:ad", "http://ads.example.com/a.mpd");
+
+	p_aamp->CancelVodAdBreak("brkUnknown");
+
+	ASSERT_EQ(p_aamp->mPendingVodAdBreaks.size(), 1u);
+	EXPECT_EQ(p_aamp->mPendingVodAdBreaks[0].breakId, "brkA");
+	ASSERT_EQ(p_aamp->mPendingAlternateContents.size(), 1u);
+	EXPECT_EQ(p_aamp->mPendingAlternateContents[0].adBreakId, "brkA");
+}
+
 
 TEST_F(PrivAampTests,SendAdResolvedEventTest_1)
 {

@@ -9819,13 +9819,25 @@ void PrivateInstanceAAMP::CancelVodAdBreak(const std::string &breakId)
 	}
 	else
 	{
-		// Remove from the pending queue if the break has not yet been forwarded to mCdaiObject.
+		// Remove from the pending queues if the break has not yet been forwarded to mCdaiObject.
+		// Its queued alternate contents go too: replayed for an unregistered break, they would
+		// be rejected with an adResolved failure for an ad the application cancelled.
 		auto it = std::remove_if(mPendingVodAdBreaks.begin(), mPendingVodAdBreaks.end(),
 			[&breakId](const PendingVodAdBreak &b) { return b.breakId == breakId; });
-		if (it != mPendingVodAdBreaks.end())
+		size_t breaksRemoved = std::distance(it, mPendingVodAdBreaks.end());
+		mPendingVodAdBreaks.erase(it, mPendingVodAdBreaks.end());
+		size_t adsRemoved = 0;
 		{
-			AAMPLOG_INFO("[AAMP] CancelVodAdBreak id=%s: removed from pending queue", breakId.c_str());
-			mPendingVodAdBreaks.erase(it, mPendingVodAdBreaks.end());
+			std::lock_guard<std::recursive_mutex> guard(mLock);
+			auto acIt = std::remove_if(mPendingAlternateContents.begin(), mPendingAlternateContents.end(),
+				[&breakId](const PendingAlternateContents &ac) { return ac.adBreakId == breakId; });
+			adsRemoved = std::distance(acIt, mPendingAlternateContents.end());
+			mPendingAlternateContents.erase(acIt, mPendingAlternateContents.end());
+		}
+		if (breaksRemoved || adsRemoved)
+		{
+			AAMPLOG_INFO("[AAMP] CancelVodAdBreak id=%s: removed from pending queue (%zu break(s), %zu alternate content(s))",
+				breakId.c_str(), breaksRemoved, adsRemoved);
 		}
 		else
 		{
