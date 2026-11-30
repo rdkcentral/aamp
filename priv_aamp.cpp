@@ -3683,6 +3683,46 @@ void PrivateInstanceAAMP::NotifySpeedChanged(float rate, bool changeState)
 }
 
 /**
+ * @brief Called when a video media fragment has been cached for injection
+ */
+void PrivateInstanceAAMP::NotifyVideoFragmentCached()
+{
+	MarkTrickplayTransition(TrickplayTransitionStage::FirstFragmentCached);
+}
+
+/**
+ * @brief Called when a video media fragment has been injected
+ */
+void PrivateInstanceAAMP::NotifyVideoFragmentInjected()
+{
+	MarkTrickplayTransition(TrickplayTransitionStage::FirstFragmentInjected);
+}
+
+/**
+ * @brief Start timing a SetRate() transition
+ */
+void PrivateInstanceAAMP::StartTrickplayTransitionProfile(float fromRate, float toRate, long long startMs)
+{
+	std::string superseded = mTrickplayTransitionProfiler.Start(fromRate, toRate, startMs);
+	if (!superseded.empty())
+	{
+		AAMPLOG_MIL("Trickplay transition %s", superseded.c_str());
+	}
+}
+
+/**
+ * @brief Record a stage of the SetRate() transition in progress
+ */
+void PrivateInstanceAAMP::MarkTrickplayTransition(TrickplayTransitionStage stage)
+{
+	std::string summary;
+	if (mTrickplayTransitionProfiler.Mark(stage, aamp_GetCurrentTimeMS(), summary))
+	{
+		AAMPLOG_MIL("Trickplay transition %s", summary.c_str());
+	}
+}
+
+/**
  * @brief Send DRM metadata event
  */
 void PrivateInstanceAAMP::SendDRMMetaData(DrmMetaDataEventPtr e)
@@ -5819,6 +5859,7 @@ void PrivateInstanceAAMP::TeardownStream(bool newTune, bool disableDownloads)
 			mpStreamAbstractionAAMP->StopUnderflowMonitor();
 			mpStreamAbstractionAAMP->Stop(disableDownloads);
 			AAMPLOG_MIL("StreamAbstraction stop took %lld ms", (long long)(NOW_STEADY_TS_MS - streamAbstractionStopStartMs));
+			MarkTrickplayTransition(TrickplayTransitionStage::StreamStopped);
 
 			if(mContentType == ContentType_HDMIIN)
 			{
@@ -5921,6 +5962,7 @@ void PrivateInstanceAAMP::TeardownStream(bool newTune, bool disableDownloads)
 		if (cdaiPriv && cdaiPriv->mVodManifestStitched)
 			cdaiPriv->ResetVodAdEventTracker();
 	}
+	MarkTrickplayTransition(TrickplayTransitionStage::TeardownDone);
 }
 
 /**
@@ -6418,6 +6460,7 @@ void PrivateInstanceAAMP::TuneHelper(TuneType tuneType, bool seekWhilePaused)
 			mpStreamAbstractionAAMP->SetCDAIObject(mCdaiObject);
 			retVal = mpStreamAbstractionAAMP->Init(tuneType);
 		}
+		MarkTrickplayTransition(TrickplayTransitionStage::InitDone);
 	}
 	else
 	{
@@ -6670,6 +6713,7 @@ void PrivateInstanceAAMP::TuneHelper(TuneType tuneType, bool seekWhilePaused)
 		mpStreamAbstractionAAMP->ResetESChangeStatus();
 		mpStreamAbstractionAAMP->ReSetPipelineFlushStatus();
 		mpStreamAbstractionAAMP->Start();
+		MarkTrickplayTransition(TrickplayTransitionStage::Started);
 
 		// Start underflow monitor after successful initialization and Start()
 		if (mpStreamAbstractionAAMP && ISCONFIGSET_PRIV(eAAMPConfig_EnableAampUnderflowMonitor))
@@ -8734,6 +8778,13 @@ void PrivateInstanceAAMP::Stop( bool sendStateChangeEvent )
 		mAutoResumeTaskPending = false;
 	}
 	DisableDownloads();
+	{
+		std::string abandoned = mTrickplayTransitionProfiler.Stop();
+		if (!abandoned.empty())
+		{
+			AAMPLOG_MIL("Trickplay transition %s", abandoned.c_str());
+		}
+	}
 
 	UnblockWaitForDiscontinuityProcessToComplete();
 	if(mTelemetryInterval > 0)
@@ -9258,6 +9309,7 @@ void PrivateInstanceAAMP::InitializeCC(unsigned long decoderHandle)
 void PrivateInstanceAAMP::NotifyFirstFrameReceived(unsigned long ccDecoderHandle)
 {
 	AAMPLOG_TRACE("NotifyFirstFrameReceived()");
+	MarkTrickplayTransition(TrickplayTransitionStage::FirstFrame);
 
 	// In the middle of stop processing we can receive state changing callback
 	AAMPPlayerState state = GetState();
@@ -11842,6 +11894,7 @@ void PrivateInstanceAAMP::ApplyPausedDownloadPolicy()
  */
 void PrivateInstanceAAMP::NotifyFirstVideoFrameDisplayed()
 {
+	MarkTrickplayTransition(TrickplayTransitionStage::FirstFrame);
 	// Serialises with CancelPauseOnFirstVideoFrame()/RearmPauseOnFirstVideoFrame() in SetRate().
 	// Unlock before calling SetState(). This ensures that any state change notifications triggered by SetState()
 	// do not cause a deadlock with mFragmentCachingLock.
