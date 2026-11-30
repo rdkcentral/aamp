@@ -91,7 +91,8 @@ namespace
 		bool hasVideo;
 		bool hasIframeSet;
 		bool synthesisEnabled; ///< VOD iframe synthesis configured
-		bool localTsbExtraction; ///< Iframe extraction enabled, as it is while a local TSB session is active
+		bool extractionEnabled; ///< Iframe extraction configured
+		bool localTsbActive; ///< A local TSB session is active for the channel
 		bool expectTrickplay;
 	};
 
@@ -205,7 +206,7 @@ namespace
 				{eAAMPConfig_EnableIgnoreEosSmallFragment, false},
 				{eAAMPConfig_EnablePTSReStamp, false},
 				{eAAMPConfig_LocalTSBEnabled, false},
-				{eAAMPConfig_EnableIFrameTrackExtract, params.localTsbExtraction},
+				{eAAMPConfig_EnableIFrameTrackExtract, params.extractionEnabled},
 				{eAAMPConfig_SynthesizeIframeForVOD, params.synthesisEnabled},
 				{eAAMPConfig_GstSubtecEnabled, false},
 				{eAAMPConfig_useRialtoSink, false},
@@ -220,6 +221,7 @@ namespace
 					.WillRepeatedly(Return(setting.second));
 			}
 
+			mPrivateInstanceAAMP->SetLocalAAMPTsb(params.localTsbActive);
 			mPrivateInstanceAAMP->rate = AAMP_NORMAL_PLAY_RATE;
 			mCollector = new StreamAbstractionAAMP_MPD(mPrivateInstanceAAMP, 0.0, AAMP_NORMAL_PLAY_RATE);
 			mCdaiObj = new CDAIObjectMPD(mPrivateInstanceAAMP);
@@ -254,7 +256,8 @@ namespace
  * @brief Trick play is reported as supported only when there is an iframe source and a video track.
  *
  * Oracle: trick play is video-only, so the iframe source is an iframe adaptation set, or a video
- * adaptation set that VOD synthesis or local TSB extraction derives iframes from. Audio-only content
+ * adaptation set that VOD synthesis or local TSB extraction derives iframes from. Extraction needs an
+ * active local TSB session, so extraction configured without one is not an iframe source. Audio-only content
  * never supports trick play, whatever is configured. The reported support decides which speeds are
  * advertised and whether SetRate accepts a trick rate.
  */
@@ -269,13 +272,14 @@ TEST_P(TrickplayEligibilityTests, StreamSelection_ContentAndIframeSource_Reports
 
 INSTANTIATE_TEST_SUITE_P(ContentAndIframeSources, TrickplayEligibilityTests,
 	::testing::Values(
-		TrickplayEligibilityParams{"VideoWithIframeSet", true, true, false, false, true},
-		TrickplayEligibilityParams{"VideoWithoutIframeSource", true, false, false, false, false},
-		TrickplayEligibilityParams{"VideoWithSynthesis", true, false, true, false, true},
-		TrickplayEligibilityParams{"VideoWithLocalTsbExtraction", true, false, false, true, true},
-		TrickplayEligibilityParams{"AudioOnly", false, false, false, false, false},
-		TrickplayEligibilityParams{"AudioOnlyWithSynthesis", false, false, true, false, false},
-		TrickplayEligibilityParams{"AudioOnlyWithLocalTsbExtraction", false, false, false, true, false}),
+		TrickplayEligibilityParams{"VideoWithIframeSet", true, true, false, false, false, true},
+		TrickplayEligibilityParams{"VideoWithoutIframeSource", true, false, false, false, false, false},
+		TrickplayEligibilityParams{"VideoWithSynthesis", true, false, true, false, false, true},
+		TrickplayEligibilityParams{"VideoWithLocalTsbExtraction", true, false, false, true, true, true},
+		TrickplayEligibilityParams{"VideoWithExtractionConfiguredWithoutTsb", true, false, false, true, false, false},
+		TrickplayEligibilityParams{"AudioOnly", false, false, false, false, false, false},
+		TrickplayEligibilityParams{"AudioOnlyWithSynthesis", false, false, true, false, false, false},
+		TrickplayEligibilityParams{"AudioOnlyWithLocalTsbExtraction", false, false, false, true, true, false}),
 	[](const ::testing::TestParamInfo<TrickplayEligibilityParams> &info)
 	{
 		return std::string{info.param.name};

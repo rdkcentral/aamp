@@ -7905,9 +7905,12 @@ bool StreamAbstractionAAMP_MPD::IsTrickplaySupported(IPeriod *period, bool ifram
 	bool supported = iframeAdaptationAvailable;
 	if (!supported)
 	{
-		// Local TSB extraction (enabled only while a TSB session is active) and VOD synthesis
-		// both derive iframes from the video track
-		const bool derivesIframes = aamp->IsIframeExtractionEnabled() || aamp->IsVODIframeSynthesisEnabled();
+		// Local TSB extraction and VOD synthesis both derive iframes from the video track.
+		// Extraction needs an active local TSB, as in UseIframeTrack(). Keep the IsLocalAAMPTsb()
+		// check: a developer config (aamp.cfg) can force extraction on without TSB, and trick play
+		// would then be advertised but fail to select a track.
+		const bool derivesIframes = (aamp->IsLocalAAMPTsb() && aamp->IsIframeExtractionEnabled()) ||
+			aamp->IsVODIframeSynthesisEnabled();
 		supported = derivesIframes && HasVideoAdaptationSet(period);
 	}
 	return supported;
