@@ -3150,6 +3150,104 @@ TEST_F(PlayerInstanceAAMPTests, SetRateTest_LocalTSB_TrickPlayWhenPausedFromTSB)
 
 }
 
+/**
+ * @brief Fast forward from normal play with the speed changed event deferral armed.
+ *
+ * Contract: When ArmDeferredSpeedChangedEvent() reports that the event is to be deferred and the
+ * rate change succeeded, the speed change is notified through NotifySpeedChangedDeferred() so that
+ * the event is held back until the first fragment at the new rate is injected.
+ */
+TEST_F(PlayerInstanceAAMPTests, SetRateInternal_FastForward_DeferralArmed_NotifiesDeferred)
+{
+	const float rate = 4.0f;
+	mPlayerInstance->aamp->mbDetached = false;
+	mPlayerInstance->aamp->pipeline_paused = false;
+	mPlayerInstance->aamp->rate = AAMP_NORMAL_PLAY_RATE;
+	mPrivateInstanceAAMP->mIsIframeTrackPresent = true;
+	mPrivateInstanceAAMP->mInitSuccess = true;
+
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, IsAtLivePoint()).WillRepeatedly(Return(false));
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, ArmDeferredSpeedChangedEvent(true)).WillOnce(Return(true));
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, TuneHelper(eTUNETYPE_SEEK, _)).Times(1);
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, NotifySpeedChangedDeferred(rate, _)).Times(1);
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, NotifySpeedChanged(_, _)).Times(0);
+
+	mPlayerInstance->SetRate(rate);
+}
+
+/**
+ * @brief Rewind from normal play with the speed changed event deferral not configured.
+ *
+ * Contract: When ArmDeferredSpeedChangedEvent() reports no deferral, the speed change is notified
+ * immediately through NotifySpeedChanged(), as before.
+ */
+TEST_F(PlayerInstanceAAMPTests, SetRateInternal_Rewind_DeferralNotArmed_NotifiesImmediately)
+{
+	const float rate = -4.0f;
+	mPlayerInstance->aamp->mbDetached = false;
+	mPlayerInstance->aamp->pipeline_paused = false;
+	mPlayerInstance->aamp->rate = AAMP_NORMAL_PLAY_RATE;
+	mPrivateInstanceAAMP->mIsIframeTrackPresent = true;
+	mPrivateInstanceAAMP->mInitSuccess = true;
+
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, IsAtLivePoint()).WillRepeatedly(Return(false));
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, ArmDeferredSpeedChangedEvent(true)).WillOnce(Return(false));
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, TuneHelper(eTUNETYPE_SEEK, _)).Times(1);
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, NotifySpeedChanged(rate, _)).Times(1);
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, NotifySpeedChangedDeferred(_, _)).Times(0);
+
+	mPlayerInstance->SetRate(rate);
+}
+
+/**
+ * @brief Fast forward with the deferral armed, but the rate change fails to initialise the stream.
+ *
+ * Contract: No fragment will be injected after a failed rate change, so the speed change must be
+ * notified immediately rather than held back.
+ */
+TEST_F(PlayerInstanceAAMPTests, SetRateInternal_FastForward_DeferralArmed_TuneFailed_NotifiesImmediately)
+{
+	const float rate = 4.0f;
+	mPlayerInstance->aamp->mbDetached = false;
+	mPlayerInstance->aamp->pipeline_paused = false;
+	mPlayerInstance->aamp->rate = AAMP_NORMAL_PLAY_RATE;
+	mPrivateInstanceAAMP->mIsIframeTrackPresent = true;
+
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, IsAtLivePoint()).WillRepeatedly(Return(false));
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, ArmDeferredSpeedChangedEvent(true)).WillOnce(Return(true));
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, TuneHelper(eTUNETYPE_SEEK, _))
+		.WillOnce([this](TuneType, bool) { mPrivateInstanceAAMP->mInitSuccess = false; });
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, NotifySpeedChanged(rate, _)).Times(1);
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, NotifySpeedChangedDeferred(_, _)).Times(0);
+
+	mPlayerInstance->SetRate(rate);
+}
+
+/**
+ * @brief Return from fast forward to normal play.
+ *
+ * Contract: Only fast forward/rewind speed changes are deferred. A return to normal play is not a
+ * deferral candidate, but still goes through ArmDeferredSpeedChangedEvent() before the stream is
+ * restarted so that an event still held back for the fast forward is dropped, and it notifies immediately.
+ */
+TEST_F(PlayerInstanceAAMPTests, SetRateInternal_TrickplayToNormal_DropsPendingDeferralAndNotifiesImmediately)
+{
+	mPlayerInstance->aamp->mbDetached = false;
+	mPlayerInstance->aamp->pipeline_paused = false;
+	mPlayerInstance->aamp->rate = 4.0f;
+	mPrivateInstanceAAMP->mIsIframeTrackPresent = true;
+	mPrivateInstanceAAMP->mInitSuccess = true;
+
+	::testing::InSequence seq;
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, IsAtLivePoint()).WillRepeatedly(Return(false));
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, ArmDeferredSpeedChangedEvent(false)).WillOnce(Return(false));
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, TuneHelper(eTUNETYPE_SEEK, _)).Times(1);
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, NotifySpeedChanged(AAMP_NORMAL_PLAY_RATE, _)).Times(1);
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, NotifySpeedChangedDeferred(_, _)).Times(0);
+
+	mPlayerInstance->SetRate(AAMP_NORMAL_PLAY_RATE);
+}
+
 /*
     @brief: - Tests that PlayerInstanceAAMP::Tune calls AampStreamSinkManager::SetTuned
     Test Procedure: -

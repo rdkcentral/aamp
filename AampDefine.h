@@ -109,6 +109,7 @@
 #define MAX_WAIT_TIMEOUT_MS	200				/**< Max Timeout duration for wait until cache is available to inject next*/
 #define TSB_READER_TRICKPLAY_STARTUP_BURST 4		/**< Fragments read from AAMP TSB back to back, without pacing, when trickplay starts */
 #define MAX_INIT_FRAGMENT_CACHE_PER_TRACK  5       		/**< Max No Of cached Init fragments per track */
+#define DEFERRED_SPEED_CHANGED_EVENT_TIMEOUT_MS 2000	/**< Max time a trickplay speed changed event is held back waiting for the first injected fragment (checked on each progress report) */
 #define MIN_SEG_DURATION_THRESHOLD	(0.25)			/**< Min Segment Duration threshold for pushing to pipeline at period End*/
 #define MAX_CURL_SOCK_STORE		10			/**< Maximum no of host to be maintained in curl store*/
 #define DEFAULT_AD_FULFILLMENT_TIMEOUT 2000	/**< Default Ad fulfillment timeout in milliseconds */

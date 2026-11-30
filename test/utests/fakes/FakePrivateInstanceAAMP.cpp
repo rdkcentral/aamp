@@ -286,6 +286,31 @@ void PrivateInstanceAAMP::NotifySpeedChanged(float rate, bool changeState)
 	}
 }
 
+bool PrivateInstanceAAMP::ArmDeferredSpeedChangedEvent(bool defer)
+{
+	if (g_mockPrivateInstanceAAMP != nullptr)
+	{
+		return g_mockPrivateInstanceAAMP->ArmDeferredSpeedChangedEvent(defer);
+	}
+	return false;
+}
+
+void PrivateInstanceAAMP::NotifySpeedChangedDeferred(float rate, bool changeState)
+{
+	if (g_mockPrivateInstanceAAMP != nullptr)
+	{
+		g_mockPrivateInstanceAAMP->NotifySpeedChangedDeferred(rate, changeState);
+	}
+}
+
+void PrivateInstanceAAMP::SendDeferredSpeedChangedEventIfExpired()
+{
+}
+
+void PrivateInstanceAAMP::SendSpeedChangedEvent(float rate)
+{
+}
+
 void PrivateInstanceAAMP::NotifyVideoFragmentCached()
 {
 }

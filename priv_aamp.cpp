@@ -2084,6 +2084,7 @@ bool PrivateInstanceAAMP::IsAtLivePoint()
 
 void PrivateInstanceAAMP::MonitorProgress(bool sync, bool beginningOfStream)
 {
+	SendDeferredSpeedChangedEventIfExpired();
 	AAMPPlayerState state = GetState();
 	if (state == eSTATE_SEEKING)
 	{
@@ -3099,6 +3100,77 @@ void PrivateInstanceAAMP::ApplySpeedChangeEffects(float rate)
  */
 void PrivateInstanceAAMP::NotifySpeedChanged(float rate, bool changeState)
 {
+	// This speed change supersedes any event still held back for an earlier trickplay rate
+	mDeferredSpeedChange.Cancel();
+	NotifySpeedChangedInternal(rate, changeState, true);
+}
+
+/**
+ * @brief Notify speed change, holding back the event until the first fragment at the new rate is injected
+ */
+void PrivateInstanceAAMP::NotifySpeedChangedDeferred(float rate, bool changeState)
+{
+	const bool sendNow = mDeferredSpeedChange.Defer(rate, aamp_GetCurrentTimeMS());
+	if (!sendNow)
+	{
+		AAMPLOG_MIL("Speed changed event for rate %.2f deferred until the first fragment is injected", rate);
+	}
+	NotifySpeedChangedInternal(rate, changeState, sendNow);
+}
+
+/**
+ * @brief Arm the deferral of the speed changed event of a fast forward/rewind rate change
+ */
+bool PrivateInstanceAAMP::ArmDeferredSpeedChangedEvent(bool defer)
+{
+	const bool armed = defer && ISCONFIGSET_PRIV(eAAMPConfig_DeferTrickplaySpeedChangedEvent);
+	if (armed)
+	{
+		mDeferredSpeedChange.Arm();
+	}
+	else
+	{
+		// Also for a return to normal play: an event still held back for the previous rate must not be released by this one
+		mDeferredSpeedChange.Cancel();
+	}
+	return armed;
+}
+
+/**
+ * @brief Send a held back speed changed event if it has waited too long for the first fragment
+ */
+void PrivateInstanceAAMP::SendDeferredSpeedChangedEventIfExpired()
+{
+	float rate = 0;
+	if (mDeferredSpeedChange.Expire(aamp_GetCurrentTimeMS(), DEFERRED_SPEED_CHANGED_EVENT_TIMEOUT_MS, rate))
+	{
+		AAMPLOG_WARN("No fragment injected within %d ms of the rate change, sending speed changed event for rate %.2f",
+					 DEFERRED_SPEED_CHANGED_EVENT_TIMEOUT_MS, rate);
+		SendSpeedChangedEvent(rate);
+	}
+}
+
+/**
+ * @brief Send the speed changed event to listeners
+ */
+void PrivateInstanceAAMP::SendSpeedChangedEvent(float rate)
+{
+	if(ISCONFIGSET_PRIV(eAAMPConfig_RepairIframes))
+	{
+		AAMPLOG_WARN("mRepairIframes is set, sending pseudo rate %f for the actual rate %f", getPseudoTrickplayRate(rate), rate);
+		SendEvent(std::make_shared<SpeedChangedEvent>(getPseudoTrickplayRate(rate), GetSessionId()),AAMP_EVENT_ASYNC_MODE);
+	}
+	else
+	{
+		SendEvent(std::make_shared<SpeedChangedEvent>(rate, GetSessionId()),AAMP_EVENT_ASYNC_MODE);
+	}
+}
+
+/**
+ * @brief Apply a speed change and optionally send the speed changed event
+ */
+void PrivateInstanceAAMP::NotifySpeedChangedInternal(float rate, bool changeState, bool sendEvent)
+{
 	if (changeState)
 	{
 		if (rate == 0)
@@ -3123,14 +3195,9 @@ void PrivateInstanceAAMP::NotifySpeedChanged(float rate, bool changeState)
 			PlayerCCManager::GetInstance()->SetTrickplayStatus(true);
 		}
 	}
-	if(ISCONFIGSET_PRIV(eAAMPConfig_RepairIframes))
+	if (sendEvent)
 	{
-		AAMPLOG_WARN("mRepairIframes is set, sending pseudo rate %f for the actual rate %f", getPseudoTrickplayRate(rate), rate);
-		SendEvent(std::make_shared<SpeedChangedEvent>(getPseudoTrickplayRate(rate), GetSessionId()),AAMP_EVENT_ASYNC_MODE);
-	}
-	else
-	{
-		SendEvent(std::make_shared<SpeedChangedEvent>(rate, GetSessionId()),AAMP_EVENT_ASYNC_MODE);
+		SendSpeedChangedEvent(rate);
 	}
 	if(ISCONFIGSET_PRIV(eAAMPConfig_UseSecManager) || ISCONFIGSET_PRIV(eAAMPConfig_UseFireboltSDK))
 	{
@@ -3152,6 +3219,13 @@ void PrivateInstanceAAMP::NotifyVideoFragmentCached()
 void PrivateInstanceAAMP::NotifyVideoFragmentInjected()
 {
 	MarkTrickplayTransition(TrickplayTransitionStage::FirstFragmentInjected);
+	float rate = 0;
+	if (mDeferredSpeedChange.OnFragmentInjected(rate))
+	{
+		AAMPLOG_MIL("First fragment injected, sending deferred speed changed event for rate %.2f", rate);
+		// The event is sent asynchronously, so the injector thread is not held up
+		SendSpeedChangedEvent(rate);
+	}
 }
 
 /**
@@ -5151,6 +5225,8 @@ void PrivateInstanceAAMP::TeardownStream(bool newTune, bool disableDownloads)
 		std::lock_guard<std::mutex> lock(mAdEventQMtx);
 		std::swap( mAdEventsQ, emptyEvQ );
 	}
+	// Injectors of the previous rate have stopped; only fragments injected from now on count for a deferred speed change
+	mDeferredSpeedChange.ClearInjected();
 	MarkTrickplayTransition(TrickplayTransitionStage::TeardownDone);
 }
 
@@ -7910,6 +7986,7 @@ void PrivateInstanceAAMP::Stop( bool isDestructing )
 		mAutoResumeTaskPending = false;
 	}
 	DisableDownloads();
+	mDeferredSpeedChange.Cancel();
 	{
 		std::string abandoned = mTrickplayTransitionProfiler.Stop();
 		if (!abandoned.empty())

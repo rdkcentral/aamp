@@ -24,6 +24,9 @@
  * AampTrickplayTransitionProfiler records how long each stage of a SetRate() driven
  * transition takes, from the SetRate() call to the first frame of the new rate, so
  * the cost of entering trickplay can be measured from a regular device log.
+ *
+ * AampDeferredSpeedChange holds back AAMP_EVENT_SPEED_CHANGED for iframe trickplay
+ * until the first fragment of the new rate has been injected.
  */
 #ifndef AAMP_TRICKPLAY_TRANSITION_H
 #define AAMP_TRICKPLAY_TRANSITION_H
@@ -156,6 +159,143 @@ private:
 	float mToRate{0};
 	long long mStartMs{0};
 	long long mMarkMs[static_cast<int>(TrickplayTransitionStage::Count)]{-1, -1, -1, -1, -1, -1, -1};
+};
+
+/**
+ * @brief Holds back the speed changed event of a trickplay transition until its first fragment is injected
+ *
+ * Expected use for one transition:
+ *  - Arm() before the stream is torn down for the new rate, or Cancel() if the new rate is not deferred
+ *  - ClearInjected() once the injectors of the previous rate have stopped
+ *  - Defer() when the rate change completes; sends now if a fragment was already injected
+ *  - OnFragmentInjected() from the injector; returns the deferred rate on the first media fragment
+ *  - Expire() periodically, as a fallback if no fragment is ever injected
+ *  - Cancel() when a newer speed change is notified or playback stops
+ */
+class AampDeferredSpeedChange
+{
+public:
+	/**
+	 * @brief Start waiting for the first fragment of a new rate, dropping any pending event
+	 */
+	void Arm()
+	{
+		std::lock_guard<std::mutex> lock(mMutex);
+		mState = State::AwaitingInject;
+		mInjected = false;
+		mArmed = true;
+	}
+
+	/**
+	 * @brief Forget fragments injected before this point, i.e. at the previous rate
+	 */
+	void ClearInjected()
+	{
+		std::lock_guard<std::mutex> lock(mMutex);
+		mInjected = false;
+	}
+
+	/**
+	 * @brief Defer the speed changed event for the armed transition
+	 * @param[in] rate rate to report
+	 * @param[in] nowMs current time
+	 * @return true if the event must be sent now (not armed, or a fragment was already injected)
+	 */
+	bool Defer(float rate, long long nowMs)
+	{
+		std::lock_guard<std::mutex> lock(mMutex);
+		if (mState != State::AwaitingInject || mInjected)
+		{
+			ResetLocked();
+			return true;
+		}
+		mState = State::Pending;
+		mRate = rate;
+		mDeferredAtMs = nowMs;
+		return false;
+	}
+
+	/**
+	 * @brief Called when a video media fragment is injected
+	 * @param[out] rate deferred rate to report
+	 * @return true if the deferred event must be sent now
+	 */
+	bool OnFragmentInjected(float &rate)
+	{
+		if (!mArmed.load(std::memory_order_relaxed))
+		{
+			return false;
+		}
+		std::lock_guard<std::mutex> lock(mMutex);
+		if (mState == State::Pending)
+		{
+			rate = mRate;
+			ResetLocked();
+			return true;
+		}
+		mInjected = (mState == State::AwaitingInject);
+		return false;
+	}
+
+	/**
+	 * @brief Release a deferred event that has waited too long
+	 * @param[in] nowMs current time
+	 * @param[in] timeoutMs maximum time to hold back the event
+	 * @param[out] rate deferred rate to report
+	 * @return true if the deferred event must be sent now
+	 */
+	bool Expire(long long nowMs, long long timeoutMs, float &rate)
+	{
+		if (!mArmed.load(std::memory_order_relaxed))
+		{
+			return false;
+		}
+		std::lock_guard<std::mutex> lock(mMutex);
+		if (mState == State::Pending && (nowMs - mDeferredAtMs) >= timeoutMs)
+		{
+			rate = mRate;
+			ResetLocked();
+			return true;
+		}
+		return false;
+	}
+
+	/**
+	 * @brief Drop any armed or pending event
+	 */
+	void Cancel()
+	{
+		if (!mArmed.load(std::memory_order_relaxed))
+		{
+			return;
+		}
+		std::lock_guard<std::mutex> lock(mMutex);
+		ResetLocked();
+	}
+
+	bool IsArmed() const { return mArmed.load(std::memory_order_relaxed); }
+
+private:
+	enum class State
+	{
+		Idle,           /**< nothing deferred */
+		AwaitingInject, /**< armed, rate change still in progress */
+		Pending         /**< rate change done, event waiting for the first fragment */
+	};
+
+	void ResetLocked()
+	{
+		mState = State::Idle;
+		mInjected = false;
+		mArmed = false;
+	}
+
+	std::mutex mMutex;
+	std::atomic<bool> mArmed{false};
+	State mState{State::Idle};
+	bool mInjected{false};
+	float mRate{0};
+	long long mDeferredAtMs{0};
 };
 
 #endif /* AAMP_TRICKPLAY_TRANSITION_H */

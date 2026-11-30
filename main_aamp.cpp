@@ -758,6 +758,7 @@ void PlayerInstanceAAMP::SetRateInternal(float rate,int overshootcorrection)
 			bool retValue = true;
 			bool firstFrameDeferral = false;
 			float deferredNotifyRate = 0; // speed reported when the state transition is deferred; fixed while the caching lock is held
+			bool deferSpeedChangedEvent = false; // speed changed event held back until the first fragment at the new rate is injected
 
 			if (rate >= AAMP_NORMAL_PLAY_RATE &&
 				aamp->IsAtLivePoint() &&
@@ -1036,10 +1037,14 @@ void PlayerInstanceAAMP::SetRateInternal(float rate,int overshootcorrection)
 				aamp->EnableDownloads();
 				aamp->ResumeDownloads();
 				aamp->StartTrickplayTransitionProfile(previousRate, rate, setRateStartMs);
+				// Also called for a return to normal play, to drop an event still held back for the previous rate
+				deferSpeedChangedEvent = aamp->ArmDeferredSpeedChangedEvent(AAMP_NORMAL_PLAY_RATE != rate && aamp->mMediaFormat != eMEDIAFORMAT_PROGRESSIVE);
 				{
 					PrivateInstanceAAMP::SetRateProtect setRateLock(aamp);
 					aamp->TuneHelper(eTUNETYPE_SEEK, false);
 				}
+				// Nothing will be injected if the tune failed, so report the speed change straight away
+				deferSpeedChangedEvent = deferSpeedChangedEvent && aamp->mInitSuccess;
 			}
 
 			if(retValue)
@@ -1053,8 +1058,15 @@ void PlayerInstanceAAMP::SetRateInternal(float rate,int overshootcorrection)
 					// Only the player state transition is deferred; subtitle pause/resume must still follow the request
 					aamp->ApplySpeedChangeEffects(notifyRate);
 				}
-				aamp->NotifySpeedChanged(notifyRate,
-										 !firstFrameDeferral && (!aamp->IsFragmentCachingRequired() || aamp->pipeline_paused));
+				const bool changeState = !firstFrameDeferral && (!aamp->IsFragmentCachingRequired() || aamp->pipeline_paused);
+				if (deferSpeedChangedEvent)
+				{
+					aamp->NotifySpeedChangedDeferred(notifyRate, changeState);
+				}
+				else
+				{
+					aamp->NotifySpeedChanged(notifyRate, changeState);
+				}
 			}
 		}
 		else
