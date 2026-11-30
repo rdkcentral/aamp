@@ -2791,14 +2791,15 @@ As the playhead plays through the stitched timeline, AAMP fires the standard CDA
 
 | Event | Fired when |
 | ----- | ---------- |
-| `reservationStart` | Playhead enters the ad break window (before the first ad in the pod) |
-| `placementStart` | Playhead enters an individual ad within the pod |
+| `reservationStart` | Playhead enters the `breakId`'s ad (before its `placementStart`) |
+| `placementStart` | Playhead enters an individual ad |
 | `placementProgress` | Fired periodically while an ad is playing (same cadence as linear CDAI) |
 | `placementEnd` | Playhead exits an individual ad |
-| `reservationEnd` | All ads in the pod have completed |
+| `reservationEnd` | The `breakId`'s ad has completed (after its `placementEnd`) |
 
 **Notes:**
 - Each `breakId` maps to exactly one ad MPD URL. To chain multiple ads at the same timeline position, register each ad under its own unique `breakId` with the same `insertionPointSec` — the stitcher sequences them in registration order. One `placementStart`/`placementEnd` pair fires per `breakId`; `reservationStart`/`reservationEnd` fire once per `breakId`.
+- The reservation of a chained `breakId` covers only its own ad, so each ad's events arrive in order `reservationStart`, `placementStart`, `placementProgress`, `placementEnd`, `reservationEnd` as the playhead crosses it.  There is no separate pod-level event: the pod starts with the first ad's `reservationStart` and ends with the last ad's `reservationEnd`.
 - After a seek that lands before a previously-seen ad break, all events for that break re-fire as the playhead crosses it again.
 - `reservationEnd` and `placementEnd` **are** sent for VOD CDAI after normal playback to end of break.
 
@@ -2861,22 +2862,24 @@ player.load("https://content.example.com/movie.mpd");
 
 #### Sequence Diagram – VOD CDAI Configure and Playback
 
-The following diagram shows the full interaction between the application, the AAMP player, and the ad decision system for a VOD asset with one preroll (30 s) and one midroll (30 s) at source position 180 s.  After stitching, the midroll begins at stitched-timeline position 210 s (180 s of content + 30 s preroll).
+The following diagram shows the full interaction between the application, the AAMP player, and the ad decision system for a VOD asset with one preroll (30 s) and a two-ad midroll pod (2 × 15 s, breakIds `mid1a` and `mid1b`) at source position 180 s.  After stitching, the midroll begins at stitched-timeline position 210 s (180 s of content + 30 s preroll).
 
 ```
 App                          AAMP Player                Ad Server
  |                                |                         |
  |--registerVodAdBreak(pre)------>|                         |
- |--registerVodAdBreak(mid1)----->|                         |
+ |--registerVodAdBreak(mid1a)---->|                         |
+ |--registerVodAdBreak(mid1b)---->|                         |
  |                                |                         |
  |   < out-of-band ad decision >  |                         |
  |<--------------------------------------------ad URLs----->|
  |                                |                         |
  |--setAlternateContent(pre,  ad-pre-001,  pre.mpd)-------->|
  |--notifyReservationCompletion(pre)----------------------->|
- |--setAlternateContent(mid1, ad-mid1-001, mid1a.mpd)------>|
- |--setAlternateContent(mid1, ad-mid1-002, mid1b.mpd)------>|
- |--notifyReservationCompletion(mid1)--------------------->|
+ |--setAlternateContent(mid1a, ad-mid1-001, mid1a.mpd)----->|
+ |--notifyReservationCompletion(mid1a)-------------------->|
+ |--setAlternateContent(mid1b, ad-mid1-002, mid1b.mpd)----->|
+ |--notifyReservationCompletion(mid1b)-------------------->|
  |                                |                         |
  |--load("movie.mpd")------------>|                         |
  |                                |--fetch movie.mpd------->|
@@ -2903,20 +2906,22 @@ App                          AAMP Player                Ad Server
  |                                |                         |
  |   == Playhead at stitched 210 000 ms (midroll) ==        |
  |                                |                         |
- |<--reservationStart(mid1, t=210000 ms)-------------------|
+ |<--reservationStart(mid1a, t=210000 ms)------------------|
  |<--placementStart(ad-mid1-001, t=210000 ms)--------------|
  |<--placementProgress(ad-mid1-001, t=...) [periodic]------|
  |                                |                         |
  |   == Playhead at stitched 225 000 ms ==                  |
  |                                |                         |
  |<--placementEnd(ad-mid1-001,  t=225000 ms)---------------|
+ |<--reservationEnd(mid1a, t=225000 ms)--------------------|
+ |<--reservationStart(mid1b, t=225000 ms)------------------|
  |<--placementStart(ad-mid1-002, t=225000 ms)--------------|
  |<--placementProgress(ad-mid1-002, t=...) [periodic]------|
  |                                |                         |
  |   == Playhead at stitched 240 000 ms ==                  |
  |                                |                         |
  |<--placementEnd(ad-mid1-002,  t=240000 ms)---------------|
- |<--reservationEnd(mid1, t=240000 ms)--------------------|
+ |<--reservationEnd(mid1b, t=240000 ms)-------------------|
  |                                |                         |
  |   == getVirtualPosition() ==                             |
  |                                |                         |
@@ -2928,7 +2933,7 @@ App                          AAMP Player                Ad Server
 - All `setAlternateContent` / `notifyReservationCompletion` calls happen **before** `load()`.
 - `time` values in events are stitched-timeline milliseconds, not source-content seconds.
 - `getVirtualPosition()` translates the stitched position back to source-content time.
-- For a multi-ad pod (`mid1` above), `reservationStart`/`reservationEnd` fire once for the whole pod; `placementStart`/`placementEnd` fire once per individual ad.
+- For a multi-ad pod (`mid1a` + `mid1b` above), each `breakId` gets its own `reservationStart`/`reservationEnd` around its ad, and each ad's events arrive as the playhead crosses that ad.
 
 
 ---
