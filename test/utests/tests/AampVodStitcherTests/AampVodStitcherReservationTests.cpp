@@ -114,8 +114,9 @@ TEST(AampVodStitcherReservationTests, SingleAdPerBreakId_WindowEndsExactlyAtAdEn
 	for (const VodAdEventEntry &e : entries)
 	{
 		SCOPED_TRACE(e.breakId);
-		EXPECT_EQ((e.breakStartSec + e.breakDurationSec) * 1000.0,
-		          (e.adStartSec + e.adDurationSec) * 1000.0);
+		// CheckVodStitchedAdEvents queues both targets as uint64_t milliseconds
+		EXPECT_EQ(static_cast<uint64_t>((e.breakStartSec + e.breakDurationSec) * 1000.0),
+		          static_cast<uint64_t>((e.adStartSec + e.adDurationSec) * 1000.0));
 	}
 }
 

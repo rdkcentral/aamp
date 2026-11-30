@@ -210,8 +210,9 @@ now milliseconds.
 
 Events are queued and delivered in order once the playhead reaches each event's
 target position (`DeliverAdEvents`). Every event is generated on the tick its
-target is reached, so it is delivered at once and never holds back the events
-queued after it. After a seek or retune, `ResetVodAdEventTracker()` re-arms every
+target is reached, so it is already eligible for delivery when it is queued and
+never holds back the events queued after it. (Delivery still happens on a
+following progress tick, then dispatches asynchronously.) After a seek or retune, `ResetVodAdEventTracker()` re-arms every
 entry so events fire again as breaks are crossed.
 
 ---
