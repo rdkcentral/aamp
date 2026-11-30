@@ -8,7 +8,7 @@ build and run notes.
 ## Build (macOS)
 - aamp-cli and libaamp: `cd build && xcodebuild -scheme aamp-cli build`
   (output in `build/Debug/`).
-- L1 unit tests: follow `.github/instructions/l1-build-run.instructions.md`.
+- L1 unit tests: follow `.github/skills/aamp-l1-testing/build-run.md`.
   It also lists macOS-specific build failures and their fixes.
 
 ## Scripted aamp-cli runs
