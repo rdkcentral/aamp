@@ -130,6 +130,7 @@ bool ContentSecurityManager::AcquireLicense(std::string clientId, std::string ap
 		ContentSecurityManagerSession &session,
 		char** licenseResponse, size_t* licenseResponseLength, int32_t* statusCode, int32_t* reasonCode, int32_t* businessStatus, bool isVideoMuted, int sleepTime)
 {
+			PI_PROFILE_SCOPE("ContentSecurityManager::AcquireLicense");
 	bool success = false;
 	auto inputSummaryHash = getInputSummaryHash(moneyTraceMetadata, contentMetadata,
 			contMetaLen, licenseRequest, keySystemId,
@@ -169,6 +170,7 @@ bool ContentSecurityManager::AcquireLicense(std::string clientId, std::string ap
  */
 bool ContentSecurityManager::UpdateSessionState(int64_t sessionId, bool active)
 {
+	PI_PROFILE_SCOPE("ContentSecurityManager::UpdateSessionState");
 	bool success = false;
 	success = SetDrmSessionState(sessionId, active);
 	return success;

@@ -77,6 +77,7 @@
 #include "AampTSBSessionManager.h"
 #include "SocUtils.h"
 #include "AuthTokenErrors.h"
+#include "PlayerLogManager.h"
 
 #define LOCAL_HOST_IP       "127.0.0.1"
 #define AAMP_MAX_TIME_BW_UNDERFLOWS_TO_TRIGGER_RETUNE_MS (20*1000LL)
@@ -3606,6 +3607,7 @@ void PrivateInstanceAAMP::TuneFail(bool fail)
 	bool eventAvailStatus = IsEventListenerAvailable(AAMP_EVENT_TUNE_TIME_METRICS);
 	activeInterfaceWifi =  pPlayerExternalsInterface->GetActiveInterface();
 	profiler.TuneEnd(mTuneMetrics, mAppName,(mbPlayEnabled?STRFGPLAYER:STRBGPLAYER), mPlayerId, mPlayerPreBuffered, durationSeconds, activeInterfaceWifi, mFailureReason, eventAvailStatus ? &mTuneTimeMetricData : NULL);
+	PITuneProfileEnd((mTuneMetrics.success == 1) ? "success" : ((mTuneMetrics.success == 0) ? "failed" : "interrupted"));
 	mTuneMetricDataPending.store(eventAvailStatus);
 	// Send the tune time metrics event as the progress event will not fire here.
 	SendTuneMetricsEvent();
@@ -3633,6 +3635,7 @@ void PrivateInstanceAAMP::LogTuneComplete(void)
 	activeInterfaceWifi =  pPlayerExternalsInterface->GetActiveInterface();
 
 	profiler.TuneEnd(mTuneMetrics,mAppName,(mbPlayEnabled?STRFGPLAYER:STRBGPLAYER), mPlayerId, mPlayerPreBuffered, durationSeconds, activeInterfaceWifi, mFailureReason, eventAvailStatus ? &mTuneTimeMetricData : NULL);
+	PITuneProfileEnd("success");
 	mTuneMetricDataPending.store(eventAvailStatus);
 	// Tune Metrics event will be sent as part of progress event, as this guarantees the event
 	// is sent after state=PLAYING whose timing is critical for upstream components.
@@ -6368,6 +6371,7 @@ void PrivateInstanceAAMP::Tune(const char *mainManifestUrl,
 			snprintf(tuneStrPrefix, sizeof(tuneStrPrefix), "%s PLAYER[%d]", (mbPlayEnabled?STRFGPLAYER:STRBGPLAYER), mPlayerId);
 		}
 		AAMPLOG_MIL("%s aamp_tune: attempt: %d format: %s URL: %s", tuneStrPrefix, mTuneAttempts, mMediaFormatName[mMediaFormat], mManifestUrl.c_str());
+		PITuneProfileBegin(tuneStrPrefix);
 		if(!mMPDStichRefreshUrl.empty())
 		{
 			AAMPLOG_WARN("%s aamp_stich: Option[%d] URL: %s", tuneStrPrefix, mMPDStichOption, mMPDStichRefreshUrl.c_str());

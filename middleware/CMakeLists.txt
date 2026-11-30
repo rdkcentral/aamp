@@ -20,7 +20,7 @@ cmake_minimum_required(VERSION 3.5)
 project(Playergstinterface)
 
 option(DISABLE_SECURITY_TOKEN "Disable security token" OFF)
-option(ENABLE_RDKPERF "Enable RDKPerf API timing" OFF)
+option(ENABLE_RDKPERF "Enable RDKPerf API timing" ON)
 if(ENABLE_RDKPERF)
 	find_path(RDKPERF_INCLUDE_DIR rdk_perf.h PATH_SUFFIXES rdkperf)
 	find_library(RDKPERF_LIBRARY rdkperf)

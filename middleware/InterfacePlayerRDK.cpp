@@ -867,6 +867,7 @@ void InterfacePlayerRDK::setEncryption(void *Encrypt, void *DRMSessionManager)
  */
 void InterfacePlayerRDK::SetPreferredDRM(const char *drmID)
 {
+	PI_PROFILE_SCOPE("InterfacePlayerRDK::SetPreferredDRM");
 	if (drmID != NULL)
 	{
 		if (mDrmSystem != NULL)
@@ -1010,6 +1011,7 @@ static std::set<gpointer>  GetElementPointers(gpointer pElementOrBin)
 
 void InterfacePlayerRDK::DisconnectSignals()
 {
+	PI_PROFILE_SCOPE("InterfacePlayerRDK::DisconnectSignals");
 	const std::lock_guard<std::mutex> lock(interfacePlayerPriv->gstPrivateContext->mSignalVectorAccessMutex);
 	if(m_gstConfigParam->enableDisconnectSignals)
 	{
@@ -1070,6 +1072,7 @@ void InterfacePlayerRDK::TimerRemove(guint& taskId, const char* timerName)
  */
 void InterfacePlayerRDK::RemoveProbes()
 {
+	PI_PROFILE_SCOPE("InterfacePlayerRDK::RemoveProbes");
 	for (int i = 0; i < GST_TRACK_COUNT; i++)
 	{
 		RemoveProbe((int)i);
@@ -1099,6 +1102,7 @@ void InterfacePlayerRDK::RemoveProbe(int type)
  */
 void InterfacePlayerRDK::DestroyPipeline()
 {
+	PI_PROFILE_SCOPE("InterfacePlayerRDK::DestroyPipeline");
 	if (interfacePlayerPriv->gstPrivateContext->pipeline)
 	{
 		/*"Destroying gstreamer pipeline" should only be logged when there is a pipeline to destroy
@@ -1370,7 +1374,10 @@ void InterfacePlayerRDK::TearDownStream(int type)
 		std::lock_guard<std::mutex> teardownLock(interfacePlayerPriv->gstPrivateContext->mTeardownMutex);
 		interfacePlayerPriv->gstPrivateContext->mTeardownInProgress = true;
 	}
-	tearDownCb(true, type);
+	{
+		PI_PROFILE_CALLOUT("client_callback::TearDown");
+		tearDownCb(true, type);
+	}
 	gst_media_stream* stream = &interfacePlayerPriv->gstPrivateContext->stream[type];
 	RemoveProbe(type);
 	stream->bufferUnderrun = false;
@@ -1492,7 +1499,10 @@ void InterfacePlayerRDK::TearDownStream(int type)
 		}
 		pthread_mutex_unlock(&stream->sourceLock);
 	}
-	tearDownCb(false, mediaType);
+	{
+		PI_PROFILE_CALLOUT("client_callback::TearDown");
+		tearDownCb(false, mediaType);
+	}
 	{
 		std::lock_guard<std::mutex> teardownLock(interfacePlayerPriv->gstPrivateContext->mTeardownMutex);
 		interfacePlayerPriv->gstPrivateContext->mTeardownInProgress = false;
@@ -1588,6 +1598,7 @@ void InterfacePlayerRDK::Stop(bool keepLastFrame)
  */
 void InterfacePlayerRDK::CancelPendingCallbacks()
 {
+	PI_PROFILE_SCOPE("InterfacePlayerRDK::CancelPendingCallbacks");
 	IdleTaskRemove(interfacePlayerPriv->gstPrivateContext->firstProgressCallbackIdleTask);
 
 	this->TimerRemove(interfacePlayerPriv->gstPrivateContext->periodicProgressCallbackIdleTaskId, "periodicProgressCallbackIdleTaskId");
@@ -1625,6 +1636,7 @@ void InterfacePlayerRDK::CancelPendingCallbacks()
 
 void InterfacePlayerRDK::ResetGstEvents()
 {
+	PI_PROFILE_SCOPE("InterfacePlayerRDK::ResetGstEvents");
 	for (int i = 0; i < GST_TRACK_COUNT; i++)
 	{
 		interfacePlayerPriv->gstPrivateContext->stream[i].resetPosition = true;
@@ -1788,7 +1800,10 @@ bool InterfacePlayerRDK::Flush(double position, int rate, bool shouldTearDown, b
 				SetTrickTearDown(true);
 			}
 
-			stopCallback(true);
+			{
+				PI_PROFILE_CALLOUT("client_callback::Stop");
+				stopCallback(true);
+			}
 			// Set the rate back to the original value if it was an recovery Stop() call
 			interfacePlayerPriv->gstPrivateContext->rate = rate;
 		}
@@ -1930,6 +1945,7 @@ static GstMediaType gstGetMediaTypeForSource(const void  *source, const void *_t
  */
 static void gst_need_data(void *source, guint size, void *_this)
 {
+	PI_PROFILE_SCOPE("gst_cb::need_data");
 	InterfacePlayerRDK* pInterfacePlayerRDK = static_cast<InterfacePlayerRDK*>(_this);
 	InterfacePlayerPriv* privatePlayer = pInterfacePlayerRDK->GetPrivatePlayer();
 	HANDLER_CONTROL_HELPER_CALLBACK_VOID();
@@ -1940,7 +1956,10 @@ static void gst_need_data(void *source, guint size, void *_this)
 		if(stream)
 		{
 			int media = static_cast<int>(mediaType);
-			pInterfacePlayerRDK->NeedDataCb(media);
+			{
+				PI_PROFILE_CALLOUT("client_callback::NeedData");
+				pInterfacePlayerRDK->NeedDataCb(media);
+			}
 		}
 		else
 		{
@@ -1950,6 +1969,7 @@ static void gst_need_data(void *source, guint size, void *_this)
 }
 static void gst_enough_data(GstElement *source, void *_this)
 {
+	PI_PROFILE_SCOPE("gst_cb::enough_data");
 	InterfacePlayerRDK* pInterfacePlayerRDK = (InterfacePlayerRDK*)_this;
 	InterfacePlayerPriv* privatePlayer = pInterfacePlayerRDK->GetPrivatePlayer();
 	HANDLER_CONTROL_HELPER_CALLBACK_VOID();
@@ -1964,7 +1984,10 @@ static void gst_enough_data(GstElement *source, void *_this)
 				if(stream)
 				{
 					int media = static_cast<int>(mediaType);
-					pInterfacePlayerRDK->EnoughDataCb(media);
+					{
+						PI_PROFILE_CALLOUT("client_callback::EnoughData");
+						pInterfacePlayerRDK->EnoughDataCb(media);
+					}
 				}
 				else
 				{
@@ -1980,6 +2003,7 @@ static void gst_enough_data(GstElement *source, void *_this)
 }
 void InterfacePlayerRDK::InitializeSourceForPlayer(void *PlayerInstance, void * source, int type)
 {
+	PI_PROFILE_SCOPE("InterfacePlayerRDK::InitializeSourceForPlayer");
 	InterfacePlayerRDK* _this = (InterfacePlayerRDK*)PlayerInstance;
 	InterfacePlayerPriv* privatePlayer = _this->GetPrivatePlayer();
 	GstCaps * caps = NULL;
@@ -2083,6 +2107,7 @@ static GstPadProbeReturn InterfacePlayerRDK_DemuxPadProbeCallbackAny(GstPad *pad
 }
 static void GstPlayer_OnDemuxPadAddedCb(GstElement* demux, GstPad* newPad, void* _this)
 {
+	PI_PROFILE_SCOPE("gst_cb::demux_pad_added");
 	InterfacePlayerRDK* pInterfacePlayerRDK = (InterfacePlayerRDK *)_this;
 	InterfacePlayerPriv* privatePlayer = nullptr;
 	if (pInterfacePlayerRDK)
@@ -2150,6 +2175,7 @@ static void GstPlayer_OnDemuxPadAddedCb(GstElement* demux, GstPad* newPad, void*
 }
 static void element_setup_cb(void *playbin, void *element, void *instance)
 {
+	PI_PROFILE_SCOPE("gst_cb::element_setup");
 	gchar* elemName = gst_element_get_name((GstElement*)element);
 	if (elemName && gst_StartsWith(elemName, "qtdemux"))
 	{
@@ -2186,6 +2212,7 @@ static void gstInitializeSource(void *_this, GObject *source, int iMediaType = e
  */
 static void gst_found_source(GObject * object, GObject * orig, GParamSpec * pspec, void* data )
 {
+	PI_PROFILE_SCOPE("gst_cb::found_source");
 	InterfacePlayerRDK* pInterfacePlayerRDK = (InterfacePlayerRDK*)data;
 	InterfacePlayerPriv* privatePlayer = pInterfacePlayerRDK->GetPrivatePlayer();
 	HANDLER_CONTROL_HELPER_CALLBACK_VOID();
@@ -2341,6 +2368,7 @@ GstFlowReturn InterfacePlayerRDK_OnVideoSample(GstElement* object, void *_this)
  */
 void InterfacePlayerRDK::SetupClosedCaptionControlStream()
 {
+	PI_PROFILE_SCOPE("InterfacePlayerRDK::SetupClosedCaptionControlStream");
 	GstElement *subtitlebin = nullptr, *appsrc = nullptr, *textsink = nullptr;
 
 	InterfacePlayerRDK* pInterfacePlayerRDK = (InterfacePlayerRDK*)this;
@@ -2901,6 +2929,7 @@ std::string InterfacePlayerRDK::GetVideoRectangle()
 
 void InterfacePlayerRDK::SetSubtitlePtsOffset(std::uint64_t pts_offset)
 {
+	PI_PROFILE_SCOPE("InterfacePlayerRDK::SetSubtitlePtsOffset");
 	if (interfacePlayerPriv->gstPrivateContext->usingRialtoSink)
 	{
 		if(interfacePlayerPriv->gstPrivateContext->stream[eGST_MEDIATYPE_SUBTITLE].source)
@@ -2935,6 +2964,7 @@ void InterfacePlayerRDK::ResetFirstFrame(void)
 
 GstPlaybackQualityStruct* InterfacePlayerRDK::GetVideoPlaybackQuality(void)
 {
+	PI_PROFILE_SCOPE("InterfacePlayerRDK::GetVideoPlaybackQuality");
 	GstStructure *stats= 0;
 	GstElement *element;
 	if((interfacePlayerPriv->socInterface->IsPlaybackQualityFromSink()))
@@ -2978,6 +3008,7 @@ GstPlaybackQualityStruct* InterfacePlayerRDK::GetVideoPlaybackQuality(void)
  */
 long long InterfacePlayerRDK::GetPositionMilliseconds(void)
 {
+	PI_PROFILE_SCOPE("InterfacePlayerRDK::GetPositionMilliseconds");
 	long long rc = 0;
 	if (interfacePlayerPriv->gstPrivateContext->pipeline == NULL)
 	{
@@ -3050,6 +3081,7 @@ long long InterfacePlayerRDK::GetPositionMilliseconds(void)
  */
 long InterfacePlayerRDK::GetDurationMilliseconds(void)
 {
+	PI_PROFILE_SCOPE("InterfacePlayerRDK::GetDurationMilliseconds");
 	long rc = 0;
 	GstQuery *durationQuery = NULL;
 	if( interfacePlayerPriv->gstPrivateContext->pipeline )
@@ -3161,6 +3193,7 @@ void InterfacePlayerRDK::SetVideoRectangle(int x, int y, int w, int h)
  */
 bool InterfacePlayerRDK::StopBuffering(bool forceStop, bool &isPlaying)
 {
+	PI_PROFILE_SCOPE("InterfacePlayerRDK::StopBuffering");
 	bool sendEndEvent = false;
 	if (interfacePlayerPriv->gstPrivateContext->video_dec)
 	{
@@ -3212,6 +3245,7 @@ bool InterfacePlayerRDK::StopBuffering(bool forceStop, bool &isPlaying)
  */
 unsigned long InterfacePlayerRDK::GetCCDecoderHandle()
 {
+	PI_PROFILE_SCOPE("InterfacePlayerRDK::GetCCDecoderHandle");
 	gpointer dec_handle = NULL;
 
 	if (interfacePlayerPriv->gstPrivateContext->usingClosedCaptionsControl)
@@ -3235,6 +3269,7 @@ unsigned long InterfacePlayerRDK::GetCCDecoderHandle()
  */
 bool InterfacePlayerRDK::WaitForSourceSetup(int mediaType)
 {
+	PI_PROFILE_SCOPE("InterfacePlayerRDK::WaitForSourceSetup");
 	bool ret = false;
 	GstMediaType type = static_cast<GstMediaType>(mediaType);
 	gst_media_stream* stream = &interfacePlayerPriv->gstPrivateContext->stream[type];
@@ -3330,6 +3365,7 @@ void InterfacePlayerRDK::SetPlayerName(std::string name)
  */
 bool InterfacePlayerRDK::SendHelper(int type, const void *ptr, size_t len, double fpts, double fdts, double fDuration, double fragmentPTSoffset, bool copy, bool initFragment, bool &discontinuity, bool &notifyFirstBufferProcessed, bool &sendNewSegmentEvent, bool &resetTrickUTC, bool &firstBufferPushed)
 {
+	PI_PROFILE_SCOPE("InterfacePlayerRDK::SendHelper");
 	GstMediaType mediaType = static_cast<GstMediaType>(type);
 	GstClockTime pts = (GstClockTime)(fpts * GST_SECOND);
 	GstClockTime dts = (GstClockTime)(fdts * GST_SECOND);
@@ -3566,12 +3602,14 @@ bool InterfacePlayerRDK::SendHelper(int type, const void *ptr, size_t len, doubl
 
 void InterfacePlayerRDK::PauseInjector()
 {
+	PI_PROFILE_SCOPE("InterfacePlayerRDK::PauseInjector");
 	std::unique_lock<std::mutex> lock(mSourceSetupMutex);
 	mPauseInjector = true;
 }
 
 void InterfacePlayerRDK::ResumeInjector()
 {
+	PI_PROFILE_SCOPE("InterfacePlayerRDK::ResumeInjector");
 	std::unique_lock<std::mutex> lock(mSourceSetupMutex);
 	mPauseInjector = false;
 	mSourceSetupCV.notify_all();
@@ -3657,6 +3695,7 @@ void InterfacePlayerPriv::SendNewSegmentEvent(int type, GstClockTime startPts ,G
  */
 void InterfacePlayerRDK::QueueProtectionEvent(const std::string& formatType, const char *protSystemId, const void *initData, size_t initDataSize, int mediaType)
 {
+	PI_PROFILE_SCOPE("InterfacePlayerRDK::QueueProtectionEvent");
 	/* There is a possibility that only single protection event is queued for multiple type since they are encrypted using same id.
 	 * Don't worry if you see only one protection event queued here.
 	 */
@@ -3691,6 +3730,7 @@ void InterfacePlayerRDK::QueueProtectionEvent(const std::string& formatType, con
  */
 void InterfacePlayerRDK::ClearProtectionEvent()
 {
+	PI_PROFILE_SCOPE("InterfacePlayerRDK::ClearProtectionEvent");
 	pthread_mutex_lock(&mProtectionLock);
 	for (int i = 0; i < GST_TRACK_COUNT; i++)
 	{
@@ -3795,6 +3835,7 @@ bool InterfacePlayerRDK::Pause(bool pause , bool forceStopGstreamerPreBuffering)
  */
 bool InterfacePlayerRDK::CheckForPTSChangeWithTimeout(long timeout)
 {
+	PI_PROFILE_SCOPE("InterfacePlayerRDK::CheckForPTSChangeWithTimeout");
 	bool ret = true;
 	gint64 currentPTS = GetVideoPTS();			/* Gets the currentPTS from the 'video-pts' property of the element */
 	if (currentPTS != 0)
@@ -3828,6 +3869,7 @@ bool InterfacePlayerRDK::CheckForPTSChangeWithTimeout(long timeout)
  */
 bool InterfacePlayerRDK::IsCacheEmpty(int Type)
 {
+	PI_PROFILE_SCOPE("InterfacePlayerRDK::IsCacheEmpty");
 	GstMediaType mediaType = (GstMediaType)Type;
 	bool ret = true;
 	gst_media_stream *stream = &interfacePlayerPriv->gstPrivateContext->stream[mediaType];
@@ -3882,6 +3924,7 @@ void InterfacePlayerRDK::ResetEOSSignalledFlag()
  */
 bool InterfacePlayerRDK::PipelineConfiguredForMedia(int type)
 {
+	PI_PROFILE_SCOPE("InterfacePlayerRDK::PipelineConfiguredForMedia");
 	bool pipelineConfigured = true;
 
 	gst_media_stream *stream = &interfacePlayerPriv->gstPrivateContext->stream[type];
@@ -3894,6 +3937,7 @@ bool InterfacePlayerRDK::PipelineConfiguredForMedia(int type)
 
 bool InterfacePlayerRDK::GetBufferControlData(int iMediaType)
 {
+	PI_PROFILE_SCOPE("InterfacePlayerRDK::GetBufferControlData");
 	bool GstWaitingForData = false;
 	GstState current;
 	GstState pending;
@@ -3917,6 +3961,7 @@ bool InterfacePlayerRDK::GetBufferControlData(int iMediaType)
 }
 bool InterfacePlayerRDK::IsStreamReady(int mediaType)
 {
+	PI_PROFILE_SCOPE("InterfacePlayerRDK::IsStreamReady");
 	bool StreamReady = false;
 
 	const gst_media_stream *stream = &interfacePlayerPriv->gstPrivateContext->stream[mediaType];
@@ -3961,6 +4006,7 @@ void InterfacePlayerRDK::EnableGstDebugLogging(std::string debugLevel)
  */
 bool InterfacePlayerRDK::CheckDiscontinuity(int mediaType, int streamFormat , bool codecChange, bool &unblockDiscProcess, bool &shouldHaltBuffering)
 {
+	PI_PROFILE_SCOPE("InterfacePlayerRDK::CheckDiscontinuity");
 	bool ret = false;
 	GstMediaType type = (GstMediaType)mediaType;
 	gst_media_stream *stream = &interfacePlayerPriv->gstPrivateContext->stream[type];
@@ -4144,6 +4190,7 @@ void InterfacePlayerRDK::TearDownCallback(std::function<void(bool, int)> callbac
  */
 void InterfacePlayerRDK::NotifyFirstFrame(int mediaType)
 {
+	PI_PROFILE_SCOPE("InterfacePlayerRDK::NotifyFirstFrame");
 	bool notifyFirstBuffer = false;
 	bool audioOnly = false;
 	bool requireFirstVideoFrameDisplay = false;
@@ -4158,7 +4205,7 @@ void InterfacePlayerRDK::NotifyFirstFrame(int mediaType)
 	if(notifyFirstFrameCallback)
 	{
 		{
-			PI_PLAYER_PROFILE_SCOPE("first_frame_client_callback");
+			PI_PROFILE_CALLOUT("first_frame_client_callback");
 			notifyFirstFrameCallback(mediaType, notifyFirstBuffer, (!interfacePlayerPriv->gstPrivateContext->decoderHandleNotified && PipelineSetToReady), requireFirstVideoFrameDisplay, audioOnly);
 		}
 	}
@@ -4212,6 +4259,7 @@ void InterfacePlayerRDK::NotifyFirstFrame(int mediaType)
 
 void InterfacePlayerRDK::TriggerEvent(InterfaceCB event)
 {
+	PI_PROFILE_CALLOUT("TriggerEvent_callback");
 	auto it = callbackMap.find(event);
 	if (it != callbackMap.end())
 	{
@@ -4224,6 +4272,7 @@ void InterfacePlayerRDK::TriggerEvent(InterfaceCB event)
 }
 void InterfacePlayerRDK::TriggerEvent(InterfaceCB event, int data)
 {
+	PI_PROFILE_CALLOUT("TriggerEvent_callback");
 	auto it = setupStreamCallbackMap.find(event);
 	if (it != setupStreamCallbackMap.end())
 	{
@@ -4407,6 +4456,7 @@ bool InterfacePlayerRDK::CreatePipeline(const char *pipelineName, int PipelinePr
  */
 long long InterfacePlayerRDK::GetVideoPTS(void)
 {
+	PI_PROFILE_SCOPE("InterfacePlayerRDK::GetVideoPTS");
 	gint64 currentPTS = 0;
 	currentPTS = interfacePlayerPriv->socInterface->GetVideoPts(interfacePlayerPriv->gstPrivateContext->video_sink, interfacePlayerPriv->gstPrivateContext->video_dec, interfacePlayerPriv->gstPrivateContext->using_westerossink);
 	return (long long)currentPTS;
@@ -4603,6 +4653,7 @@ static void GstPlayer_OnGstDecodeErrorCb(GstElement* object, guint arg0, gpointe
  */
 static gboolean bus_message(GstBus * bus, GstMessage * msg, InterfacePlayerRDK * pInterfacePlayerRDK)
 {
+	PI_PROFILE_SCOPE("gst_cb::bus_message");
 	InterfacePlayerPriv* privatePlayer = pInterfacePlayerRDK->GetPrivatePlayer();
 	HANDLER_CONTROL_HELPER( privatePlayer->gstPrivateContext->aSyncControl, FALSE);
 	GError *error;
@@ -4828,7 +4879,10 @@ static gboolean bus_message(GstBus * bus, GstMessage * msg, InterfacePlayerRDK *
 													   G_CALLBACK(GstPlayer_OnGstBufferUnderflowCb), pInterfacePlayerRDK);
 				}
 			}
-			pInterfacePlayerRDK->busMessageCallback(std::move(busEvent));
+			{
+				PI_PROFILE_CALLOUT("client_callback::BusMessage");
+				pInterfacePlayerRDK->busMessageCallback(std::move(busEvent));
+			}
 		}
 
 			break;
@@ -4841,7 +4895,10 @@ static gboolean bus_message(GstBus * bus, GstMessage * msg, InterfacePlayerRDK *
 			//busEvent.msg[GST_ERROR_DESCRIPTION_LENGTH - 1] = '\0';
 			busEvent.msg = "N/A";
 			busEvent.dbg_info = "N/A";
-			pInterfacePlayerRDK->busMessageCallback(std::move(busEvent));
+			{
+				PI_PROFILE_CALLOUT("client_callback::BusMessage");
+				pInterfacePlayerRDK->busMessageCallback(std::move(busEvent));
+			}
 			MW_LOG_MIL("GST_MESSAGE_EOS");
 			pInterfacePlayerRDK->NotifyEOS();
 			break;
@@ -4905,7 +4962,10 @@ static gboolean bus_message(GstBus * bus, GstMessage * msg, InterfacePlayerRDK *
 			//strncpy(busEvent.dbg_info, "N/A", sizeof(busEvent.dbg_info) - 1);
 			//busEvent.dbg_info[sizeof(busEvent.dbg_info) - 1] = '\0';
 			busEvent.dbg_info = "N/A";
-			pInterfacePlayerRDK->busMessageCallback(std::move(busEvent));
+			{
+				PI_PROFILE_CALLOUT("client_callback::BusMessage");
+				pInterfacePlayerRDK->busMessageCallback(std::move(busEvent));
+			}
 		}
 			break;
 		default:
@@ -4949,6 +5009,7 @@ void InterfacePlayerRDK::SetAudioVolume(int volume)
  */
 void InterfacePlayerRDK::SetVolumeOrMuteUnMute(void)
 {
+	PI_PROFILE_SCOPE("InterfacePlayerRDK::SetVolumeOrMuteUnMute");
 	const std::lock_guard<std::mutex> lock(interfacePlayerPriv->gstPrivateContext->volumeMuteMutex);
 	GstElement *gSource = nullptr;
 	const char *mutePropertyName = nullptr;
@@ -5098,6 +5159,7 @@ static gboolean buffering_timeout (gpointer data)
  */
 void InterfacePlayerRDK::SetVideoZoom(int zoom_mode)
 {
+	PI_PROFILE_SCOPE("InterfacePlayerRDK::SetVideoZoom");
 	MW_LOG_MIL(" SetVideoZoom :: ZoomMode %d, video_sink =%p",zoom_mode, interfacePlayerPriv->gstPrivateContext->video_sink);
 
 	interfacePlayerPriv->gstPrivateContext->zoom = static_cast<GstVideoZoomMode>(zoom_mode);
@@ -5116,6 +5178,7 @@ void InterfacePlayerRDK::SetVideoZoom(int zoom_mode)
  */
 void InterfacePlayerRDK::SetVideoMute(bool muted)
 {
+	PI_PROFILE_SCOPE("InterfacePlayerRDK::SetVideoMute");
 	MW_LOG_INFO("muted=%d video_sink =%p", muted, interfacePlayerPriv->gstPrivateContext->video_sink);
 	interfacePlayerPriv->gstPrivateContext->videoMuted = muted;
 	if (interfacePlayerPriv->gstPrivateContext->video_sink)
@@ -5133,6 +5196,7 @@ void InterfacePlayerRDK::SetVideoMute(bool muted)
  */
 bool InterfacePlayerRDK::SetTextStyle(const std::string &options)
 {
+	PI_PROFILE_SCOPE("InterfacePlayerRDK::SetTextStyle");
 	bool ret = false;
 	if (interfacePlayerPriv->gstPrivateContext->subtitle_sink)
 	{
@@ -5203,6 +5267,7 @@ static void GstPlayer_redButtonCallback(GstElement* object, guint hours, guint m
  */
 static GstBusSyncReply bus_sync_handler(GstBus * bus, GstMessage * msg, InterfacePlayerRDK * pInterfacePlayerRDK)
 {
+	PI_PROFILE_SCOPE("gst_cb::bus_sync_handler");
 	InterfacePlayerPriv* privatePlayer = pInterfacePlayerRDK->GetPrivatePlayer();
 	HANDLER_CONTROL_HELPER( privatePlayer->gstPrivateContext->syncControl, GST_BUS_PASS);
 	switch(GST_MESSAGE_TYPE(msg))
@@ -5457,6 +5522,7 @@ void InterfacePlayerRDK::NotifyEOS()
  */
 void InterfacePlayerRDK::NotifyFragmentCachingComplete()
 {
+	PI_PROFILE_SCOPE("InterfacePlayerRDK::NotifyFragmentCachingComplete");
 	if(interfacePlayerPriv->gstPrivateContext->pendingPlayState)
 	{
 		MW_LOG_MIL("InterfacePlayer: Setting pipeline to PLAYING state ");
@@ -5478,6 +5544,7 @@ void InterfacePlayerRDK::NotifyFragmentCachingComplete()
  */
 void InterfacePlayerRDK::EndOfStreamReached(int mediaType, bool &shouldHaltBuffering)
 {
+	PI_PROFILE_SCOPE("InterfacePlayerRDK::EndOfStreamReached");
 	MW_LOG_MIL("entering InterfacePlayer_EndOfStreamReached type %d", mediaType);
 	GstMediaType type = static_cast<GstMediaType>(mediaType);
 
@@ -5547,6 +5614,7 @@ void InterfacePlayerRDK::DisableDecoderHandleNotified()
  */
 bool InterfacePlayerRDK::SignalSubtitleClock(gint64 vPTS, bool state)
 {
+	PI_PROFILE_SCOPE("InterfacePlayerRDK::SignalSubtitleClock");
 	bool signalSent=false;
 	bool underflowState = state;
 	gint64 videoPTS = vPTS;
@@ -5625,6 +5693,7 @@ bool InterfacePlayerRDK::SignalSubtitleClock(gint64 vPTS, bool state)
  */
 void InterfacePlayerRDK::InitializePlayerGstreamerPlugins()
 {
+	PI_PROFILE_SCOPE("InterfacePlayerRDK::InitializePlayerGstreamerPlugins");
 	// Ensure GST is initialized
 	if (!gst_init_check(nullptr, nullptr, nullptr)) {
 		MW_LOG_ERR("gst_init_check() failed");
@@ -5729,6 +5798,7 @@ void InterfacePlayerRDK::InitializePlayerGstreamerPlugins()
  */
 double InterfacePlayerRDK::FlushTrack(int mediaType, double pos, double audioDelta, double subDelta)
 {
+	PI_PROFILE_SCOPE("InterfacePlayerRDK::FlushTrack");
 	double startPosition = 0;
 	GstMediaType type = static_cast<GstMediaType>(mediaType);
 

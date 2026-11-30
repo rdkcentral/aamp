@@ -53,6 +53,7 @@ PlayerIsoBmffBuffer::~PlayerIsoBmffBuffer()
  */
 void PlayerIsoBmffBuffer::setBuffer(uint8_t *buf, size_t sz)
 {
+	PI_PROFILE_SCOPE("PlayerIsoBmffBuffer::setBuffer");
 	buffer = buf;
 	bufSize = sz;
 }
@@ -65,6 +66,7 @@ void PlayerIsoBmffBuffer::setBuffer(uint8_t *buf, size_t sz)
  */
 bool PlayerIsoBmffBuffer::parseBuffer(bool correctBoxSize, int newTrackId)
 {
+	PI_PROFILE_SCOPE("PlayerIsoBmffBuffer::parseBuffer");
 	size_t curOffset = 0;
 	while (curOffset < bufSize)
 	{

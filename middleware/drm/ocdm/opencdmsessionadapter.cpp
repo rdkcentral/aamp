@@ -86,6 +86,7 @@ OCDMSessionAdapter::OCDMSessionAdapter(DrmHelperPtr drmHelper, DrmCallbacks *cal
 
 void OCDMSessionAdapter::initDRMSystem()
 {
+	PI_PROFILE_SCOPE("OCDMSessionAdapter::initDRMSystem");
 	std::lock_guard<std::mutex> guard(decryptMutex);
 	MW_LOG_WARN("initDRMSystem :: enter ");
 	if (m_pOpenCDMSystem == nullptr) {
@@ -120,6 +121,7 @@ OCDMSessionAdapter::~OCDMSessionAdapter()
 void OCDMSessionAdapter::generateDRMSession(const uint8_t *f_pbInitData,
 		uint32_t f_cbInitData, std::string &customData)
 {
+	PI_PROFILE_SCOPE("OCDMSessionAdapter::generateDRMSession");
 	MW_LOG_INFO("at %p, with %p, %p", this , m_pOpenCDMSystem, m_pOpenCDMSession);
 
 	std::lock_guard<std::mutex> guard(decryptMutex);
@@ -253,6 +255,7 @@ void OCDMSessionAdapter::keysUpdatedOCDM() {
 
 DrmData * OCDMSessionAdapter::generateKeyRequest(string& destinationURL, uint32_t timeout)
 {
+	PI_PROFILE_SCOPE("OCDMSessionAdapter::generateKeyRequest");
 	MW_LOG_INFO("at %p, with %p, %p", this , m_pOpenCDMSystem, m_pOpenCDMSession);
 	DrmData * result = NULL;
 
@@ -283,6 +286,7 @@ DrmData * OCDMSessionAdapter::generateKeyRequest(string& destinationURL, uint32_
 
 int OCDMSessionAdapter::processDRMKey(DrmData* key, uint32_t timeout)
 {
+	PI_PROFILE_SCOPE("OCDMSessionAdapter::processDRMKey");
 	MW_LOG_INFO("at %p, with %p, %p", this , m_pOpenCDMSystem, m_pOpenCDMSession);
 	int retValue = -1;
 	const uint8_t* keyMessage = NULL;
@@ -390,6 +394,7 @@ int OCDMSessionAdapter::processDRMKey(DrmData* key, uint32_t timeout)
 
 bool OCDMSessionAdapter::waitForState(KeyState state, const uint32_t timeout)
 {
+	PI_PROFILE_SCOPE("OCDMSessionAdapter::waitForState");
 	if (m_eKeyState == state) {
 		return true;
 	}

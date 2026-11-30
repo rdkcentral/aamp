@@ -105,6 +105,7 @@ void DrmSessionManager::UpdateDRMConfig(
  */
 void DrmSessionManager::clearSessionData()
 {
+	PI_PROFILE_SCOPE("DrmSessionManager::clearSessionData");
 	MW_LOG_WARN(" DrmSessionManager:: Clearing session data");
 	for(int i = 0 ; i < mMaxDRMSessions; i++)
 	{
@@ -197,6 +198,7 @@ bool DrmSessionManager::getFailedKeyIdStatus(int sessionIndex)
  */
 void DrmSessionManager::clearDrmSession(bool forceClearSession)
 {
+	PI_PROFILE_SCOPE("DrmSessionManager::clearDrmSession");
 	for(int i = 0 ; i < mMaxDRMSessions; i++)
 	{
 		// Clear the session data if license key acquisition failed or if forceClearSession is true in the case of LicenseCaching is false.
@@ -447,6 +449,7 @@ DrmSession * DrmSessionManager::createDrmSession( int& responseCode,
  */
 DrmSession* DrmSessionManager::createDrmSession(int &responseCode, int &err, std::shared_ptr<DrmHelper> drmHelper,  DrmCallbacks* Instance, int streamType,void* metaDataPtr)
 {
+	PI_PROFILE_SCOPE("DrmSessionManager::createDrmSession");
 	if (!drmHelper || !Instance)
 	{
 		/* This should never happen, since the caller should have already
@@ -725,6 +728,7 @@ bool DrmSessionManager::ValidateMultiKeySlot(const std::vector<uint8_t> &keyId, 
  */
 KeyState DrmSessionManager::getDrmSession(int &err, std::shared_ptr<DrmHelper> drmHelper, int &selectedSlot, DrmCallbacks* Instance, bool isPrimarySession)
 {
+	PI_PROFILE_SCOPE("DrmSessionManager::getDrmSession");
 	KeyState code = KEY_ERROR;
 	bool keySlotFound = false;
 	bool isCachedKeyId = false;
@@ -967,6 +971,7 @@ KeyState DrmSessionManager::getDrmSession(int &err, std::shared_ptr<DrmHelper> d
  */
 KeyState DrmSessionManager::initializeDrmSession(std::shared_ptr<DrmHelper> drmHelper, int sessionSlot, int &err )
 {
+	PI_PROFILE_SCOPE("DrmSessionManager::initializeDrmSession");
 	KeyState code = KEY_ERROR;
 
 	std::vector<uint8_t> drmInitData;

@@ -30,6 +30,11 @@
 #include <cstring>
 #include <cstdlib>
 #include <atomic>
+#include <chrono>
+#include <climits>
+#include <map>
+#include <mutex>
+#include <algorithm>
 #include "PlayerLogManager.h"
 #include "PlayerUtils.h"
 
@@ -88,17 +93,475 @@ static std::hash<std::thread::id> std_thread_hasher;
 static std::atomic<uint32_t> gMwLogCounter(0);
 static std::atomic<uint32_t> gActiveTuneProfileCount(0);
 
+std::size_t GetPlayerPrintableThreadID( void );
+
+/*
+ * Middleware tune profiler.
+ *
+ * Every PI_PROFILE_SCOPE inside a tune window is accumulated here, keyed by its call path
+ * (e.g. "stream_setup > pipeline_create"). The outermost scope on a thread is a middleware
+ * entry point; the union of those intervals across threads is the wall-clock time the
+ * middleware was busy during the tune, independent of any application-side timing.
+ */
+namespace
+{
+	using SteadyClock = std::chrono::steady_clock;
+	constexpr char kPathSeparator = '\x1f';
+	constexpr size_t kMaxIntervals = 50000;
+	constexpr size_t kMaxReportRows = 250;
+
+	long long NowNs()
+	{
+		return std::chrono::duration_cast<std::chrono::nanoseconds>(SteadyClock::now().time_since_epoch()).count();
+	}
+	double ToMs(long long ns)
+	{
+		return static_cast<double>(ns) / 1e6;
+	}
+
+	struct ScopeStat
+	{
+		unsigned long long count = 0;
+		long long totalNs = 0;
+		long long maxNs = 0;
+		long long minNs = LLONG_MAX;
+		void Add(long long ns)
+		{
+			count++;
+			totalNs += ns;
+			maxNs = std::max(maxNs, ns);
+			minNs = std::min(minNs, ns);
+		}
+	};
+
+	struct ThreadStat
+	{
+		unsigned long long calls = 0;
+		long long busyNs = 0;
+	};
+
+	using Intervals = std::vector<std::pair<long long, long long>>;
+
+	struct StackEntry
+	{
+		const char* name;
+		bool callout;
+	};
+
+	struct TuneProfileData
+	{
+		std::mutex mutex;
+		std::atomic<unsigned> epoch{0};
+		std::atomic<bool> beginMarkerOpen{false};
+		std::string label;
+		std::string result = "n/a";
+		long long windowStartNs = 0;
+		std::map<std::string, ScopeStat> paths;
+		Intervals intervals;
+		Intervals calloutIntervals;
+		std::map<size_t, ThreadStat> threads;
+		bool intervalsTruncated = false;
+	};
+
+	TuneProfileData& Data()
+	{
+		static TuneProfileData data;
+		return data;
+	}
+
+	/* Caller holds d.mutex. */
+	void AppendInterval(TuneProfileData& d, Intervals& target, long long startNs, long long endNs)
+	{
+		if (target.size() < kMaxIntervals)
+		{
+			target.emplace_back(startNs, endNs);
+		}
+		else
+		{
+			d.intervalsTruncated = true;
+		}
+	}
+
+	std::vector<StackEntry>& ThreadScopeStack()
+	{
+		thread_local std::vector<StackEntry> stack;
+		return stack;
+	}
+
+	/* Sorts and merges overlapping intervals. */
+	Intervals MergeIntervals(Intervals v)
+	{
+		std::sort(v.begin(), v.end());
+		Intervals merged;
+		for (const auto& iv : v)
+		{
+			if (merged.empty() || iv.first > merged.back().second)
+			{
+				merged.push_back(iv);
+			}
+			else
+			{
+				merged.back().second = std::max(merged.back().second, iv.second);
+			}
+		}
+		return merged;
+	}
+
+	long long TotalNs(const Intervals& merged)
+	{
+		long long sum = 0;
+		for (const auto& iv : merged)
+		{
+			sum += iv.second - iv.first;
+		}
+		return sum;
+	}
+
+	struct TreeNode
+	{
+		ScopeStat stat;
+		std::map<std::string, TreeNode> children;
+	};
+
+	struct FlatStat
+	{
+		ScopeStat stat;
+		long long selfNs = 0;
+		bool isEntryPoint = false;
+	};
+
+	void InsertPath(TreeNode& root, const std::string& path, const ScopeStat& stat)
+	{
+		TreeNode* node = &root;
+		size_t begin = 0;
+		while (begin <= path.size())
+		{
+			size_t end = path.find(kPathSeparator, begin);
+			if (end == std::string::npos)
+			{
+				end = path.size();
+			}
+			node = &node->children[path.substr(begin, end - begin)];
+			begin = end + 1;
+		}
+		node->stat = stat;
+	}
+
+	long long ChildrenTotalNs(const TreeNode& node)
+	{
+		long long sum = 0;
+		for (const auto& child : node.children)
+		{
+			sum += child.second.stat.totalNs;
+		}
+		return sum;
+	}
+
+	void Flatten(const TreeNode& node, int depth, std::map<std::string, FlatStat>& flat)
+	{
+		for (const auto& child : node.children)
+		{
+			FlatStat& f = flat[child.first];
+			const ScopeStat& s = child.second.stat;
+			f.stat.count += s.count;
+			f.stat.totalNs += s.totalNs;
+			f.stat.maxNs = std::max(f.stat.maxNs, s.maxNs);
+			f.stat.minNs = std::min(f.stat.minNs, s.minNs);
+			f.selfNs += std::max(0LL, s.totalNs - ChildrenTotalNs(child.second));
+			f.isEntryPoint = f.isEntryPoint || (depth == 0 && child.first.compare(0, 8, "(client)") != 0);
+			Flatten(child.second, depth + 1, flat);
+		}
+	}
+
+	size_t gRowsPrinted = 0;
+
+	void PrintTree(const TreeNode& node, int depth, long long windowNs)
+	{
+		std::vector<const std::pair<const std::string, TreeNode>*> sorted;
+		for (const auto& child : node.children)
+		{
+			sorted.push_back(&child);
+		}
+		std::sort(sorted.begin(), sorted.end(), [](const auto* a, const auto* b)
+		{
+			return a->second.stat.totalNs > b->second.stat.totalNs;
+		});
+		for (const auto* child : sorted)
+		{
+			if (gRowsPrinted >= kMaxReportRows)
+			{
+				return;
+			}
+			gRowsPrinted++;
+			const ScopeStat& s = child->second.stat;
+			const long long selfNs = std::max(0LL, s.totalNs - ChildrenTotalNs(child->second));
+			MW_LOG_MIL("PI_PERF   %*s%s  calls=%llu total=%.2f self=%.2f avg=%.2f max=%.2f ms (%.1f%% of tune)",
+				depth * 3, "", child->first.c_str(), s.count, ToMs(s.totalNs), ToMs(selfNs),
+				s.count ? ToMs(s.totalNs) / s.count : 0.0, ToMs(s.maxNs),
+				windowNs > 0 ? 100.0 * s.totalNs / windowNs : 0.0);
+			PrintTree(child->second, depth + 1, windowNs);
+		}
+	}
+
+	void ResetData(TuneProfileData& d, const char* label)
+	{
+		std::lock_guard<std::mutex> lock(d.mutex);
+		d.paths.clear();
+		d.intervals.clear();
+		d.calloutIntervals.clear();
+		d.threads.clear();
+		d.intervalsTruncated = false;
+		d.label = label ? label : "";
+		d.result = "n/a";
+		d.windowStartNs = NowNs();
+		d.epoch.fetch_add(1, std::memory_order_acq_rel);
+	}
+
+	/* Logs the report and invalidates in-flight scopes, so late scope exits cannot leak into the next window. */
+	void EmitReport(TuneProfileData& d)
+	{
+		std::map<std::string, ScopeStat> paths;
+		Intervals intervals, calloutIntervals;
+		std::map<size_t, ThreadStat> threads;
+		std::string label, result;
+		long long windowNs;
+		bool truncated;
+		{
+			std::lock_guard<std::mutex> lock(d.mutex);
+			d.epoch.fetch_add(1, std::memory_order_acq_rel);
+			windowNs = NowNs() - d.windowStartNs;
+			paths.swap(d.paths);
+			intervals.swap(d.intervals);
+			calloutIntervals.swap(d.calloutIntervals);
+			threads.swap(d.threads);
+			label = d.label;
+			result = d.result;
+			truncated = d.intervalsTruncated;
+		}
+		if (paths.empty())
+		{
+			MW_LOG_INFO("PI_PERF no middleware API activity recorded in tune window (%.2f ms, %s)", ToMs(windowNs), label.c_str());
+			return;
+		}
+
+		const Intervals entryUnion = MergeIntervals(intervals);
+		const long long calloutInsideNs = TotalNs(MergeIntervals(calloutIntervals));
+		const long long busyWallNs = TotalNs(entryUnion);
+
+		TreeNode root;
+		for (const auto& p : paths)
+		{
+			InsertPath(root, p.first, p.second);
+		}
+		std::map<std::string, FlatStat> flat;
+		Flatten(root, 0, flat);
+
+		long long threadSumNs = 0;
+		unsigned long long apiCalls = 0;
+		for (const auto& t : threads)
+		{
+			threadSumNs += t.second.busyNs;
+			apiCalls += t.second.calls;
+		}
+		size_t apiCount = 0;
+		for (const auto& f : flat)
+		{
+			apiCount += f.second.isEntryPoint ? 1 : 0;
+		}
+		const double pct = windowNs > 0 ? 100.0 * busyWallNs / windowNs : 0.0;
+
+		MW_LOG_MIL("PI_PERF ======== MIDDLEWARE TUNE PROFILE [%s] result=%s ========", label.c_str(), result.c_str());
+		MW_LOG_MIL("PI_PERF tune_window_ms=%.2f (aamp_tune -> TuneEnd as marked by the application)", ToMs(windowNs));
+		MW_LOG_MIL("PI_PERF middleware_total_ms=%.2f (%.1f%% of tune window, wall-clock union over all threads)", ToMs(busyWallNs), pct);
+		MW_LOG_MIL("PI_PERF middleware_thread_sum_ms=%.2f (sum over threads, exceeds total when threads overlap)", ToMs(threadSumNs));
+		MW_LOG_MIL("PI_PERF outside_middleware_ms=%.2f (network, application, waiting; includes client_callbacks_ms)", ToMs(std::max(0LL, windowNs - busyWallNs)));
+		MW_LOG_MIL("PI_PERF client_callbacks_ms=%.2f (application code called back from middleware, excluded from middleware_total)", ToMs(calloutInsideNs));
+		MW_LOG_MIL("PI_PERF middleware_entry_apis=%zu entry_calls=%llu distinct_scopes=%zu%s", apiCount, apiCalls, flat.size(),
+			truncated ? " (interval list truncated, total is a lower bound)" : "");
+
+		MW_LOG_MIL("PI_PERF ---- per thread (entry-point time) ----");
+		for (const auto& t : threads)
+		{
+			MW_LOG_MIL("PI_PERF   thread=%zx entry_calls=%llu busy_ms=%.2f", t.first, t.second.calls, ToMs(t.second.busyNs));
+		}
+
+		std::vector<const std::pair<const std::string, FlatStat>*> sorted;
+		for (const auto& f : flat)
+		{
+			sorted.push_back(&f);
+		}
+		std::sort(sorted.begin(), sorted.end(), [](const auto* a, const auto* b)
+		{
+			return a->second.stat.totalNs > b->second.stat.totalNs;
+		});
+		MW_LOG_MIL("PI_PERF ---- per API / scope, by total time (E = middleware entry point; self excludes nested scopes) ----");
+		size_t rows = 0;
+		for (const auto* f : sorted)
+		{
+			if (rows++ >= kMaxReportRows)
+			{
+				break;
+			}
+			const ScopeStat& s = f->second.stat;
+			MW_LOG_MIL("PI_PERF   %c %s  calls=%llu total=%.2f self=%.2f avg=%.2f max=%.2f min=%.2f ms (%.1f%% of tune)",
+				f->second.isEntryPoint ? 'E' : ' ', f->first.c_str(), s.count, ToMs(s.totalNs), ToMs(f->second.selfNs),
+				s.count ? ToMs(s.totalNs) / s.count : 0.0, ToMs(s.maxNs), ToMs(s.minNs == LLONG_MAX ? 0 : s.minNs),
+				windowNs > 0 ? 100.0 * s.totalNs / windowNs : 0.0);
+		}
+
+		MW_LOG_MIL("PI_PERF ---- call tree (all threads merged) ----");
+		gRowsPrinted = 0;
+		PrintTree(root, 0, windowNs);
+		MW_LOG_MIL("PI_PERF PI_PERF_SUMMARY window_ms=%.2f middleware_ms=%.2f middleware_pct=%.1f thread_sum_ms=%.2f apis=%zu calls=%llu result=%s",
+			ToMs(windowNs), ToMs(busyWallNs), pct, ToMs(threadSumNs), apiCount, apiCalls, result.c_str());
+	}
+}
+
+PIScopeToken PIProfileScopeEnter(const char* name, bool callout)
+{
+	PIScopeToken token;
+	TuneProfileData& d = Data();
+	token.epoch = d.epoch.load(std::memory_order_acquire);
+	if (PIIsTuneProfileActive())
+	{
+		token.tracked = true;
+		token.callout = callout;
+		token.startNs = NowNs();
+		ThreadScopeStack().push_back({name, callout});
+	}
+	return token;
+}
+
+void PIProfileScopeExit(const PIScopeToken& token)
+{
+	if (!token.tracked)
+	{
+		return;
+	}
+	const long long endNs = NowNs();
+	const long long durNs = endNs - token.startNs;
+	std::vector<StackEntry>& stack = ThreadScopeStack();
+	std::string path;
+	bool insideCallout = false;
+	for (size_t i = 0; i < stack.size(); i++)
+	{
+		if (i > 0)
+		{
+			path += kPathSeparator;
+		}
+		if (stack[i].callout)
+		{
+			path += "(client) ";
+			insideCallout = insideCallout || (i + 1 < stack.size());
+		}
+		path += stack[i].name;
+	}
+	const bool isRoot = (stack.size() == 1);
+	const bool rootIsEntryPoint = !stack.front().callout;
+	stack.pop_back();
+
+	/* Time spent in client callbacks nested under an entry point is not middleware time:
+	 * the entry point is recorded as the segments around its callbacks. */
+	static thread_local Intervals tlCallouts;
+	Intervals segments;
+	const bool isNestedCallout = token.callout && !isRoot && rootIsEntryPoint && !insideCallout;
+	if (isNestedCallout)
+	{
+		tlCallouts.emplace_back(token.startNs, endNs);
+	}
+	else if (isRoot && !token.callout)
+	{
+		long long cursor = token.startNs;
+		for (const auto& c : tlCallouts)
+		{
+			if (c.first > cursor)
+			{
+				segments.emplace_back(cursor, c.first);
+			}
+			cursor = std::max(cursor, c.second);
+		}
+		if (endNs > cursor)
+		{
+			segments.emplace_back(cursor, endNs);
+		}
+		tlCallouts.clear();
+	}
+
+	TuneProfileData& d = Data();
+	std::lock_guard<std::mutex> lock(d.mutex);
+	if (token.epoch != d.epoch.load(std::memory_order_acquire))
+	{
+		return;
+	}
+	d.paths[path].Add(durNs);
+	if (isNestedCallout)
+	{
+		AppendInterval(d, d.calloutIntervals, token.startNs, endNs);
+	}
+	else if (isRoot && !token.callout)
+	{
+		ThreadStat& t = d.threads[GetPlayerPrintableThreadID()];
+		t.calls++;
+		for (const auto& s : segments)
+		{
+			t.busyNs += s.second - s.first;
+			AppendInterval(d, d.intervals, s.first, s.second);
+		}
+	}
+}
+
 void PIStartTuneProfile()
 {
-	gActiveTuneProfileCount.fetch_add(1, std::memory_order_acq_rel);
+	if (gActiveTuneProfileCount.fetch_add(1, std::memory_order_acq_rel) == 0)
+	{
+		ResetData(Data(), "");
+	}
 }
 
 void PIStopTuneProfile()
 {
 	uint32_t activeCount = gActiveTuneProfileCount.load(std::memory_order_acquire);
-	while (activeCount > 0 && !gActiveTuneProfileCount.compare_exchange_weak(
-		activeCount, activeCount - 1, std::memory_order_acq_rel))
+	while (activeCount > 0)
 	{
+		if (gActiveTuneProfileCount.compare_exchange_weak(activeCount, activeCount - 1, std::memory_order_acq_rel))
+		{
+			if (activeCount == 1)
+			{
+				EmitReport(Data());
+			}
+			break;
+		}
+	}
+}
+
+void PITuneProfileBegin(const char* label)
+{
+	TuneProfileData& d = Data();
+	if (d.beginMarkerOpen.exchange(true))
+	{
+		PITuneProfileEnd("restarted");
+		d.beginMarkerOpen.store(true);
+	}
+	const bool firstWindow = !PIIsTuneProfileActive();
+	PIStartTuneProfile();
+	std::lock_guard<std::mutex> lock(d.mutex);
+	d.label = label ? label : "";
+	if (!firstWindow)
+	{
+		d.windowStartNs = NowNs();
+	}
+}
+
+void PITuneProfileEnd(const char* result)
+{
+	TuneProfileData& d = Data();
+	if (d.beginMarkerOpen.exchange(false))
+	{
+		{
+			std::lock_guard<std::mutex> lock(d.mutex);
+			d.result = result ? result : "n/a";
+		}
+		PIStopTuneProfile();
 	}
 }
 
