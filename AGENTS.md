@@ -15,4 +15,4 @@ build and run notes.
 - Use a scratch config directory: `AAMP_CFG_DIR=/path` makes aamp-cli read
   `aamp.cfg` and `aampcli.csv` from it instead of `$HOME`.
 - aamp-cli reads commands from stdin when it is not a TTY, for example:
-  `(sleep 2; echo <url>; sleep 10; echo ff4; sleep 5; echo exit) | AAMP_CFG_DIR=... build/Debug/aamp-cli`
+  `(sleep 2; echo '<url>'; sleep 10; echo ff4; sleep 5; echo exit) | AAMP_CFG_DIR=... build/Debug/aamp-cli`
