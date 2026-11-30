@@ -294,6 +294,22 @@ bool PrivateInstanceAAMP::RejectUnsupportedTrickplayRate(float requestedRate)
 	return reject;
 }
 
+void PrivateInstanceAAMP::NotifyVideoFragmentCached()
+{
+}
+
+void PrivateInstanceAAMP::NotifyVideoFragmentInjected()
+{
+}
+
+void PrivateInstanceAAMP::StartTrickplayTransitionProfile(float fromRate, float toRate, long long startMs)
+{
+}
+
+void PrivateInstanceAAMP::MarkTrickplayTransition(TrickplayTransitionStage stage)
+{
+}
+
 void PrivateInstanceAAMP::NotifyReservationComplete(const std::string& reservationId)
 {
 	if (g_mockPrivateInstanceAAMP != nullptr)

@@ -777,6 +777,7 @@ void PlayerInstanceAAMP::SetRateInternal(float rate,int overshootcorrection)
 {
 	if( aamp )
 	{
+		const long long setRateStartMs = aamp_GetCurrentTimeMS();
 		AAMPLOG_INFO("PLAYER[%d] rate=%f.", aamp->mPlayerId, rate);
 		AAMPPlayerState state = GetState();
 
@@ -1097,6 +1098,7 @@ void PlayerInstanceAAMP::SetRateInternal(float rate,int overshootcorrection)
 				if(aamp->mbDetached){
 					aamp->mbPlayEnabled = true;
 				}
+				const float previousRate = aamp->mSinkPaused.load() ? AAMP_RATE_PAUSE : aamp->rate;
 
 				// Set rate before ActivatePlayer so that GetFirstPTS (called inside
 				// AampStreamSinkManager::ActivatePlayer) sees the new rate and correctly
@@ -1137,6 +1139,7 @@ void PlayerInstanceAAMP::SetRateInternal(float rate,int overshootcorrection)
 				aamp->EnableDownloads();
 				aamp->ResumeDownloads();
 
+				aamp->StartTrickplayTransitionProfile(previousRate, rate, setRateStartMs);
 				{
 					PrivateInstanceAAMP::SetRateProtect setRateLock(aamp);
 					aamp->TuneHelper(tuneTypePlay); // this unpauses pipeline as side effect

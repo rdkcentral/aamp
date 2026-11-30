@@ -74,6 +74,7 @@
 #include "TextTrackInfo.h"
 #include "AAMPAnomalyMessageType.h"
 #include "AampDemuxDataTypes.h"
+#include "AampTrickplayTransition.h"
 
 #define FAKE_TUNE_URL "file:///etc/manifest.mpd" /**< Fake tune URL for testing purposes */
 
@@ -1753,6 +1754,40 @@ public:
 	 * @return true if the rate was rejected and must not be applied
 	 */
 	bool RejectUnsupportedTrickplayRate(float requestedRate);
+
+	/**
+	 * @fn NotifyVideoFragmentCached
+	 * @brief Called when a video media fragment has been downloaded or read from the TSB and cached for injection
+	 * @return void
+	 */
+	void NotifyVideoFragmentCached();
+
+	/**
+	 * @fn NotifyVideoFragmentInjected
+	 * @brief Called when a video media fragment has been injected
+	 * @return void
+	 */
+	void NotifyVideoFragmentInjected();
+
+	/**
+	 * @fn StartTrickplayTransitionProfile
+	 * @brief Start timing a SetRate() transition; the stage timings are logged once the first frame at the new rate is reported
+	 *
+	 * @param[in] fromRate - rate before the transition
+	 * @param[in] toRate - rate after the transition
+	 * @param[in] startMs - time of the SetRate() request
+	 * @return void
+	 */
+	void StartTrickplayTransitionProfile(float fromRate, float toRate, long long startMs);
+
+	/**
+	 * @fn MarkTrickplayTransition
+	 * @brief Record that a stage of the SetRate() transition in progress has been reached
+	 *
+	 * @param[in] stage - stage reached
+	 * @return void
+	 */
+	void MarkTrickplayTransition(TrickplayTransitionStage stage);
 
 	/**
 	 * @fn ApplySpeedChangeEffects
@@ -4564,6 +4599,7 @@ protected:
 	bool mTunedEventPending;
 	bool mSeekOperationInProgress;
 	bool mTrickplayInProgress;
+	AampTrickplayTransitionProfiler mTrickplayTransitionProfiler;	/**< stage timings of the SetRate() transition in progress */
 	std::map<guint, bool> mPendingAsyncEvents;
 	std::unordered_map<std::string, std::vector<std::string>> mCustomHeaders;
 	bool mIsFirstRequestToFOG;

@@ -714,6 +714,7 @@ install(FILES
 	AampLLDASHData.h
 	AampTSBSessionManager.h
 	AampTsbReader.h
+	AampTrickplayTransition.h
 	AampTrackWorker.hpp
 	AampTrackWorkerManager.hpp
 	AampDownloadInfo.hpp
