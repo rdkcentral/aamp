@@ -647,11 +647,6 @@ public:
 	void ResetState();
 
 	/**
-	 * @fn ClearMaps
-	 */
-	void ClearMaps();
-
-	/**
 	 * @brief Places ads using the provided AampMPDParseHelper object.
 	 * This function is responsible for placing ads using the provided AampMPDParseHelper object.
 	 *

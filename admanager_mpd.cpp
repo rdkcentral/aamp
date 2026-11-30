@@ -219,17 +219,7 @@ void PrivateCDAIObjectMPD::ResetState()
 	mAdState = AdState::OUTSIDE_ADBREAK;
 	// NOTE: mVodAdBreaks and mNextVodBreakToCheck are intentionally NOT cleared here.
 	// They are populated by RegisterVodAdBreak() before Init() is called and must
-	// survive the ResetState() call that Init() makes at startup.  They are cleared
-	// in ClearMaps() (called on Stop/retune) instead.
-}
-
-/**
- * @brief Method to clear the maps in the CDAI object
- */
-void PrivateCDAIObjectMPD::ClearMaps()
-{
-	mAdBreaks.clear();
-	mPeriodMap.clear();
+	// survive the ResetState() call that Init() makes at startup.
 }
 
 /**

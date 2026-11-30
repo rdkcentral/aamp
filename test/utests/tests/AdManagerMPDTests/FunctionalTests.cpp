@@ -294,7 +294,6 @@ TEST_F(AdManagerMPDTests, InsertToPeriodMapTest)
  *
  * This test case verifies that the `PrunePeriodMaps` function correctly removes ad breaks and periods
  * that are not present in the provided list of new period IDs.
- * This test case also verifies that the `ClearMaps` function correctly removes all ad breaks and periods
  *
  * @note This test case is part of the AdManagerMPDTests fixture.
  */
@@ -328,11 +327,6 @@ TEST_F(AdManagerMPDTests, PrunePeriodMapsTest)
 
   EXPECT_FALSE(mPrivateCDAIObjectMPD->isAdBreakObjectExist("testPeriodId1"));
   EXPECT_FALSE(mPrivateCDAIObjectMPD->isPeriodExist("testPeriodId1"));
-
-  // Call the function to test
-  mPrivateCDAIObjectMPD->ClearMaps();
-  EXPECT_EQ(mPrivateCDAIObjectMPD->mAdBreaks.size(), 0);
-  EXPECT_EQ(mPrivateCDAIObjectMPD->mPeriodMap.size(), 0);
 }
 
 /**
