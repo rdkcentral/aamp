@@ -111,6 +111,7 @@
 #define TSB_READER_TRICKPLAY_STARTUP_BURST 4		/**< Fragments read from AAMP TSB back to back, without pacing, when trickplay starts */
 #define TSB_FRAGMENTS_NEEDED_WITH_INIT 2		/**< Cache slots needed to push an AAMP TSB fragment that brings a new init fragment */
 #define MAX_INIT_FRAGMENT_CACHE_PER_TRACK  5       		/**< Max No Of cached Init fragments per track */
+#define DEFERRED_SPEED_CHANGED_EVENT_TIMEOUT_MS 2000	/**< Max time a trickplay speed changed event is held back waiting for the first injected fragment (checked on each progress report) */
 #define MIN_SEG_DURATION_THRESHOLD	(0.25)			/**< Min Segment Duration threshold for pushing to pipeline at period End*/
 #define AAMP_DASH_PERIOD_TAIL_START_TOLERANCE_SEC (0.3)	/**< Segments starting within this of the Period end, or after it, are tail-drop candidates */
 #define AAMP_DASH_PERIOD_TAIL_MIN_OVERHANG_SEC (0.2)	/**< Tail candidates ending no more than this past the Period end are kept as valid tiny final segments */

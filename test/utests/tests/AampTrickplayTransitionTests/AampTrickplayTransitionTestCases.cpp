@@ -19,7 +19,12 @@
 
 /**
  * @file AampTrickplayTransitionTestCases.cpp
- * @brief L1 tests for AampTrickplayTransitionProfiler.
+ * @brief L1 tests for AampDeferredSpeedChange and AampTrickplayTransitionProfiler.
+ *
+ * AampDeferredSpeedChange contract: once armed, the speed changed event of a rate change is
+ * released exactly once - when the rate change completes if a fragment at the new rate was
+ * already injected, otherwise on the first injected fragment, or when it times out. Fragments
+ * injected before ClearInjected() (previous rate) do not count. Cancel() drops the event.
  *
  * AampTrickplayTransitionProfiler contract: records the first time each stage is reached,
  * relative to the start time, and completes on the first frame reported after a fragment
@@ -29,6 +34,117 @@
 
 #include <gtest/gtest.h>
 #include "AampTrickplayTransition.h"
+
+class AampDeferredSpeedChangeTests : public ::testing::Test
+{
+protected:
+	AampDeferredSpeedChange mDeferred;
+};
+
+TEST_F(AampDeferredSpeedChangeTests, NotArmed_DeferSendsNow)
+{
+	EXPECT_TRUE(mDeferred.Defer(4.0f, 1000));
+	EXPECT_FALSE(mDeferred.IsArmed());
+}
+
+TEST_F(AampDeferredSpeedChangeTests, Armed_NoInjection_DeferHoldsEventUntilFirstInjection)
+{
+	float rate = 0;
+	mDeferred.Arm();
+	mDeferred.ClearInjected();
+	EXPECT_FALSE(mDeferred.Defer(4.0f, 1000));
+
+	EXPECT_TRUE(mDeferred.OnFragmentInjected(rate));
+	EXPECT_FLOAT_EQ(rate, 4.0f);
+
+	// Released once only
+	EXPECT_FALSE(mDeferred.OnFragmentInjected(rate));
+	EXPECT_FALSE(mDeferred.IsArmed());
+}
+
+TEST_F(AampDeferredSpeedChangeTests, Armed_InjectedBeforeRateChangeCompletes_DeferSendsNow)
+{
+	float rate = 0;
+	mDeferred.Arm();
+	mDeferred.ClearInjected();
+	EXPECT_FALSE(mDeferred.OnFragmentInjected(rate));
+
+	EXPECT_TRUE(mDeferred.Defer(-4.0f, 1000));
+	EXPECT_FALSE(mDeferred.OnFragmentInjected(rate));
+}
+
+TEST_F(AampDeferredSpeedChangeTests, InjectionAtPreviousRate_ClearedByTeardown_DoesNotCount)
+{
+	float rate = 0;
+	mDeferred.Arm();
+	// Fragment injected at the previous rate before its injectors were stopped
+	EXPECT_FALSE(mDeferred.OnFragmentInjected(rate));
+	mDeferred.ClearInjected();
+
+	EXPECT_FALSE(mDeferred.Defer(4.0f, 1000));
+	EXPECT_TRUE(mDeferred.OnFragmentInjected(rate));
+	EXPECT_FLOAT_EQ(rate, 4.0f);
+}
+
+TEST_F(AampDeferredSpeedChangeTests, Pending_ExpireBeforeTimeout_KeepsEvent)
+{
+	float rate = 0;
+	mDeferred.Arm();
+	mDeferred.ClearInjected();
+	EXPECT_FALSE(mDeferred.Defer(4.0f, 1000));
+
+	EXPECT_FALSE(mDeferred.Expire(2999, 2000, rate));
+	EXPECT_TRUE(mDeferred.OnFragmentInjected(rate));
+	EXPECT_FLOAT_EQ(rate, 4.0f);
+}
+
+TEST_F(AampDeferredSpeedChangeTests, Pending_ExpireAtTimeout_ReleasesEventOnce)
+{
+	float rate = 0;
+	mDeferred.Arm();
+	mDeferred.ClearInjected();
+	EXPECT_FALSE(mDeferred.Defer(16.0f, 1000));
+
+	EXPECT_TRUE(mDeferred.Expire(3000, 2000, rate));
+	EXPECT_FLOAT_EQ(rate, 16.0f);
+	EXPECT_FALSE(mDeferred.OnFragmentInjected(rate));
+	EXPECT_FALSE(mDeferred.Expire(9000, 2000, rate));
+}
+
+TEST_F(AampDeferredSpeedChangeTests, ArmedButRateChangeNotComplete_ExpireDoesNothing)
+{
+	float rate = 0;
+	mDeferred.Arm();
+	EXPECT_FALSE(mDeferred.Expire(1000000, 2000, rate));
+	EXPECT_TRUE(mDeferred.IsArmed());
+}
+
+TEST_F(AampDeferredSpeedChangeTests, Cancel_DropsPendingEvent)
+{
+	float rate = 0;
+	mDeferred.Arm();
+	mDeferred.ClearInjected();
+	EXPECT_FALSE(mDeferred.Defer(4.0f, 1000));
+
+	mDeferred.Cancel();
+	EXPECT_FALSE(mDeferred.IsArmed());
+	EXPECT_FALSE(mDeferred.OnFragmentInjected(rate));
+	EXPECT_FALSE(mDeferred.Expire(1000000, 2000, rate));
+}
+
+TEST_F(AampDeferredSpeedChangeTests, RearmWhilePending_DropsEarlierEvent)
+{
+	float rate = 0;
+	mDeferred.Arm();
+	mDeferred.ClearInjected();
+	EXPECT_FALSE(mDeferred.Defer(4.0f, 1000));
+
+	// A newer trickplay rate change starts before anything was injected
+	mDeferred.Arm();
+	mDeferred.ClearInjected();
+	EXPECT_FALSE(mDeferred.OnFragmentInjected(rate));
+	EXPECT_TRUE(mDeferred.Defer(16.0f, 1100));
+}
 
 class AampTrickplayTransitionProfilerTests : public ::testing::Test
 {
