@@ -1204,8 +1204,8 @@ size_t PrivateInstanceAAMP::HandleSSLWriteCallback ( char *ptr, size_t size, siz
 			bool isChunkMode = context->aamp->GetLLDashServiceData()->lowLatencyMode &&
 							   context->aamp->GetLLDashChunkMode() &&
 							   !mCtx->IsLocalTSBInjection();
-			// Prevent injection if the user paused the playback, but not if the playback was paused due to underflow
-			bool injectionPaused = (IsLocalAAMPTsb() && mSinkPaused.load() && !context->aamp->GetBufUnderFlowStatus());
+			// Prevent injection if playback is paused, but not if it was paused due to underflow
+			bool injectionPaused = IsLocalAAMPTsbPausedWithoutUnderflow();
 			if (isChunkMode && ptr && (numBytesForBlock > 0) && !injectionPaused &&
 				(context->mediaType == eMEDIATYPE_VIDEO ||
 				context->mediaType ==  eMEDIATYPE_AUDIO ||
@@ -11907,6 +11907,7 @@ bool PrivateInstanceAAMP::SetStateBufferingIfRequired()
 	// a download that may never arrive.
 	if(IsFragmentCachingRequired() && mpStreamAbstractionAAMP)
 	{
+		// Initial caching is tracked on the video track (MediaTrack::UpdateTSAfterFetchStats)
 		MediaTrack *video = mpStreamAbstractionAAMP->GetMediaTrack(eTRACK_VIDEO);
 		if(video && video->CompleteInitialCachingIfTargetMet(GetInitialBufferDuration()))
 		{
