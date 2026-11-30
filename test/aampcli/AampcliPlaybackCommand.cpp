@@ -42,12 +42,12 @@ static std::string mFogHostPrefix="127.0.0.1:9080"; //Default host string for "f
 std::vector<AdvertInfo> mAdvertList;
 /**
  * @brief Global MP4 demuxer instance for CLI parsing operations
- * 
+ *
  * Lifecycle management:
  * - Lazily initialized in parse() command when first needed
  * - Explicitly reset in HandleCommandExit() when player is destroyed
  * - Automatically cleaned up at program termination via shared_ptr destructor
- * 
+ *
  * Note: This is a test/CLI utility, so global state is acceptable for simplicity.
  * In production code, this would be encapsulated in a class with proper RAII.
  */
@@ -165,7 +165,7 @@ void PlaybackCommand::HandleCommandBatch()
 			AAMPCLI_PRINTF("[AAMPCLI] ERROR - nested batch command not allowed\n");
 			continue;
 		}
-		
+
 		else if (!line.empty() && line[0] != '#')
 		{
 			AAMPCLI_PRINTF("[AAMPCLI] Executing command: %s\n", line.c_str());
@@ -295,6 +295,7 @@ void PlaybackCommand::HandleCommandTuneLocator( const char *cmd, PlayerInstanceA
 		playerInstanceAamp->SetAlternateContents(advertInfo.adBreakId, adId, advertInfo.url);
 		playerInstanceAamp->NotifyReservationComplete(advertInfo.adBreakId);
 	}
+	mAdvertList.clear(); //Clear list, it has been used
 
 	const auto sid = mAampcli.GetSessionId();
 	const char *contentType = (mAampcli.mContentType.empty()) ? nullptr : mAampcli.mContentType.c_str();
@@ -382,14 +383,14 @@ void PlaybackCommand::HandleCommandGetConfig( const char *cmd, PlayerInstanceAAM
 
 /**
  * @brief Cleanup global MP4 demuxer resources
- * 
+ *
  * This function ensures proper cleanup of the global mp4Demux shared_ptr.
  * Called from HandleCommandExit() and provides explicit resource cleanup.
- * 
+ *
  * Note: For additional safety during abnormal program termination, this function
  * could be registered as an atexit() handler in the main() function:
  *   std::atexit(CleanupMp4DemuxResources);
- * 
+ *
  * However, since mp4Demux is a shared_ptr, it will automatically be cleaned up
  * when the program terminates, even without explicit cleanup.
  */
@@ -1395,7 +1396,7 @@ std::string PlaybackCommand::getManifestData(std::string& url)
 		if(curl)
 		{
 			CURL_EASY_SETOPT_STRING(curl, CURLOPT_USERAGENT, "aamp-getManifestData/1.0");
-			
+
 			if( delim != std::string::npos )
 			{
 				std::string range = url.substr(delim+1);
