@@ -295,7 +295,6 @@ void PlaybackCommand::HandleCommandTuneLocator( const char *cmd, PlayerInstanceA
 		playerInstanceAamp->SetAlternateContents(advertInfo.adBreakId, adId, advertInfo.url);
 		playerInstanceAamp->NotifyReservationComplete(advertInfo.adBreakId);
 	}
-	mAdvertList.clear(); //Clear list, it has been used
 
 	const auto sid = mAampcli.GetSessionId();
 	const char *contentType = (mAampcli.mContentType.empty()) ? nullptr : mAampcli.mContentType.c_str();
