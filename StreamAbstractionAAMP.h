@@ -372,9 +372,12 @@ public:
 
 	/**
 	 * @fn WaitForCachedFragmentInjected
+	 * @param timeoutMs - timeout in milliseconds. -1 for infinite wait
+	 * @param cancel - optional flag that also ends the wait when set. It is checked under the track lock, so
+	 *                 a cancel that is set before AbortWaitForCachedFragmentInjected() is never missed.
 	 * @retval true if fragment injected, false on abort.
 	 */
-	bool WaitForCachedFragmentInjected(int timeoutMs = -1);
+	bool WaitForCachedFragmentInjected(int timeoutMs = -1, const std::atomic<bool> *cancel = nullptr);
 
 	/**
 	 * @fn AbortWaitForCachedAndFreeFragment
@@ -839,6 +842,7 @@ private:
 	std::mutex injectorStartMutex;  		/**< Mutex to protect injector start */
 	std::thread fragmentInjectorThreadID;  	/**< Fragment injector thread id*/
 	std::condition_variable fragmentInjected;	/**< Signaled after a fragment is injected*/
+	uint32_t fragmentInjectedWaitAbortCount{0};	/**< Incremented by AbortWaitForCachedFragmentInjected() to release current waiters, protected by mutex */
 	std::thread bufferMonitorThreadID;    	/**< Buffer Monitor thread id */
 	std::atomic_bool bufferMonitorStop{false};	/**< Set to request the Buffer Monitor thread to exit */
 	std::thread subtitleClockThreadID;    	/**< subtitle clock synchronisation thread id */

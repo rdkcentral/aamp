@@ -356,7 +356,7 @@ uint32_t MediaTrack::GetManifestUpdateCounter()
 	return 0;
 }
 
-bool MediaTrack::WaitForCachedFragmentInjected(int timeoutMs)
+bool MediaTrack::WaitForCachedFragmentInjected(int timeoutMs, const std::atomic<bool> *cancel)
 {
 	return true;
 }
