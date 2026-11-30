@@ -1647,7 +1647,7 @@ void MediaTrack::FlushFetchedFragments()
 /**
  * @brief Flushes all cached fragments
  * Flushes all media fragments and resets all relevant counters
- * Only intended for use on subtitle streams
+ * Acquires the track mutex; callers already holding it must use FlushFragmentsLocked()
  */
 void MediaTrack::FlushFragments()
 {
@@ -4612,5 +4612,5 @@ void StreamAbstractionAAMP::ReinitializeInjection(double rate)
 			track->playContext->setRate(rate, PlayMode_normal);
 		}
 	}
-
 }
+
