@@ -2499,6 +2499,7 @@ bool PrivateInstanceAAMP::IsAtLivePoint()
 
 void PrivateInstanceAAMP::MonitorProgress(bool sync, bool beginningOfStream)
 {
+	SendDeferredSpeedChangedEventIfExpired();
 	AAMPPlayerState state = GetState();
 	if (state == eSTATE_SEEKING)
 	{
@@ -3643,6 +3644,138 @@ void PrivateInstanceAAMP::ApplySpeedChangeEffects(float rate)
  */
 void PrivateInstanceAAMP::NotifySpeedChanged(float rate, bool changeState)
 {
+	// This speed change supersedes any event still held back for an earlier trickplay rate
+	mDeferredSpeedChange.Cancel();
+	NotifySpeedChangedInternal(rate, changeState, true);
+}
+
+/**
+ * @brief Notify speed change, holding back the event until the first fragment at the new rate is injected
+ */
+void PrivateInstanceAAMP::NotifySpeedChangedDeferred(float rate, bool changeState)
+{
+	const bool sendNow = mDeferredSpeedChange.Defer(rate, aamp_GetCurrentTimeMS());
+	if (!sendNow)
+	{
+		AAMPLOG_MIL("Speed changed event for rate %.2f deferred until the first fragment is injected", rate);
+	}
+	NotifySpeedChangedInternal(rate, changeState, sendNow);
+}
+
+/**
+ * @brief Arm the deferral of the speed changed event of a fast forward/rewind rate change
+ */
+bool PrivateInstanceAAMP::ArmDeferredSpeedChangedEvent()
+{
+	bool armed = false;
+	if (ISCONFIGSET_PRIV(eAAMPConfig_DeferTrickplaySpeedChangedEvent))
+	{
+		mDeferredSpeedChange.Arm();
+		armed = true;
+	}
+	else
+	{
+		mDeferredSpeedChange.Cancel();
+	}
+	return armed;
+}
+
+/**
+ * @brief Async task sending a speed changed event that was held back
+ */
+static int SendDeferredSpeedChangedEventTask(void *arg)
+{
+	PrivateInstanceAAMP *aamp = static_cast<PrivateInstanceAAMP *>(arg);
+	aamp->SendSpeedChangedEvent(aamp->mDeferredSpeedChangeRate.load());
+	return 0;
+}
+
+/**
+ * @brief Send a held back speed changed event if it has waited too long for the first fragment
+ */
+void PrivateInstanceAAMP::SendDeferredSpeedChangedEventIfExpired()
+{
+	float rate = 0;
+	if (mDeferredSpeedChange.Expire(aamp_GetCurrentTimeMS(), DEFERRED_SPEED_CHANGED_EVENT_TIMEOUT_MS, rate))
+	{
+		AAMPLOG_WARN("No fragment injected within %d ms of the rate change, sending speed changed event for rate %.2f",
+					 DEFERRED_SPEED_CHANGED_EVENT_TIMEOUT_MS, rate);
+		SendSpeedChangedEvent(rate);
+	}
+}
+
+/**
+ * @brief Called when a video media fragment has been cached for injection
+ */
+void PrivateInstanceAAMP::NotifyVideoFragmentCached()
+{
+	MarkTrickplayTransition(TrickplayTransitionStage::FirstFragmentCached);
+}
+
+/**
+ * @brief Called when a video media fragment has been injected
+ */
+void PrivateInstanceAAMP::NotifyVideoFragmentInjected()
+{
+	MarkTrickplayTransition(TrickplayTransitionStage::FirstFragmentInjected);
+	float rate = 0;
+	if (mDeferredSpeedChange.OnFragmentInjected(rate))
+	{
+		AAMPLOG_MIL("First fragment injected, sending deferred speed changed event for rate %.2f", rate);
+		// Called from an injector thread; deliver from the scheduler so the injector is not held up
+		mDeferredSpeedChangeRate = rate;
+		if (ScheduleAsyncTask(SendDeferredSpeedChangedEventTask, this, "SendDeferredSpeedChangedEvent") == AAMP_TASK_ID_INVALID)
+		{
+			SendSpeedChangedEvent(rate);
+		}
+	}
+}
+
+/**
+ * @brief Start timing a SetRate() transition
+ */
+void PrivateInstanceAAMP::StartTrickplayTransitionProfile(float fromRate, float toRate, long long startMs)
+{
+	std::string superseded = mTrickplayTransitionProfiler.Start(fromRate, toRate, startMs);
+	if (!superseded.empty())
+	{
+		AAMPLOG_MIL("Trickplay transition %s", superseded.c_str());
+	}
+}
+
+/**
+ * @brief Record a stage of the SetRate() transition in progress
+ */
+void PrivateInstanceAAMP::MarkTrickplayTransition(TrickplayTransitionStage stage)
+{
+	std::string summary;
+	if (mTrickplayTransitionProfiler.Mark(stage, aamp_GetCurrentTimeMS(), summary))
+	{
+		AAMPLOG_MIL("Trickplay transition %s", summary.c_str());
+	}
+}
+
+/**
+ * @brief Send the speed changed event to listeners
+ */
+void PrivateInstanceAAMP::SendSpeedChangedEvent(float rate)
+{
+	if(ISCONFIGSET_PRIV(eAAMPConfig_RepairIframes))
+	{
+		AAMPLOG_WARN("mRepairIframes is set, sending pseudo rate %f for the actual rate %f", getPseudoTrickplayRate(rate), rate);
+		SendEvent(std::make_shared<SpeedChangedEvent>(getPseudoTrickplayRate(rate), GetSessionId()),AAMP_EVENT_ASYNC_MODE);
+	}
+	else
+	{
+		SendEvent(std::make_shared<SpeedChangedEvent>(rate, GetSessionId()),AAMP_EVENT_ASYNC_MODE);
+	}
+}
+
+/**
+ * @brief Apply a speed change and optionally send the speed changed event
+ */
+void PrivateInstanceAAMP::NotifySpeedChangedInternal(float rate, bool changeState, bool sendEvent)
+{
 	if (changeState)
 	{
 		if (rate == 0)
@@ -3667,14 +3800,9 @@ void PrivateInstanceAAMP::NotifySpeedChanged(float rate, bool changeState)
 			PlayerCCManager::GetInstance()->SetTrickplayStatus(true);
 		}
 	}
-	if(ISCONFIGSET_PRIV(eAAMPConfig_RepairIframes))
+	if (sendEvent)
 	{
-		AAMPLOG_WARN("mRepairIframes is set, sending pseudo rate %f for the actual rate %f", getPseudoTrickplayRate(rate), rate);
-		SendEvent(std::make_shared<SpeedChangedEvent>(getPseudoTrickplayRate(rate), GetSessionId()),AAMP_EVENT_ASYNC_MODE);
-	}
-	else
-	{
-		SendEvent(std::make_shared<SpeedChangedEvent>(rate, GetSessionId()),AAMP_EVENT_ASYNC_MODE);
+		SendSpeedChangedEvent(rate);
 	}
 	if(ISCONFIGSET_PRIV(eAAMPConfig_UseSecManager) || ISCONFIGSET_PRIV(eAAMPConfig_UseFireboltSDK))
 	{
@@ -5817,6 +5945,7 @@ void PrivateInstanceAAMP::TeardownStream(bool newTune, bool disableDownloads)
 			AAMPLOG_INFO("TeardownStream: Stopping StreamAbstraction");
 			mpStreamAbstractionAAMP->StopUnderflowMonitor();
 			mpStreamAbstractionAAMP->Stop(disableDownloads);
+			MarkTrickplayTransition(TrickplayTransitionStage::StreamStopped);
 
 			if(mContentType == ContentType_HDMIIN)
 			{
@@ -5914,6 +6043,9 @@ void PrivateInstanceAAMP::TeardownStream(bool newTune, bool disableDownloads)
 		if (cdaiPriv && cdaiPriv->mVodManifestStitched)
 			cdaiPriv->ResetVodAdEventTracker();
 	}
+	// Injectors of the previous rate have stopped; only fragments injected from now on count for a deferred speed change
+	mDeferredSpeedChange.ClearInjected();
+	MarkTrickplayTransition(TrickplayTransitionStage::TeardownDone);
 }
 
 /**
@@ -6411,6 +6543,7 @@ void PrivateInstanceAAMP::TuneHelper(TuneType tuneType, bool seekWhilePaused)
 			mpStreamAbstractionAAMP->SetCDAIObject(mCdaiObject);
 			retVal = mpStreamAbstractionAAMP->Init(tuneType);
 		}
+		MarkTrickplayTransition(TrickplayTransitionStage::InitDone);
 	}
 	else
 	{
@@ -6663,6 +6796,7 @@ void PrivateInstanceAAMP::TuneHelper(TuneType tuneType, bool seekWhilePaused)
 		mpStreamAbstractionAAMP->ResetESChangeStatus();
 		mpStreamAbstractionAAMP->ReSetPipelineFlushStatus();
 		mpStreamAbstractionAAMP->Start();
+		MarkTrickplayTransition(TrickplayTransitionStage::Started);
 
 		// Start underflow monitor after successful initialization and Start()
 		if (mpStreamAbstractionAAMP && ISCONFIGSET_PRIV(eAAMPConfig_EnableAampUnderflowMonitor))
@@ -8727,6 +8861,14 @@ void PrivateInstanceAAMP::Stop( bool sendStateChangeEvent )
 		mAutoResumeTaskPending = false;
 	}
 	DisableDownloads();
+	mDeferredSpeedChange.Cancel();
+	{
+		std::string abandoned = mTrickplayTransitionProfiler.Stop();
+		if (!abandoned.empty())
+		{
+			AAMPLOG_MIL("Trickplay transition %s", abandoned.c_str());
+		}
+	}
 
 	UnblockWaitForDiscontinuityProcessToComplete();
 	if(mTelemetryInterval > 0)
@@ -9251,6 +9393,7 @@ void PrivateInstanceAAMP::InitializeCC(unsigned long decoderHandle)
 void PrivateInstanceAAMP::NotifyFirstFrameReceived(unsigned long ccDecoderHandle)
 {
 	AAMPLOG_TRACE("NotifyFirstFrameReceived()");
+	MarkTrickplayTransition(TrickplayTransitionStage::FirstFrame);
 
 	// In the middle of stop processing we can receive state changing callback
 	AAMPPlayerState state = GetState();
@@ -11835,6 +11978,7 @@ void PrivateInstanceAAMP::ApplyPausedDownloadPolicy()
  */
 void PrivateInstanceAAMP::NotifyFirstVideoFrameDisplayed()
 {
+	MarkTrickplayTransition(TrickplayTransitionStage::FirstFrame);
 	// Serialises with CancelPauseOnFirstVideoFrame()/RearmPauseOnFirstVideoFrame() in SetRate().
 	// Unlock before calling SetState(). This ensures that any state change notifications triggered by SetState()
 	// do not cause a deadlock with mFragmentCachingLock.

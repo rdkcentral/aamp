@@ -832,6 +832,7 @@ private:
 	std::mutex injectorStartMutex;  		/**< Mutex to protect injector start */
 	std::thread fragmentInjectorThreadID;  	/**< Fragment injector thread id*/
 	std::condition_variable fragmentInjected;	/**< Signaled after a fragment is injected*/
+	uint32_t fragmentInjectedWaitAbortCount{0};	/**< Incremented by AbortWaitForCachedFragmentInjected() to release current waiters, protected by mutex */
 	std::thread bufferMonitorThreadID;    	/**< Buffer Monitor thread id */
 	std::thread subtitleClockThreadID;    	/**< subtitle clock synchronisation thread id */
 	int totalFragmentsDownloaded{0};       	/**< Total fragments downloaded since start by track*/

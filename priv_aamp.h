@@ -74,6 +74,7 @@
 #include "TextTrackInfo.h"
 #include "AAMPAnomalyMessageType.h"
 #include "AampDemuxDataTypes.h"
+#include "AampTrickplayTransition.h"
 
 #define FAKE_TUNE_URL "file:///etc/manifest.mpd" /**< Fake tune URL for testing purposes */
 
@@ -1181,6 +1182,7 @@ public:
 	float playerrate;
 	bool mSetPlayerRateAfterFirstframe;
 	std::atomic<bool> mSinkPaused; 			/**< true if pipeline is paused - atomic for thread safety */
+	std::atomic<float> mDeferredSpeedChangeRate{0};	/**< rate of the deferred speed changed event being delivered */
 	bool mbNewSegmentEvtSent[AAMP_TRACK_COUNT];
 
 	char mLanguageList[MAX_LANGUAGE_COUNT][MAX_LANGUAGE_TAG_LENGTH]; /**< list of languages in stream */
@@ -1760,6 +1762,77 @@ public:
 	 * @return void
 	 */
 	void NotifySpeedChanged(float rate, bool changeState = true);
+
+	/**
+	 * @fn ArmDeferredSpeedChangedEvent
+	 * @brief Called before a fast forward/rewind rate change is applied. When
+	 *        eAAMPConfig_DeferTrickplaySpeedChangedEvent is set, the speed changed event of that rate change
+	 *        is then held back until the first fragment at the new rate is injected.
+	 *
+	 * @return true if the event of this rate change will be deferred
+	 */
+	bool ArmDeferredSpeedChangedEvent();
+
+	/**
+	 * @fn NotifySpeedChangedDeferred
+	 * @brief Same as NotifySpeedChanged(), but the speed changed event is held back until the first fragment
+	 *        at the new rate is injected, if ArmDeferredSpeedChangedEvent() was called and none has been yet.
+	 *
+	 * @param[in] rate - New speed
+	 * @param[in] changeState - true if state change to be done, false otherwise
+	 * @return void
+	 */
+	void NotifySpeedChangedDeferred(float rate, bool changeState);
+
+	/**
+	 * @fn SendDeferredSpeedChangedEventIfExpired
+	 * @brief Send a held back speed changed event if it has waited longer than DEFERRED_SPEED_CHANGED_EVENT_TIMEOUT_MS
+	 * @return void
+	 */
+	void SendDeferredSpeedChangedEventIfExpired();
+
+	/**
+	 * @fn SendSpeedChangedEvent
+	 * @brief Send AAMP_EVENT_SPEED_CHANGED to listeners, without applying the speed change
+	 *
+	 * @param[in] rate - New speed
+	 * @return void
+	 */
+	void SendSpeedChangedEvent(float rate);
+
+	/**
+	 * @fn NotifyVideoFragmentCached
+	 * @brief Called when a video media fragment has been downloaded or read from the TSB and cached for injection
+	 * @return void
+	 */
+	void NotifyVideoFragmentCached();
+
+	/**
+	 * @fn NotifyVideoFragmentInjected
+	 * @brief Called when a video media fragment has been injected. Sends a deferred speed changed event.
+	 * @return void
+	 */
+	void NotifyVideoFragmentInjected();
+
+	/**
+	 * @fn StartTrickplayTransitionProfile
+	 * @brief Start timing a SetRate() transition; the stage timings are logged once the first frame at the new rate is reported
+	 *
+	 * @param[in] fromRate - rate before the transition
+	 * @param[in] toRate - rate after the transition
+	 * @param[in] startMs - time of the SetRate() request
+	 * @return void
+	 */
+	void StartTrickplayTransitionProfile(float fromRate, float toRate, long long startMs);
+
+	/**
+	 * @fn MarkTrickplayTransition
+	 * @brief Record that a stage of the SetRate() transition in progress has been reached
+	 *
+	 * @param[in] stage - stage reached
+	 * @return void
+	 */
+	void MarkTrickplayTransition(TrickplayTransitionStage stage);
 
 	/**
 	 * @fn ApplySpeedChangeEffects
@@ -4571,6 +4644,19 @@ protected:
 	bool mTunedEventPending;
 	bool mSeekOperationInProgress;
 	bool mTrickplayInProgress;
+	AampDeferredSpeedChange mDeferredSpeedChange;		/**< speed changed event held back until the first trickplay fragment is injected */
+	AampTrickplayTransitionProfiler mTrickplayTransitionProfiler;	/**< stage timings of the SetRate() transition in progress */
+
+	/**
+	 * @fn NotifySpeedChangedInternal
+	 * @brief Apply a speed change (state, subtitles, CC, DRM) and optionally send the speed changed event
+	 *
+	 * @param[in] rate - New speed
+	 * @param[in] changeState - true if state change to be done, false otherwise
+	 * @param[in] sendEvent - true to send AAMP_EVENT_SPEED_CHANGED now
+	 * @return void
+	 */
+	void NotifySpeedChangedInternal(float rate, bool changeState, bool sendEvent);
 	std::map<guint, bool> mPendingAsyncEvents;
 	std::unordered_map<std::string, std::vector<std::string>> mCustomHeaders;
 	bool mIsFirstRequestToFOG;

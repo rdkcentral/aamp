@@ -11195,6 +11195,30 @@ bool StreamAbstractionAAMP_MPD::AdvanceTsbFetch(int trackIdx, bool trickPlay, do
 }
 
 /**
+ * @brief Sleep in the TsbReader, returning early when the reader is aborted
+ */
+void StreamAbstractionAAMP_MPD::TsbReaderSleep(int timeMs)
+{
+	if (aamp->DownloadsAreEnabled())
+	{
+		std::unique_lock<std::mutex> lock(mTsbReaderAbortMutex);
+		(void)mTsbReaderAbortCond.wait_for(lock, std::chrono::milliseconds(timeMs), [this] { return abortTsbReader; });
+	}
+}
+
+/**
+ * @brief Ask the TsbReader to exit and wake it up if it is sleeping
+ */
+void StreamAbstractionAAMP_MPD::AbortTsbReader()
+{
+	{
+		std::lock_guard<std::mutex> lock(mTsbReaderAbortMutex);
+		abortTsbReader = true;
+	}
+	mTsbReaderAbortCond.notify_all();
+}
+
+/**
  * @brief Reads and caches fragments from AampTsbSessionManager
  */
 void StreamAbstractionAAMP_MPD::TsbReader()
@@ -11207,6 +11231,8 @@ void StreamAbstractionAAMP_MPD::TsbReader()
 	//int direction = 1;
 	double delta = 0;
 	//bool adStateChanged = false;
+	// Read the first trickplay fragments back to back, so the sink has the frames it needs to start presenting sooner
+	int unpacedReads = trickPlay ? TSB_READER_TRICKPLAY_STARTUP_BURST : 0;
 
 	AAMPLOG_MIL("aamp: ready to read fragments");
 	/*
@@ -11266,7 +11292,7 @@ void StreamAbstractionAAMP_MPD::TsbReader()
 						break;
 					}
 					AAMPLOG_INFO("EOS detected (video=%d, audio=%d) - Wait for next fragment", vEOS, aEOS);
-					aamp->interruptibleMsSleep(500);
+					TsbReaderSleep(500);
 				}
 				if(cacheFullStatus[eMEDIATYPE_VIDEO] || (vEOS && !aEOS))
 				{
@@ -11278,7 +11304,14 @@ void StreamAbstractionAAMP_MPD::TsbReader()
 				{
 					if (segmentFound)
 					{
-						aamp->interruptibleMsSleep(50);				//To Avoid tight loop adding a small delay
+						if (unpacedReads > 0)
+						{
+							unpacedReads--;
+						}
+						else
+						{
+							TsbReaderSleep(50);				//To Avoid tight loop adding a small delay
+						}
 					}
 					// AAMP could reach the end of the TSB only when doing FF (rate > AAMP_NORMAL_PLAY_RATE)
 					else if (aamp->rate > AAMP_NORMAL_PLAY_RATE)
@@ -11758,6 +11791,11 @@ void StreamAbstractionAAMP_MPD::Stop(bool clearChannelData)
 	// There is a chance fragment collector is processing StreamSelection() which can change mActiveTracks
 	// and Enabled() status of MediaTrack momentarily.
 	// Call AbortWaitForCachedAndFreeFragment() to unblock collector thread from WaitForFreeFragmentAvailable
+	if (tsbReaderThreadID.joinable())
+	{
+		// Before the TsbReader is woken up from its other waits below, so that it exits instead of waiting again
+		AbortTsbReader();
+	}
 	for (int iTrack = 0; iTrack < mMaxTracks; iTrack++)
 	{
 		MediaStreamContext *track = mMediaStreamContext[iTrack].get();
@@ -11799,7 +11837,7 @@ void StreamAbstractionAAMP_MPD::Stop(bool clearChannelData)
 	if(tsbReaderThreadID.joinable())
 	{
 		AAMPLOG_INFO("Abort TsbReader");
-		abortTsbReader = true;
+		AbortTsbReader();
 		// Unblock TsbReader if it is waiting for new video TSB content
 		if (AampTSBSessionManager *tsbMgr = aamp->GetTSBSessionManager())
 		{

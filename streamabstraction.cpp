@@ -571,6 +571,10 @@ void MediaTrack::UpdateTSAfterFetch()
 	//this should never HIT
 	assert(numberOfFragmentsCached <= mCachedFragmentSize);
 
+	if (eTRACK_VIDEO == type && !mCachedFragment[fragmentIdxToFetch].initFragment)
+	{
+		aamp->NotifyVideoFragmentCached();
+	}
 	fragmentIdxToFetch = (fragmentIdxToFetch+1) % mCachedFragmentSize;
 
 	AAMPLOG_DEBUG("[%s] updated fragmentIdxToFetch [%d] numberOfFragmentsCached [%d]",
@@ -635,19 +639,20 @@ bool MediaTrack::WaitForCachedFragmentInjected(int timeoutMs)
 	std::unique_lock<std::mutex> lock(mutex);
 	if (ret && (numberOfFragmentsCached == mCachedFragmentSize))
 	{
+		// AbortWaitForCachedFragmentInjected() releases waiters that are already waiting
+		const uint32_t abortCount = fragmentInjectedWaitAbortCount;
+		auto released = [this, abortCount] { // Predicate to avoid spurious wake ups
+			return numberOfFragmentsCached < mCachedFragmentSize || abort || fragmentInjectedWaitAbortCount != abortCount;
+		};
 		if (timeoutMs >= 0)
 		{
 			AAMPLOG_DEBUG("[%s] waiting for fragmentInjected condition (timeout %dms)", name, timeoutMs);
-			fragmentInjected.wait_for(lock, std::chrono::milliseconds(timeoutMs), [this] { // Predicate to avoid spurious wake ups
-				return numberOfFragmentsCached < mCachedFragmentSize || abort;
-			});
+			fragmentInjected.wait_for(lock, std::chrono::milliseconds(timeoutMs), released);
 		}
 		else
 		{
 			AAMPLOG_DEBUG("[%s] waiting for fragmentInjected condition", name);
-			fragmentInjected.wait(lock, [this] { // Predicate to avoid spurious wake ups
-				return numberOfFragmentsCached < mCachedFragmentSize || abort;
-			});
+			fragmentInjected.wait(lock, released);
 			AAMPLOG_DEBUG("[%s] wait complete for fragmentInjected", name);
 		}
 		if (abort)
@@ -758,6 +763,7 @@ void MediaTrack::AbortWaitForCachedFragmentInjected()
 {
 	std::lock_guard<std::mutex> guard(mutex);
 	AAMPLOG_TRACE("[%s] signal fragmentInjected condition", name);
+	fragmentInjectedWaitAbortCount++;
 	fragmentInjected.notify_all();
 }
 
@@ -1159,6 +1165,10 @@ void MediaTrack::ProcessAndInjectFragment(CachedFragment *cachedFragment, bool f
 		{
 			InjectFragmentInternal(cachedFragment, fragmentDiscarded, cachedFragment->discontinuity);
 		}
+	}
+	if (eTRACK_VIDEO == type && !cachedFragment->initFragment && !fragmentDiscarded)
+	{
+		aamp->NotifyVideoFragmentInjected();
 	}
 	if (eTRACK_VIDEO == type && pContext && pContext->GetProfileCount())
 	{

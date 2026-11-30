@@ -1139,6 +1139,45 @@ TEST_F(MediaTrackTests, WaitForCachedFragmentInjected_SignaledAndCacheCleared_Re
 	EXPECT_TRUE(result);
 }
 
+/**
+ * @brief AbortWaitForCachedFragmentInjected() releases a waiter promptly even though the cache stays full.
+ *
+ * The TsbReader waits in WaitForCachedFragmentInjected() while the cache is full, and Stop() relies
+ * on AbortWaitForCachedFragmentInjected() to release it so that a rate change is not held up until
+ * the wait times out. The waiter must return false (the cache is still full) well before its timeout.
+ */
+TEST_F(MediaTrackTests, WaitForCachedFragmentInjected_AbortWhileWaiting_ReturnsBeforeTimeout)
+{
+	EXPECT_CALL(*g_mockAampConfig, GetConfigValue(eAAMPConfig_MaxFragmentCached))
+		.WillRepeatedly(Return(1));
+	EXPECT_CALL(*g_mockAampConfig, GetConfigValue(eAAMPConfig_MaxLLDFragmentCached))
+		.WillRepeatedly(Return(1));
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, GetLLDashChunkMode()).WillRepeatedly(Return(false));
+
+	TestableMediaTrack videoTrack{eTRACK_VIDEO, mPrivateInstanceAAMP, "video", mStreamAbstractionAAMP_MPD};
+	videoTrack.numberOfFragmentsCached = static_cast<int>(videoTrack.GetCachedFragmentSize());
+
+	const int timeoutMs = 10000;
+	std::atomic<bool> waitDone{false};
+	// The abort only releases waiters already waiting, so keep aborting until the waiter has returned
+	std::thread abortThread([&videoTrack, &waitDone]() {
+		while (!waitDone)
+		{
+			videoTrack.AbortWaitForCachedFragmentInjected();
+			std::this_thread::yield();
+		}
+	});
+
+	const auto start = std::chrono::steady_clock::now();
+	bool result = videoTrack.WaitForCachedFragmentInjected(timeoutMs);
+	const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+	waitDone = true;
+	abortThread.join();
+
+	EXPECT_FALSE(result);
+	EXPECT_LT(elapsedMs, timeoutMs / 2);
+}
+
 /*
  * @brief Test that prevents injection from being stopped
  * when PTS restamp logic is enabled for mp4demux.

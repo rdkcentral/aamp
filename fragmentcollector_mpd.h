@@ -1190,6 +1190,20 @@ protected:
 
 	std::mutex mStreamLock;
 	bool abortTsbReader;
+	std::mutex mTsbReaderAbortMutex;				/**< Protects abortTsbReader for TsbReaderSleep() */
+	std::condition_variable mTsbReaderAbortCond;	/**< Signaled by AbortTsbReader() */
+
+	/**
+	 * @brief Sleep in the TsbReader; returns early when AbortTsbReader() is called
+	 * @param[in] timeMs maximum time to sleep
+	 */
+	void TsbReaderSleep(int timeMs);
+
+	/**
+	 * @brief Ask the TsbReader to exit, waking it up if it is sleeping in TsbReaderSleep()
+	 */
+	void AbortTsbReader();
+
 	std::set<std::string> mLangList;
 	double seekPosition;    // Seek offset from or position at time of tuning, in seconds.
 							// The same variable is used for offset (e.g. for HLS) and position (e.g. most of the time for DASH).
