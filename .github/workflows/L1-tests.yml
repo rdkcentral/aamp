@@ -28,7 +28,7 @@ jobs:
         run: |
           # Use the matching UUID session API until it is available on develop.
           git clone -b session_str_mpi_1 https://github.com/rdkcentral/middleware-player-interface
-          git -C middleware-player-interface checkout 2d4f1dc02785e1d4f1d2ab0851eca4e7d69bd5af
+          git -C middleware-player-interface checkout 1abe410e4a6393dd4618b8c27df95588d62c6d45
       # Run L1 tests
       - name: Run unit tests
         working-directory: ./test/utests
