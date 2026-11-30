@@ -54,6 +54,8 @@ This is faster than a full `run.sh` and is the approved inner-loop workflow.
 | `Undefined reference` errors | Fakes not linked, or real dependency accidentally included | Ensure `target_link_libraries` lists `fakes` **first**; remove real `.cpp` sources from `AAMP_SOURCES` if a fake provides them |
 | `Multiple definition` errors | Both real and fake implementations compiled in | Remove the real source file from `CMakeLists.txt`; the `fakes` library already provides it |
 | Unexplained build errors after `git rebase` or `git pull` | Stale cmake cache or generated files reference old paths/targets | Re-run `cd test/utests && ./run.sh` to regenerate the build tree (see recovery section below) |
+| macOS: `No rule to make target .../Xcode-beta.app/.../libxml2.tbd` | The utests CMake cache points at an Xcode install that has been removed | In `test/utests/build`, re-run `cmake .` with `-DCMAKE_TAPI=`, `-Dpkgcfg_lib_CURL_curl=`, `-Dpkgcfg_lib_LIBDASH_xml2=` and `-Dpkgcfg_lib_LibXml2_xml2=` pointing at the installed Xcode SDK |
+| macOS: `container-overflow` ASan report in the `StreamAbstractionAAMP_MPD` suite | Prebuilt libdash triggers an ASan container-overflow check | Run the suite with `ASAN_OPTIONS=detect_container_overflow=0` |
 
 ---
 
