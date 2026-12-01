@@ -115,6 +115,10 @@ EXPECT_NEAR(result, 0.0, 1e-9);               // explicit tolerance
 EXPECT_FLOAT_EQ(resultF, 0.0f);               // for float types
 ```
 
+Never use `EXPECT_EQ` or `ASSERT_EQ` to compare `float` or `double` values.
+Use `EXPECT_DOUBLE_EQ` / `EXPECT_FLOAT_EQ` (4 ULPs tolerance) or
+`EXPECT_NEAR` (explicit epsilon) instead.
+
 ### Anti-pattern 5: EXPECT_TRUE / EXPECT_FALSE with comparison operators
 
 ```cpp
@@ -132,6 +136,10 @@ EXPECT_GE(position, seekPos);
 EXPECT_LE(position, seekPos + 1);
 ```
 
+Never wrap a comparison in `EXPECT_TRUE()` / `EXPECT_FALSE()`. Use the
+specific GoogleTest macro (`EXPECT_EQ`, `EXPECT_NE`, `EXPECT_GE`,
+`EXPECT_THAT` with matchers) so failure messages show actual values.
+
 ### Anti-pattern 6: EXPECT_EQ with bool literals
 
 ```cpp
@@ -145,6 +153,9 @@ EXPECT_EQ(aampConfig.CustomSearch(url, playerId, appname), false);
 EXPECT_TRUE(result);
 EXPECT_FALSE(aampConfig.CustomSearch(url, playerId, appname));
 ```
+
+Use `EXPECT_TRUE` / `EXPECT_FALSE` for boolean assertions, not
+`EXPECT_EQ(x, true)` or `EXPECT_EQ(x, false)`.
 
 ### Anti-pattern 7: sleep() / usleep() / sleep_for() as synchronization
 
@@ -181,3 +192,86 @@ When you must wait for an asynchronous result:
    pattern in AampLatencyMonitorTests).
 2. **Acceptable:** `std::condition_variable` or `std::latch` with a timeout.
 3. **Not acceptable:** Any fixed `sleep()`, `usleep()`, or `sleep_for()`.
+
+If a short sleep is genuinely the only option for a negative assertion
+(proving something did *not* happen), add a comment explaining why, keep
+it under 100 ms, and flag it in the PR description.
+
+---
+
+## Choosing Mock Strictness
+
+| Type | Behavior on uninteresting calls | When to use |
+|---|---|---|
+| `NiceMock<T>` | Silently returns default | Default choice — most AAMP components trigger many incidental dependency calls |
+| `T` (bare mock) | Prints a warning per call | When you want visibility into unexpected interactions during development |
+| `StrictMock<T>` | **Fails the test** | Only when the test specifically needs to assert that *no other* calls are made |
+
+Prefer `NiceMock<T>` for AAMP L1 tests. Bare mocks produce noisy warnings
+that hide real failures. Use `StrictMock<T>` sparingly and only with a
+clear rationale.
+
+---
+
+## When to Use EXPECT_CALL
+
+Use `EXPECT_CALL` to:
+1. **Control** what a mocked dependency returns.
+2. **Verify** that your component calls the dependency correctly.
+
+```cpp
+// Set mock return value
+EXPECT_CALL(mockProcessor, process(testing::_))
+    .WillOnce(testing::Return(SUCCESS));
+
+// Then test component response to that return value
+EXPECT_TRUE(component.initialize());
+```
+
+```cpp
+// Verify component calls dependency with correct arguments
+EXPECT_CALL(mockDownloader, fetch(testing::HasSubstr("manifest"), testing::_))
+    .Times(1);
+component.startTune(url);
+```
+
+### Multiple return values
+
+```cpp
+EXPECT_CALL(*g_mockAampConfig, GetConfigValue(eAAMPConfig_ABRCacheLife))
+    .WillOnce(testing::Return(5000))
+    .WillOnce(testing::Return(10000))
+    .WillOnce(testing::Return(0));
+```
+
+---
+
+## When Fake Behavior Makes a Test Impossible
+
+If a fake's simplification makes a test meaningless:
+
+1. **Preferred:** Adapt the test to verify component logic a different way.
+2. **Acceptable:** Comment out the test with a clear explanation:
+
+```cpp
+/**
+ * @brief Skipped — FakeAampConfig::SetConfigValue(bool) is a no-op,
+ * making config-persistence verification impossible at L1 level.
+ * Tested at L2 integration level instead.
+ */
+```
+
+3. **Not acceptable:** Silently deleting the test or including the real
+   dependency implementation to make the test pass.
+
+---
+
+## Quick Self-Check
+
+Before writing any assertion, ask:
+- Am I testing my component or the dependency?
+- Does this assertion still pass if the fake is replaced with a different stub
+  that returns the same values?
+- Would this test catch a real bug in my component?
+
+If the answer to any of these is "no", refactor the test.

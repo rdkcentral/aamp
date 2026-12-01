@@ -18,7 +18,7 @@ AAMP (Advanced Adaptive Media Player) is a high-performance, embedded systems-fo
 
 ## 2. Core Technologies
 
--   **Language:** The existing AAMP codebase is predominantly C++11, but new code must target C++17. While the goal is modern C++, the codebase contains significant legacy C-style code (e.g., `memcpy`, raw pointers). Refactoring this to use modern C++ features (smart pointers, STL containers, RAII) is an ongoing task.
+-   **Language:** AAMP is built as C++17 (`CMAKE_CXX_STANDARD 17`) and new code must target C++17, but much existing code is C++11-style and C-style (e.g., `memcpy`, raw pointers). Refactoring it to modern C++ (smart pointers, STL containers, RAII) is an ongoing task. See `cpp.instructions.md`.
 -   **Media Framework:** GStreamer is used for the underlying media pipeline, including demuxing, decoding, and rendering. AAMP interacts with GStreamer to manage the flow of media data.
 -   **Build System:** CMake is the primary build system. All source files, dependencies, and build targets are defined in `CMakeLists.txt` files.
 -   **Testing:** Google Test & Google Mock are the frameworks used for unit and functional testing.
@@ -53,13 +53,13 @@ The TSB provides DVR-like functionality for live streams, allowing users to paus
 AAMP is heavily multi-threaded. To manage asynchronous operations without blocking the main player loop, it uses dedicated schedulers and workers.
 
 -   **`AampScheduler`**: A general-purpose scheduler that runs tasks on its own thread. It maintains a `std::deque` of `AsyncTaskObj` objects and executes them sequentially. This is used for operations that need to be deferred or run off the main thread but do not require a dedicated long-term worker.
--   **`AampTrackWorker`**: A dedicated worker thread for processing jobs related to a specific media track (e.g., video, audio, subtitles). This ensures that operations for a single track are serialized and handled efficiently. It uses a producer-consumer model with a single job slot and a condition variable.
+-   **`AampTrackWorker`** (`AampTrackWorker.cpp`): A dedicated worker thread for jobs related to a specific media track (e.g., video, audio, subtitles), so operations for one track are serialized. It uses a producer-consumer job queue (`SubmitJob`, with an optional high-priority flag that places the job at the front) and a condition variable.
 
 ### 3.4. Event-Driven Architecture
 
 Components in AAMP are decoupled and communicate using a publisher-subscriber event system.
 
--   **`AampEventManager`**: A central singleton hub for dispatching events to registered listeners.
+-   **`AampEventManager`**: Dispatches events to registered listeners. There is one instance per player (constructed with a player id and owned by `PrivateInstanceAAMP`), not a global singleton.
 -   **`AampEventListener`**: An interface that components can implement to listen for specific events (e.g., playback state changes, errors, bitrate shifts, ad events).
 -   **`AampEvent`**: Represents a dispatched event, containing its type and any associated data.
 
@@ -75,13 +75,7 @@ Components in AAMP are decoupled and communicate using a publisher-subscriber ev
 
 ## 5. Testing Strategy
 
-AAMP maintains a comprehensive testing suite located in the `test/` directory. Adhering to the testing strategy is critical for maintaining code quality.
-
--   **Framework**: Google Test and Google Mock are used for all unit tests.
--   **Location**: Unit tests are located under `test/utests/tests/`. Each class or component typically has its own subdirectory (e.g., `test/utests/tests/AampTsbReaderTests/`).
--   **Mocks and Fakes**: The codebase makes extensive use of mocks and fakes to achieve component isolation.
-    -   `test/utests/mocks/`: Contains mock objects generated using Google Mock (`MOCK_METHOD`). These are used to verify interactions between the class under test and its dependencies.
-    -   `test/utests/fakes/`: Contains fake implementations of classes. These provide a more lightweight, functional stub than a full mock and are used when the dependency's behavior is simple to simulate or when a mock is overly complex. This is a very common and important pattern in the codebase.
+Google Test and Google Mock are used for all unit tests, located under `test/utests/tests/` (one subdirectory per component). Fakes live in `test/utests/fakes/` and mocks in `test/utests/mocks/`. For all L1 work, use the `aamp-l1-testing` skill (`.github/skills/aamp-l1-testing/`).
 
 ## 6. AAMP File Naming Conventions
 
