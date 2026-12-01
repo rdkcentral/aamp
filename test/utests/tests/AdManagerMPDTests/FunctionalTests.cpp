@@ -2041,6 +2041,36 @@ TEST_F(AdManagerMPDTests, CheckForAdTerminateTests_1)
 }
 
 /**
+ * @brief Destroying the CDAI object must release every MPD reference it holds,
+ * both from the ad break and from mCurAds, so an MPD is not leaked on channel change.
+ */
+TEST_F(AdManagerMPDTests, DestroyReleasesAdMPD)
+{
+  std::weak_ptr<MPD> weakMpd;
+  {
+    auto adMpd = std::make_shared<MPD>();
+    weakMpd = adMpd;
+
+    AdBreakObject abObj;
+    abObj.ads = std::make_shared<std::vector<AdNode>>();
+    abObj.ads->emplace_back(false, false, true, "adId1", "url", 10000, "testPeriodId0", 0, adMpd);
+    mPrivateCDAIObjectMPD->mCurAds = abObj.ads;
+    mPrivateCDAIObjectMPD->mAdBreaks.emplace("testPeriodId0", std::move(abObj));
+
+    // The ad break vector's node and the test's local both own the MPD
+    EXPECT_FALSE(weakMpd.expired());
+  }
+  // Only the CDAI object's references remain
+  ASSERT_FALSE(weakMpd.expired());
+
+  delete mCdaiObj;
+  mCdaiObj = nullptr;
+  mPrivateCDAIObjectMPD = nullptr;
+
+  EXPECT_TRUE(weakMpd.expired());
+}
+
+/**
  * @brief Tests the functionality of the PlaceAds method when openPeriodID is currently getting filled
  * and the duration of an advertised fragment is modified between refreshes.
  * This causes a diff between periodDelta calculated duration
