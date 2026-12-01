@@ -1762,6 +1762,19 @@ public:
 	void NotifySpeedChanged(float rate, bool changeState = true);
 
 	/**
+	 * @fn RejectUnsupportedTrickplayRate
+	 * @brief Rejects a trick rate the content does not support, reporting the unchanged current speed
+	 *
+	 * Normal play, pause and slow motion are not trick play, and progressive content changes rate in the
+	 * pipeline. Whether trick play is supported is decided by the stream abstraction (mIsIframeTrackPresent).
+	 * A rejection reports the speed the player is still at (0 while paused) without changing state.
+	 *
+	 * @param[in] requestedRate - Requested rate
+	 * @return true if the rate was rejected and must not be applied
+	 */
+	bool RejectUnsupportedTrickplayRate(float requestedRate);
+
+	/**
 	 * @fn ApplySpeedChangeEffects
 	 * @brief Sidecar subtitle pause/resume and trickplay bookkeeping done by NotifySpeedChanged() when it changes
 	 *        state. Can be used on its own when only the player state transition has to be deferred.

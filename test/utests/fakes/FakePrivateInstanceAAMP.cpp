@@ -284,6 +284,16 @@ void PrivateInstanceAAMP::NotifySpeedChanged(float rate, bool changeState)
 	}
 }
 
+bool PrivateInstanceAAMP::RejectUnsupportedTrickplayRate(float requestedRate)
+{
+	bool reject = false;
+	if (g_mockPrivateInstanceAAMP != nullptr)
+	{
+		reject = g_mockPrivateInstanceAAMP->RejectUnsupportedTrickplayRate(requestedRate);
+	}
+	return reject;
+}
+
 void PrivateInstanceAAMP::NotifyReservationComplete(const std::string& reservationId)
 {
 	if (g_mockPrivateInstanceAAMP != nullptr)

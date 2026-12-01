@@ -886,14 +886,28 @@ protected:
 	 */
 	bool HasVideoAdaptationSet(IPeriod *period) const;
 	/**
+	 * @fn HasIframeAdaptationSet
+	 * @brief Whether the period offers an iframe (trick mode) video adaptation set that playback may select.
+	 * @param period Period to inspect
+	 * @retval false if there is none or audio-only playback is configured
+	 */
+	bool HasIframeAdaptationSet(IPeriod *period) const;
+	/**
 	 * @fn IsTrickplaySupported
 	 * @brief Whether trick play is supported for the period: it has an iframe adaptation set, or it has a
 	 *        video adaptation set from which local TSB extraction or VOD synthesis derives iframes.
 	 *        Trick play is video-only, so content without video never supports it.
 	 * @param period Period to inspect
-	 * @param iframeAdaptationAvailable true if the period has an iframe adaptation set
 	 */
-	bool IsTrickplaySupported(IPeriod *period, bool iframeAdaptationAvailable) const;
+	bool IsTrickplaySupported(IPeriod *period) const;
+	/**
+	 * @fn UpdateTrickplaySupport
+	 * @brief Stores IsTrickplaySupported() for the period in mIsIframeTrackPresent, which decides the
+	 *        advertised speeds and whether SetRate accepts a trick rate.
+	 * @param period Period to inspect
+	 * @param notifyChange true to send a supported speeds changed event if the support changed
+	 */
+	void UpdateTrickplaySupport(IPeriod *period, bool notifyChange);
 	/**
 	 * @fn CheckForInitalClearPeriod
 	 */

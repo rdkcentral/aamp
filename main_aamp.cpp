@@ -135,32 +135,6 @@ static cJSON* TryParseAsJson(const char* input)
 }
 
 /**
- * @brief Rejects a trick rate the content does not support, reporting the unchanged current speed
- *
- * Normal play, pause and slow motion are not trick play, and progressive content changes rate in the
- * pipeline. Whether trick play is supported is decided by the stream abstraction (mIsIframeTrackPresent).
- *
- * @param[in] aamp - Player instance
- * @param[in] rate - Requested rate
- * @return true if the rate was rejected and the caller must not apply it
- */
-static bool RejectUnsupportedTrickplayRate(PrivateInstanceAAMP &aamp, float rate)
-{
-	const bool isTrickRate = (rate != AAMP_NORMAL_PLAY_RATE) && (rate != AAMP_RATE_PAUSE) &&
-		(rate != AAMP_SLOWMOTION_RATE) && (aamp.mMediaFormat != eMEDIAFORMAT_PROGRESSIVE);
-	const bool reject = isTrickRate && !aamp.mIsIframeTrackPresent;
-	if (reject)
-	{
-		AAMPLOG_WARN("Ignoring trickplay. Not supported for this stream (no iframe source or no video)");
-		// Report the speed the player is still at, so the application resets its requested speed.
-		// The player state does not change.
-		const float currentRate = aamp.mSinkPaused.load() ? static_cast<float>(AAMP_RATE_PAUSE) : aamp.rate;
-		aamp.NotifySpeedChanged(currentRate, false);
-	}
-	return reject;
-}
-
-/**
  *  @brief PlayerInstanceAAMP Constructor.
  */
 PlayerInstanceAAMP::PlayerInstanceAAMP(StreamSink* streamSink
@@ -823,7 +797,7 @@ void PlayerInstanceAAMP::SetRateInternal(float rate,int overshootcorrection)
 
 		if (aamp->mpStreamAbstractionAAMP && !(aamp->mbUsingExternalPlayer))
 		{
-			if (RejectUnsupportedTrickplayRate(*aamp, rate))
+			if (aamp->RejectUnsupportedTrickplayRate(rate))
 			{
 				return;
 			}
@@ -1658,7 +1632,7 @@ void PlayerInstanceAAMP::SetRateAndSeek(int rate, double secondsRelativeToTuneTi
 
 		if (aamp->mpStreamAbstractionAAMP)
 		{
-			if (RejectUnsupportedTrickplayRate(*aamp, static_cast<float>(rate)))
+			if (aamp->RejectUnsupportedTrickplayRate(static_cast<float>(rate)))
 			{
 				return;
 			}
