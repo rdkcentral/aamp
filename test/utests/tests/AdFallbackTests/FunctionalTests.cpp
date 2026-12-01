@@ -18,7 +18,9 @@
  */
 #include <gtest/gtest.h>
 #include <gmock/gmock.h>
+#include <atomic>
 #include <chrono>
+#include <limits>
 #include <thread>
 #include "priv_aamp.h"
 #include "AampConfig.h"
@@ -59,6 +61,22 @@ using namespace dash::xml;
 using namespace dash::mpd;
 
 AampConfig *gpGlobalConfig{nullptr};
+
+namespace
+{
+// The CDAI fulfil-loop thread calls DownloadsAreEnabled() for the whole test, and changing a
+// mock's expectations while another thread calls it is unsafe in gmock. So the expectation is
+// set once in SetUp() before the thread starts, and tests steer it through these atomics:
+// DownloadsAreEnabled() returns true while the call count stays below the limit.
+std::atomic<int> gDownloadsEnabledCalls{0};
+std::atomic<int> gDownloadsEnabledLimit{0};
+
+void SetDownloadsEnabledLimit(int limit)
+{
+	gDownloadsEnabledCalls = 0;
+	gDownloadsEnabledLimit = limit;
+}
+}
 
 class AdFallbackTests : public ::testing::Test
 {
@@ -141,17 +159,22 @@ class AdFallbackTests : public ::testing::Test
 			mPrivateInstanceAAMP = new PrivateInstanceAAMP(gpGlobalConfig);
 			mPrivateInstanceAAMP->mIsDefaultOffset = true;
 
-			mCdaiObj = new CDAIObjectMPD(mPrivateInstanceAAMP);
-
 			g_mockAampConfig = std::make_shared<NiceMock<MockAampConfig>>();
 
 			mPrivateInstanceAAMP->mIsDefaultOffset = true;
 
 			g_mockPrivateInstanceAAMP = std::make_shared<NiceMock<MockPrivateInstanceAAMP>>();
 
+			SetDownloadsEnabledLimit(0);
+			EXPECT_CALL(*g_mockPrivateInstanceAAMP, DownloadsAreEnabled())
+				.Times(AnyNumber())
+				.WillRepeatedly([]() { return ++gDownloadsEnabledCalls < gDownloadsEnabledLimit; });
+
 			g_mockMediaStreamContext = std::make_shared<StrictMock<MockMediaStreamContext>>();
 
 			g_mockAampMPDDownloader = std::make_shared<StrictMock<MockAampMPDDownloader>>();
+
+			mCdaiObj = new CDAIObjectMPD(mPrivateInstanceAAMP);
 
 			mStreamAbstractionAAMP_MPD = nullptr;
 
@@ -402,9 +425,7 @@ TEST_F(AdFallbackTests, AdInitFailureTest)
 			std::make_pair (0, AdOnPeriod(0, 0)), // for adId1 idx=0, offset=0s
 		});
 
-	EXPECT_CALL(*g_mockPrivateInstanceAAMP, DownloadsAreEnabled())
-		.Times(AnyNumber())
-		.WillRepeatedly(Return(true));
+	SetDownloadsEnabledLimit(std::numeric_limits<int>::max());
 
 	// To create an empty ad break object, at init the adbreak objects are not created
 	mStreamAbstractionAAMP_MPD->mCdaiObject->SetAlternateContents(periodId, adId, "", startMS, breakdur);
@@ -425,13 +446,7 @@ TEST_F(AdFallbackTests, AdInitFailureTest)
 	// After ad init failure, the ad break should not have mpd set
 	EXPECT_EQ(mStreamAbstractionAAMP_MPD->mCdaiObject->mAdBreaks[periodId].ads->at(0).mpd, nullptr);
 
-	int downloadsEnabledCounter = 0;
-	EXPECT_CALL(*g_mockPrivateInstanceAAMP, DownloadsAreEnabled())
-		.Times(AnyNumber())
-		.WillRepeatedly([&downloadsEnabledCounter]()
-			{
-				return (++downloadsEnabledCounter < 10);
-			});
+	SetDownloadsEnabledLimit(10);
 
 	EXPECT_CALL(*g_mockMediaStreamContext, CacheFragment(_, _, _, _, _, true, _, _, _))
 		.Times(testing::AtLeast(4)) // Init headers may be retried during profile-change fallback.
