@@ -33,7 +33,72 @@
  */
 
 #include <gtest/gtest.h>
+#include <chrono>
+#include <condition_variable>
+#include <future>
+#include <mutex>
+#include <thread>
+#include <vector>
 #include "AampTrickplayTransition.h"
+
+template<typename Dispatch>
+void ExpectDeferredDispatchSerializedWithCancel(AampDeferredSpeedChange &deferred, Dispatch dispatch)
+{
+	deferred.Arm();
+	deferred.ClearInjected();
+	ASSERT_FALSE(deferred.Defer(4.0f, 1000));
+
+	std::mutex notificationsMutex;
+	std::condition_variable notificationsCV;
+	bool dispatchEntered = false;
+	bool allowDispatch = false;
+	std::vector<float> notifiedRates;
+	std::promise<void> cancelStarted;
+	std::promise<void> cancelFinished;
+	std::future<void> cancelFinishedFuture = cancelFinished.get_future();
+
+	std::thread dispatchThread([&] {
+		dispatch([&](float rate) {
+			std::unique_lock<std::mutex> lock(notificationsMutex);
+			dispatchEntered = true;
+			notificationsCV.notify_all();
+			notificationsCV.wait(lock, [&] { return allowDispatch; });
+			notifiedRates.push_back(rate);
+		});
+	});
+
+	{
+		std::unique_lock<std::mutex> lock(notificationsMutex);
+		notificationsCV.wait(lock, [&] { return dispatchEntered; });
+	}
+
+	std::thread cancelThread([&] {
+		cancelStarted.set_value();
+		deferred.CancelAndRun([&] {
+			std::lock_guard<std::mutex> lock(notificationsMutex);
+			notifiedRates.push_back(0.0f);
+		});
+		cancelFinished.set_value();
+	});
+	cancelStarted.get_future().wait();
+
+	// The deferred notification callback is deliberately held open here.
+	EXPECT_EQ(cancelFinishedFuture.wait_for(std::chrono::milliseconds(10)),
+			  std::future_status::timeout);
+
+	{
+		std::lock_guard<std::mutex> lock(notificationsMutex);
+		allowDispatch = true;
+	}
+	notificationsCV.notify_all();
+
+	dispatchThread.join();
+	cancelThread.join();
+
+	ASSERT_EQ(notifiedRates.size(), 2u);
+	EXPECT_FLOAT_EQ(notifiedRates[0], 4.0f);
+	EXPECT_FLOAT_EQ(notifiedRates[1], 0.0f);
+}
 
 class AampDeferredSpeedChangeTests : public ::testing::Test
 {
@@ -144,6 +209,26 @@ TEST_F(AampDeferredSpeedChangeTests, RearmWhilePending_DropsEarlierEvent)
 	mDeferred.ClearInjected();
 	EXPECT_FALSE(mDeferred.OnFragmentInjected(rate));
 	EXPECT_TRUE(mDeferred.Defer(16.0f, 1100));
+}
+
+/**
+ * @brief A cancellation cannot overtake the fragment-triggered notification.
+ */
+TEST_F(AampDeferredSpeedChangeTests, FragmentDispatch_IsSerializedWithCancel)
+{
+	ExpectDeferredDispatchSerializedWithCancel(mDeferred, [this](auto notify) {
+		mDeferred.OnFragmentInjectedAndRun(notify);
+	});
+}
+
+/**
+ * @brief A cancellation cannot overtake the timeout-triggered notification.
+ */
+TEST_F(AampDeferredSpeedChangeTests, TimeoutDispatch_IsSerializedWithCancel)
+{
+	ExpectDeferredDispatchSerializedWithCancel(mDeferred, [this](auto notify) {
+		mDeferred.ExpireAndRun(2000, 1000, notify);
+	});
 }
 
 class AampTrickplayTransitionProfilerTests : public ::testing::Test

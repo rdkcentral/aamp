@@ -907,6 +907,7 @@ void PlayerInstanceAAMP::SetRateInternal(float rate,int overshootcorrection)
 						retValue = false; // Skip common notification to prevent premature state change
 						aamp->SetState(eSTATE_SEEKING);
 						aamp->seek_pos_seconds = aamp->GetPositionSeconds();
+						aamp->ArmDeferredSpeedChangedEvent(false);
 						aamp->rate = AAMP_NORMAL_PLAY_RATE;
 						aamp->pipeline_paused = false;
 						{
@@ -1184,6 +1185,7 @@ static gboolean SeekAfterPrepared(gpointer ptr)
 	}
 	if (aamp->rate != AAMP_NORMAL_PLAY_RATE)
 	{
+		aamp->ArmDeferredSpeedChangedEvent(false);
 		aamp->rate = AAMP_NORMAL_PLAY_RATE;
 		sentSpeedChangedEv = true;
 	}
@@ -1412,6 +1414,7 @@ void PlayerInstanceAAMP::SeekInternal(double secondsRelativeToTuneTime, bool kee
 
 			if (aamp->rate != AAMP_NORMAL_PLAY_RATE)
 			{
+				aamp->ArmDeferredSpeedChangedEvent(false);
 				aamp->rate = AAMP_NORMAL_PLAY_RATE;
 				sentSpeedChangedEv = true;
 			}
@@ -1499,6 +1502,7 @@ void PlayerInstanceAAMP::SetSlowMotionPlayRate( float rate )
 				aamp->playerrate=rate;
 			}
 			AAMPLOG_WARN("SetSlowMotionPlay(%f) %lf", rate, aamp->seek_pos_seconds );
+			aamp->ArmDeferredSpeedChangedEvent(false);
 			aamp->AcquireStreamLock();
 			aamp->TeardownStream(false);
 			aamp->rate = AAMP_NORMAL_PLAY_RATE;
@@ -1553,6 +1557,7 @@ void PlayerInstanceAAMP::SetRateAndSeek(int rate, double secondsRelativeToTuneTi
 			}
 			/* Clear setting playerrate flag */
 			aamp->mSetPlayerRateAfterFirstframe=false;
+			aamp->ArmDeferredSpeedChangedEvent(false);
 			aamp->AcquireStreamLock();
 			aamp->TeardownStream(false);
 			aamp->seek_pos_seconds = secondsRelativeToTuneTime;
