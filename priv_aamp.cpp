@@ -6299,6 +6299,11 @@ void PrivateInstanceAAMP::TuneHelper(TuneType tuneType, bool seekWhilePaused)
 		}
 	}
 
+	if (newTune)
+	{
+		mDeferredSpeedChange.Cancel();
+	}
+
 	// Get position before pipeline is teared down
 	if (eTUNETYPE_RETUNE == tuneType)
 	{
