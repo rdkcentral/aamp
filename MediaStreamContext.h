@@ -310,10 +310,19 @@ public:
 	 * @fn IsLiveInjectionStalled
 	 * @brief Whether live-edge injection was declared stalled while AAMP TSB
 	 *        is enabled. Once set, downloaded fragments are written to the
-	 *        AAMP TSB only (not cached for injection) until the retune that
-	 *        was scheduled at detection time resumes playback from the TSB.
+	 *        AAMP TSB only (not cached for injection). The latch is cleared
+	 *        when injection restarts (see ClearLiveInjectionStalled()) or when
+	 *        the injection cache drains again.
 	 */
 	bool IsLiveInjectionStalled() const { return mLiveInjectionStalled.load(); }
+
+	/**
+	 * @fn ClearLiveInjectionStalled
+	 * @brief Clear the live injection stalled latch. Called when injection is
+	 *        (re)started, e.g. a retune resuming from the AAMP TSB, or when the
+	 *        reader hands over from the TSB to the live edge.
+	 */
+	void ClearLiveInjectionStalled() { mLiveInjectionStalled.store(false); }
 
 	AampMediaType mediaType;
 	struct FragmentDescriptor fragmentDescriptor;
@@ -393,11 +402,20 @@ private:
 	/**
 	 * @fn ResumeLiveInjectionIfDrained
 	 * @brief Clear mLiveInjectionStalled once the injection cache is no
-	 *        longer full (fallback when the scheduled retune did not occur).
+	 *        longer full (fallback when the stall latch was not cleared by
+	 *        a restart of injection).
 	 */
 	void ResumeLiveInjectionIfDrained();
 
+	/**
+	 * @fn ScheduleStalledInjectionRetune
+	 * @brief Schedule the asynchronous retune for a stalled live injection.
+	 * @retval true if the retune task was scheduled
+	 */
+	bool ScheduleStalledInjectionRetune();
+
 	AampTime mMediaFragmentDuration{0.0};	/**< Duration of the latest media (non-init) fragment requested; floors the stall timeout */
+	std::atomic<long long> mLiveInjectionStalledSinceMs{0};	/**< Time of the last (re)scheduled stall retune */
 	std::atomic_bool mLiveInjectionStalled{false};	/**< Live injection stalled with AAMP TSB enabled; see IsLiveInjectionStalled() */
 }; // MediaStreamContext
 

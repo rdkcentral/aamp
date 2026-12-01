@@ -3757,6 +3757,14 @@ AAMPStatusType StreamAbstractionAAMP_MPD::InitTsbReader(TuneType tuneType)
 			seekPosition = position;
 			mFirstPTS = tsbSessionManager->GetTsbReader(PrimaryMediaType())->GetFirstPTS();
 			AAMPLOG_MIL("Updated position: %lfs, pts:%lfs", seekPosition, mFirstPTS);
+			// Injection restarts here (e.g. retune after a stalled live injection)
+			for (const AampMediaType mediaType : mActiveTracks.Load())
+			{
+				if (mMediaStreamContext[mediaType] != NULL)
+				{
+					mMediaStreamContext[mediaType]->ClearLiveInjectionStalled();
+				}
+			}
 			if (aamp->IsLocalAAMPTsbInjection())
 			{
 				for (const AampMediaType mediaType : mActiveTracks.Load())
@@ -9295,8 +9303,8 @@ void StreamAbstractionAAMP_MPD::FetchAndInjectInitialization(int trackIdx, bool 
 						std::string fragmentUrl;
 						ConstructFragmentURL(fragmentUrl, &pMediaStreamContext->fragmentDescriptor, "", aamp->mConfig);
 
-						// AAMP TSB paused: init goes to TSB only, no cache slot needed.
-						if(aamp->IsLocalAAMPTsbPausedWithoutUnderflow() || pMediaStreamContext->WaitForFreeFragmentAvailable(0))
+						// AAMP TSB paused or live injection stalled: init goes to TSB only, no cache slot needed.
+						if(aamp->IsLocalAAMPTsbPausedWithoutUnderflow() || pMediaStreamContext->IsLiveInjectionStalled() || pMediaStreamContext->WaitForFreeFragmentAvailable(0))
 						{
 							if(!nextrange.empty())
 							{
@@ -9399,8 +9407,8 @@ void StreamAbstractionAAMP_MPD::FetchAndInjectInitialization(int trackIdx, bool 
 									AAMPLOG_INFO("%s [%s]", GetMediaTypeName(pMediaStreamContext->mediaType),
 											range.c_str());
 
-									// AAMP TSB paused: init goes to TSB only, no cache slot needed.
-									if(aamp->IsLocalAAMPTsbPausedWithoutUnderflow() || pMediaStreamContext->WaitForFreeFragmentAvailable(0))
+									// AAMP TSB paused or live injection stalled: init goes to TSB only, no cache slot needed.
+									if(aamp->IsLocalAAMPTsbPausedWithoutUnderflow() || pMediaStreamContext->IsLiveInjectionStalled() || pMediaStreamContext->WaitForFreeFragmentAvailable(0))
 									{
 										if(nextsegurl != NULL && (mIsFogTSB != true))
 										{
