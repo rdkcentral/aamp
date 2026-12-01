@@ -1204,8 +1204,8 @@ size_t PrivateInstanceAAMP::HandleSSLWriteCallback ( char *ptr, size_t size, siz
 			bool isChunkMode = context->aamp->GetLLDashServiceData()->lowLatencyMode &&
 							   context->aamp->GetLLDashChunkMode() &&
 							   !mCtx->IsLocalTSBInjection();
-			// Prevent injection if the user paused the playback, but not if the playback was paused due to underflow
-			bool injectionPaused = (IsLocalAAMPTsb() && mSinkPaused.load() && !context->aamp->GetBufUnderFlowStatus());
+			// Prevent injection if playback is paused, but not if it was paused due to underflow
+			bool injectionPaused = IsLocalAAMPTsbPausedWithoutUnderflow();
 			if (isChunkMode && ptr && (numBytesForBlock > 0) && !injectionPaused &&
 				(context->mediaType == eMEDIATYPE_VIDEO ||
 				context->mediaType ==  eMEDIATYPE_AUDIO ||
@@ -5814,6 +5814,7 @@ void PrivateInstanceAAMP::TeardownStream(bool newTune, bool disableDownloads)
 	EnableLatencyMonitor(false);
 	lock.unlock();
 	{
+		const auto streamAbstractionStopStartMs = NOW_STEADY_TS_MS;
 		// Using StreamLock to make sure this is not interfering with GetFile() from PreCachePlaylistDownloadTask
 		std::lock_guard<std::recursive_mutex> streamLock(mStreamLock);
 		if (mpStreamAbstractionAAMP)
@@ -5821,6 +5822,7 @@ void PrivateInstanceAAMP::TeardownStream(bool newTune, bool disableDownloads)
 			AAMPLOG_INFO("TeardownStream: Stopping StreamAbstraction");
 			mpStreamAbstractionAAMP->StopUnderflowMonitor();
 			mpStreamAbstractionAAMP->Stop(disableDownloads);
+			AAMPLOG_MIL("StreamAbstraction stop took %lld ms", (long long)(NOW_STEADY_TS_MS - streamAbstractionStopStartMs));
 
 			if(mContentType == ContentType_HDMIIN)
 			{
@@ -5840,6 +5842,7 @@ void PrivateInstanceAAMP::TeardownStream(bool newTune, bool disableDownloads)
 				}
 			}
 		}
+		AAMPLOG_MIL("Total release time for StreamAbstraction %lld ms", (long long)(NOW_STEADY_TS_MS - streamAbstractionStopStartMs));
 	}
 	m_lastSubClockSyncTime = std::chrono::system_clock::time_point();
 
@@ -5863,7 +5866,9 @@ void PrivateInstanceAAMP::TeardownStream(bool newTune, bool disableDownloads)
 				StreamSink *sink = AampStreamSinkManager::GetInstance().GetStreamSink(this);
 				if (sink)
 				{
+					const auto sinkFlushStartMs = NOW_STEADY_TS_MS;
 					sink->Flush(0, rate);
+					AAMPLOG_MIL("Sink flush took %lld ms", (long long)(NOW_STEADY_TS_MS - sinkFlushStartMs));
 				}
 			}
 		}
@@ -5884,7 +5889,9 @@ void PrivateInstanceAAMP::TeardownStream(bool newTune, bool disableDownloads)
 				StreamSink *sink = AampStreamSinkManager::GetInstance().GetStoppingStreamSink(this);
 				if (sink)
 				{
+					const auto sinkStopStartMs = NOW_STEADY_TS_MS;
 					sink->Stop(!newTune);
+					AAMPLOG_MIL("Sink stop took %lld ms", (long long)(NOW_STEADY_TS_MS - sinkStopStartMs));
 				}
 			}
 			// Deactivate DRM session after pipeline teardown to avoid use-after-free race
@@ -11915,6 +11922,7 @@ bool PrivateInstanceAAMP::SetStateBufferingIfRequired()
 	// a download that may never arrive.
 	if(IsFragmentCachingRequired() && mpStreamAbstractionAAMP)
 	{
+		// Initial caching is tracked on the video track (MediaTrack::UpdateTSAfterFetchStats)
 		MediaTrack *video = mpStreamAbstractionAAMP->GetMediaTrack(eTRACK_VIDEO);
 		if(video && video->CompleteInitialCachingIfTargetMet(GetInitialBufferDuration()))
 		{
