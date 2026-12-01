@@ -893,9 +893,19 @@ protected:
 	void CacheEncryptedHeader(int trackIndex, std::string headerUrl);
 	/**
 	 * @fn GetEncryptedHeaders
+	 * @param[out] mappedHeaders - Mediatype mapped to encrypted init header url
+	 * @param[out] mappedCodecs - optional, Mediatype mapped to codec of the selected encrypted representation
 	 * @return bool
 	 */
-	bool GetEncryptedHeaders(std::map<int, std::string>& mappedHeaders);
+	bool GetEncryptedHeaders(std::map<int, std::string>& mappedHeaders, std::map<int, std::string>* mappedCodecs = nullptr);
+	/**
+	 * @fn IsCachedEncryptedHeaderCodecMismatch
+	 * @brief Checks whether the main asset's cached encrypted init headers carry a different
+	 *        codec than the current (clear) asset. Rialto cannot change a source's codec once it
+	 *        has been attached, so injecting such headers locks the pipeline to the wrong decoder.
+	 * @return true if Rialto is in use and a cached header codec differs from the current asset's codec
+	 */
+	bool IsCachedEncryptedHeaderCodecMismatch();
 	/**
 	 * @fn ExtractAndAddSubtitleMediaHeader
 	 * @return bool

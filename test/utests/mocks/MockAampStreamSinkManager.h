@@ -38,7 +38,8 @@ public:
 	MOCK_METHOD(StreamSink*, GetStreamSink, (PrivateInstanceAAMP *));
 	MOCK_METHOD(StreamSink*, GetStoppingStreamSink, (PrivateInstanceAAMP *));
 
-	MOCK_METHOD(void, SetEncryptedHeaders, (PrivateInstanceAAMP *, (std::map<int, std::string>)& ));
+	MOCK_METHOD(void, SetEncryptedHeaders, (PrivateInstanceAAMP *, (std::map<int, std::string>)&, (const std::map<int, std::string>)&));
+	MOCK_METHOD(std::string, GetEncryptedHeaderCodec, (int), ());
 	MOCK_METHOD(void, GetEncryptedHeaders, ((std::map<int, std::string>)&));
 	MOCK_METHOD(bool, IsEncryptedHeadersCached, (), ());
 	MOCK_METHOD(bool, IsEncryptedHeadersCached, (int), ());

@@ -1266,6 +1266,7 @@ public:
 	bool mIsOffsetNegativeOne;                     /**< Set to true when offset=-1 is passed from application to play IVOD/CDVR content from live edge */
 	bool mEncryptedPeriodFound;				/**< Will be set if an encrypted pipeline is found while pipeline is clear*/
 	bool mPipelineIsClear;					/**< To keep the status of pipeline (whether configured for clear or not)*/
+	bool mEncryptedHeadersCodecMismatch = false;	/**< Cached main asset encrypted headers were skipped because their codec differs from this asset */
 
 	std::vector <attrNameData> aesCtrAttrDataList; 		/**< Queue to hold the values of DRM data parsed from manifest */
 	std::mutex drmParserMutex; 			/**< Mutex to lock DRM parsing logic */

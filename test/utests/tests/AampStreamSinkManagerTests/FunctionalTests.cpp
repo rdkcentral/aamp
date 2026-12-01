@@ -525,7 +525,9 @@ TEST_F(AampStreamSinkManagerTests, CheckEncyptedHeaders)
     AampStreamSinkManager::GetInstance().SetSinglePipelineMode(mPrivateInstanceAAMP1);
 
     EXPECT_CALL(*g_mockAampGstPlayer, SetEncryptedAamp(mPrivateInstanceAAMP1));
-    AampStreamSinkManager::GetInstance().SetEncryptedHeaders(mPrivateInstanceAAMP1, set_headers);
+    AampStreamSinkManager::GetInstance().SetEncryptedHeaders(mPrivateInstanceAAMP1, set_headers, {{1, "hvc1.1.6.L93.90"}});
+    EXPECT_EQ(AampStreamSinkManager::GetInstance().GetEncryptedHeaderCodec(1), "hvc1.1.6.L93.90");
+    EXPECT_EQ(AampStreamSinkManager::GetInstance().GetEncryptedHeaderCodec(0), "");
     AampStreamSinkManager::GetInstance().GetEncryptedHeaders(get_headers);
     EXPECT_EQ(set_headers, get_headers);
 
