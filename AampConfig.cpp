@@ -371,7 +371,7 @@ static const ConfigLookupEntryBool mConfigLookupTableBool[AAMPCONFIG_BOOL_COUNT]
 	{true, "enableChunkInjection", eAAMPConfig_EnableChunkInjection, true},
 	{false, "disableTTML", eAAMPConfig_DisableTTML, false},
 	{false, "enableEventProfiling", eAAMPConfig_EnableEventProfiling, false},
-	{false, "deferTrickplaySpeedChangedEvent", eAAMPConfig_DeferTrickplaySpeedChangedEvent, false},
+	{true, "deferTrickplaySpeedChangedEvent", eAAMPConfig_DeferTrickplaySpeedChangedEvent, false},
 };
 
 #define CONFIG_INT_ALIAS_COUNT 2

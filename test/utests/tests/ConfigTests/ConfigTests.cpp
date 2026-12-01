@@ -82,6 +82,11 @@ TEST_F(AampConfigTests, configStringToBool)
 	EXPECT_FALSE(ConfigLookup::ConfigStringValueToBool(nullptr));
 }
 
+TEST_F(AampConfigTests, DeferredTrickplaySpeedChangedEventDefaultsOn)
+{
+	EXPECT_TRUE(mAampConfig->GetConfigValue(eAAMPConfig_DeferTrickplaySpeedChangedEvent));
+}
+
 TEST_F(AampConfigTests, Process)
 {
 	AampConfig aampConfig;
