@@ -26,6 +26,7 @@
 #include "priv_aamp.h"   
 #include "DrmHelper.h"
 #include <pthread.h>
+#include <type_traits>
 #include "downloader/AampCurlStore.h"
 #include "_base64.h"
 #include "ContentSecurityManager.h"
@@ -116,8 +117,22 @@ AampDRMLicenseManager::AampDRMLicenseManager(int maxDrmSessions, PrivateInstance
 		aampInstance(aamp), mDrmSessionManager(NULL), accessToken()
 {
     aampInstance = aamp; 
-	std::function<void(uint32_t,uint32_t,const std::string&)> waterMarkSessionUpdateCB = std::bind(&PrivateInstanceAAMP::SendWatermarkSessionUpdateEvent, aampInstance, std::placeholders::_1, std::placeholders::_2, std::placeholders::_3);
+	// Current middleware-player-interface reports UUID string session handles; older releases
+	// report numeric ones. A generic lambda converts to either callback type, so AAMP builds
+	// against both and always exposes the handle as a string.
+	auto waterMarkSessionUpdateCB = [aamp](const auto &sessionHandle, uint32_t status, const std::string &system)
+	{
+		if constexpr (std::is_arithmetic<std::decay_t<decltype(sessionHandle)>>::value)
+		{
+			aamp->SendWatermarkSessionUpdateEvent(std::to_string(sessionHandle), status, system);
+		}
+		else
+		{
+			aamp->SendWatermarkSessionUpdateEvent(sessionHandle, status, system);
+		}
+	};
     mDrmSessionManager = new DrmSessionManager(maxDrmSessions, aampInstance, std::move(waterMarkSessionUpdateCB), std::move(creator));
+	AAMPLOG_DEBUG("[SessionIdString] AAMP registered MPI watermark callback with string sessionHandle");
     registerCb(this, mDrmSessionManager);
     getConfigs(mDrmSessionManager, aampInstance);
     mLicenseDownloader = new AampCurlDownloader[mMaxDRMSessions];
