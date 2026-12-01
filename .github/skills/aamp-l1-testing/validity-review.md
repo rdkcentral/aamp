@@ -17,6 +17,8 @@ A valid L1 test in this repository:
 
 ---
 
+<!-- Keep in sync with fakes-mocks.md anti-patterns -->
+
 ## Common Invalid Patterns
 
 | Pattern | Why it is invalid |
@@ -29,10 +31,10 @@ A valid L1 test in this repository:
 | Instantiating real dependency objects in test code | Defeats isolation even if CMake only links fakes |
 | Inventing build commands not in [build-run.md](build-run.md) | May not work in CI; causes confusion |
 | Test name like `Test1`, `TestA` | Non-descriptive; use `Class_Method_Behavior` |
-| `EXPECT_EQ` / `ASSERT_EQ` on `float` or `double` values | Exact equality is unreliable for floating-point |
-| `EXPECT_TRUE(x == y)` or `EXPECT_FALSE(x != y)` | Hides operand values on failure |
+| `EXPECT_EQ` / `ASSERT_EQ` on `float` or `double` values | Exact equality is unreliable for floating-point; use `EXPECT_DOUBLE_EQ`, `EXPECT_FLOAT_EQ`, or `EXPECT_NEAR` |
+| `EXPECT_TRUE(x == y)` or `EXPECT_FALSE(x != y)` | Hides operand values on failure; use `EXPECT_EQ`, `EXPECT_NE`, `EXPECT_THAT` with matchers |
 | `EXPECT_EQ(x, true)` / `EXPECT_EQ(x, false)` | Verbose; use `EXPECT_TRUE(x)` / `EXPECT_FALSE(x)` |
-| `sleep()` / `usleep()` / `sleep_for()` for synchronization | Causes CI flakiness and slow suites |
+| `sleep()` / `usleep()` / `sleep_for()` for synchronization | Causes CI flakiness and slow suites; use polling with deadline, condition variable, or latch |
 
 ---
 
