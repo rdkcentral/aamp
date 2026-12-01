@@ -346,6 +346,10 @@ private:
 	/// re-tunes correctly forward the first-frame notification again.
 	std::atomic<bool> m_firstFrameNotified{false};
 
+	/// True between Rialto reporting PlaybackError::OUTPUT_RESTRICTED (HDCP
+	/// lost) and the first recovery notification.  Reset on Configure().
+	std::atomic<bool> m_outputRestricted{false};
+
 	/// Last known stream duration in milliseconds, updated via
 	/// notifyDuration callbacks from the Rialto server.
 	std::atomic<int64_t> m_durationMs{0};
@@ -673,6 +677,17 @@ private:
 
 	/// @brief Called when Rialto reports a non-fatal playback error.
 	void OnPlaybackError(int32_t sourceId, firebolt::rialto::PlaybackError error);
+
+	/**
+	 * @brief Called when Rialto reports audio or video data availability.
+	 *
+	 * Rialto sends hasData = true when output protection (HDCP) is restored
+	 * after PlaybackError::OUTPUT_RESTRICTED; a retune is scheduled once.
+	 *
+	 * @param[in] type    AUDIO or VIDEO.
+	 * @param[in] hasData true if data is available.
+	 */
+	void OnMediaData(firebolt::rialto::MediaSourceType type, bool hasData);
 
 	/// @brief Called when Rialto confirms a source flush is complete.
 	///
