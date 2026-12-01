@@ -1,0 +1,10 @@
+--- a/mediaprocessor.h
++++ b/mediaprocessor.h
+@@ -25,6 +25,7 @@
+ #ifndef __MEDIA_PROCESSOR_H__
+ #define __MEDIA_PROCESSOR_H__
+ 
++#include <cstdint>
+ #include "AampMediaType.h"
+ #include "AampSegmentInfo.hpp"
+ #include <stddef.h>
