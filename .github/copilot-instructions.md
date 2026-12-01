@@ -24,34 +24,14 @@ They apply to all code suggestions, documentation, tests, diagrams, and refactor
 - Do not chase a numeric coverage target. Tests written only to raise
   coverage tend to be brittle and implementation-coupled.
 - Use Google Test / Google Mock.
-- Review **`instructions/testing.instructions.md`** before creating any tests.
 - All tests must run via the CI pipeline.
 
-### L1 Test Workflow (Mandatory)
-For L1 test creation, review, validity checks, or failure diagnosis, prefer
-the **L1 Test Engineer** agent (`@l1-test-engineer`). It enforces the full
-workflow below automatically. When the agent is not explicitly selected,
-Copilot must still follow these steps:
-
-1. **Identify the component under test** before writing any code.
-2. **Check for existing tests** under `test/utests/tests/` — do not create
-   duplicate suites. See `instructions/l1-structure.instructions.md`.
-3. **Derive the behavioral contract and correctness oracle** before
-   proposing or reviewing tests.
-   See `instructions/l1-oracle-design.instructions.md`.
-4. **Follow the approved build/run workflow exactly.** For new tests, the
-   mandatory first step is `cd test/utests && ./run.sh`. Do not invent
-   alternate build commands. See `instructions/l1-build-run.instructions.md`.
-5. **Use AAMP fakes and mocks**, not generic GoogleTest patterns. Fake
-   behavior intentionally differs from production — adapt expectations.
-   See `instructions/l1-fakes-mocks.instructions.md`.
-6. **Test component behavior, not fake/mock behavior.** Every assertion
-   must verify how the component under test responds, not how a
-   dependency stub works.
-7. **Do not invent file names, paths, or CMake structure.** Follow the
-   exact conventions in `instructions/l1-structure.instructions.md`.
-8. **When reviewing tests**, use the verdict language and checklist from
-   `instructions/l1-validity-review.instructions.md`.
+### L1 Tests
+For L1 test creation, review, validity checks, or failure diagnosis, use the
+`aamp-l1-testing` skill (`.github/skills/aamp-l1-testing/`) or the
+**L1 Test Engineer** agent (`@l1-test-engineer`). The skill is the only home
+for the L1 workflow, structure, fake/mock, oracle and review rules; do not
+restate them elsewhere.
 
 ## 3. Version Control
 - Use meaningful, imperative commit messages (“Add X”, “Fix Y”).
@@ -123,7 +103,8 @@ Language-specific patterns live in `.github/instructions/`.
    This is a streaming video player. Low latency, correct buffering, and real-time behavior are critical.
 
 3. **Modernization Goal**  
-   The existing AAMP codebase is predominantly C++11.  
+   The AAMP build uses C++17 (`CMAKE_CXX_STANDARD 17`), but much existing
+   code is C++11-style.  
    **All new production code and L1 test code must target C++17**, using
    modern C++ idioms (RAII, smart pointers, STL containers, interfaces).
    Legacy code should be modernized only as part of a directly related
@@ -132,7 +113,7 @@ Language-specific patterns live in `.github/instructions/`.
    coroutines) are **not currently permitted** in active code.
 
 4. **Testing First**  
-   Always reference `instructions/testing.instructions.md` before writing tests.
+   Use the `aamp-l1-testing` skill before writing L1 tests.
 
 ---
 
@@ -171,11 +152,10 @@ Language-specific patterns live in `.github/instructions/`.
 ---
 
 # ==============================
-#  DOCUMENTATION & DIAGRAMS
+#  DOCUMENTATION
 # ==============================
-- Follow the commenting and documentation rules defined in `instructions/cpp.instructions.md` (section 3).
-- Generate diagrams with PlantUML.
-- See `instructions/diagrams.instructions.md` for details.
+- Follow the commenting and documentation rules defined in `.github/instructions/cpp.instructions.md` (section 3).
+- Generate diagrams with PlantUML or Mermaid, and keep them next to the docs that use them.
 
 ---
 
@@ -208,9 +188,10 @@ limitations under the License.
 # ==============================
 Copilot must follow the expected directory layout:
 
-- **Unit tests:** `test/`
-- **Mocks/Fakes:** `test/fakes/`
-- **Diagrams:** `docs/diagrams/`
+- **Unit tests:** `test/utests/tests/`
+- **Mocks:** `test/utests/mocks/`
+- **Fakes:** `test/utests/fakes/`
+- **Documentation:** `docs/`
 - **Special instruction files:** `.github/instructions/`
 
 ---
@@ -235,7 +216,6 @@ Copilot must **not** generate:
 # ==============================
 When generating or updating PRs:
 
-- Follow `.github/pull_request_template.md`.
 - PR titles must be imperative (“Add X”, “Update Y”).
 - PR descriptions must include:
   - **Summary**
@@ -269,34 +249,15 @@ The `.github/instructions/` directory contains deeper rules:
 - `aamp.instructions.md`  
   Describes AAMP’s architecture, modules, and legacy constraints.
 
-- `testing.instructions.md`  
-  General testing philosophy, Python/JS patterns, and integration testing.
-
-### L1 Unit Testing (read all five for any L1 work)
-- `l1-build-run.instructions.md`  
-  Mandatory build/run workflow. Do not skip or improvise.
-
-- `l1-structure.instructions.md`  
-  Directory layout, file naming, CMake patterns, existing-test checks.
-
-- `l1-fakes-mocks.instructions.md`  
-  AAMP-specific fake/mock guidance. Golden rule: test the component, not the fake.
-
-- `l1-oracle-design.instructions.md`  
-  Behavioral contract and correctness oracle derivation. Required before writing or reviewing tests.
-
-- `l1-validity-review.instructions.md`  
-  Review checklist and verdict language for L1 test quality.
-
-### L1 Test Engineer Agent
-- `agents/l1-test-engineer.agent.md`  
-  Preferred specialist for L1 test creation, review, diagnosis, and explanation.
-  Reads and enforces all five L1 instruction files. Select via `@l1-test-engineer`.
+### L1 Unit Testing
+- `l1-tests.instructions.md` summarises the non-negotiable rules. The full
+  workflow, structure, fake/mock, oracle and review guidance lives in the
+  `aamp-l1-testing` skill (`.github/skills/aamp-l1-testing/`), which the
+  `@l1-test-engineer` agent (`.github/agents/l1-test-engineer.agent.md`)
+  follows.
 
 ### Language-Specific
-- `cpp.instructions.md`  
-- `legacy-cpp-patterns.instructions.md`   
-- `js.instructions.md`  
+- `cpp.instructions.md` (includes the legacy-code policy)
 
 Copilot must reference these files when generating language-specific code.
 
