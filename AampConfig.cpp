@@ -387,7 +387,7 @@ static const ConfigLookupEntryBool mConfigLookupTableBool[AAMPCONFIG_BOOL_COUNT]
 	{false, "enableEventProfiling", eAAMPConfig_EnableEventProfiling, false},
 	{false, "enableNetworkPersonaLogging", eAAMPConfig_EnableNetworkPersonaLogging, false},
 	{false, "disableTTML", eAAMPConfig_DisableTTML, false},
-	{false, "deferTrickplaySpeedChangedEvent", eAAMPConfig_DeferTrickplaySpeedChangedEvent, false},
+	{true, "deferTrickplaySpeedChangedEvent", eAAMPConfig_DeferTrickplaySpeedChangedEvent, false},
 };
 
 #define CONFIG_INT_ALIAS_COUNT 2
