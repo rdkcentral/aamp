@@ -5493,6 +5493,11 @@ void PrivateInstanceAAMP::TuneHelper(TuneType tuneType, bool seekWhilePaused)
 	newTune = IsNewTune();
 	AAMPLOG_INFO("tuneType %d newTune %d mediaFormat %d", tuneType, newTune, mMediaFormat);
 
+	if (newTune)
+	{
+		mDeferredSpeedChange.Cancel();
+	}
+
 	// Get position before pipeline is teared down
 	if (eTUNETYPE_RETUNE == tuneType)
 	{
