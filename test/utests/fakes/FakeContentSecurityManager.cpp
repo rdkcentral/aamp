@@ -23,6 +23,7 @@
  */
 
 #include "ContentSecurityManager.h"
+#include "MpiSessionIdCompat.h"
 #include <string.h>
 #include "_base64.h"
 #include <inttypes.h> // For PRId64
@@ -70,7 +71,7 @@ bool ContentSecurityManager::getSessionToken(std::string &token)
 /**
  * @brief To update session state to SecManager
  */
-bool ContentSecurityManager::UpdateSessionState(const std::string& sessionId, bool active)
+bool ContentSecurityManager::UpdateSessionState(MpiSessionIdArg sessionId, bool active)
 {
 	return false;
 }
@@ -78,7 +79,7 @@ bool ContentSecurityManager::UpdateSessionState(const std::string& sessionId, bo
 /**
  * @brief To update session state to SecManager
  */
-bool ContentSecurityManager::setVideoWindowSize(const std::string& sessionId, int64_t video_width, int64_t video_height)
+bool ContentSecurityManager::setVideoWindowSize(MpiSessionIdArg sessionId, int64_t video_width, int64_t video_height)
 {
        return false;
 }
@@ -86,7 +87,7 @@ bool ContentSecurityManager::setVideoWindowSize(const std::string& sessionId, in
 /**
  * @brief To set Playback Speed State to SecManager
  */
-bool ContentSecurityManager::setPlaybackSpeedState(const std::string& sessionId, int64_t playback_speed, int64_t playback_position)
+bool ContentSecurityManager::setPlaybackSpeedState(MpiSessionIdArg sessionId, int64_t playback_speed, int64_t playback_position)
 {
        return false;
 }
@@ -94,7 +95,7 @@ bool ContentSecurityManager::setPlaybackSpeedState(const std::string& sessionId,
 /**
  * @brief To notify SecManager to release a session
  */
-void ContentSecurityManager::ReleaseSession(const std::string& sessionId)
+void ContentSecurityManager::ReleaseSession(MpiSessionIdArg sessionId)
 {
 	return;
 }
@@ -102,7 +103,7 @@ void ContentSecurityManager::ReleaseSession(const std::string& sessionId)
 /**
  * @brief To set Watermark Session callback
  */
-void ContentSecurityManager::setWatermarkSessionEvent_CB(const std::function<void(const std::string&, uint32_t, const std::string&)>& callback)
+void ContentSecurityManager::setWatermarkSessionEvent_CB(const MpiWatermarkSessionCallback& callback)
 {
 	return;
 }
@@ -110,9 +111,9 @@ void ContentSecurityManager::setWatermarkSessionEvent_CB(const std::function<voi
 /**
  * @brief To set Watermark Session callback
  */
-std::function<void(const std::string&, uint32_t, const std::string&)>& ContentSecurityManager::getWatermarkSessionEvent_CB( )
+MpiWatermarkSessionCallback& ContentSecurityManager::getWatermarkSessionEvent_CB( )
 {
-	static std::function<void(const std::string&, uint32_t, const std::string&)> callback = nullptr;
+	static MpiWatermarkSessionCallback callback = nullptr;
 	return callback;
 }
 

@@ -20,9 +20,10 @@
 #include "DrmSessionManager.h"
 #include "DrmHelper.h"
 #include "MockAampDRMSessionManager.h"
+#include "MpiSessionIdCompat.h"
 std::shared_ptr<MockDRMSessionManager> g_mockDRMSessionManager{};
 
-DrmSessionManager::DrmSessionManager(int maxDrmSessions, void *player, std::function<void(const std::string&, uint32_t, const std::string&)> watermarkSessionUpdateCallback, DrmSessionCreator creator)
+DrmSessionManager::DrmSessionManager(int maxDrmSessions, void *player, MpiWatermarkSessionCallback watermarkSessionUpdateCallback, DrmSessionCreator creator)
 {
 	if (g_mockDRMSessionManager)
 	{

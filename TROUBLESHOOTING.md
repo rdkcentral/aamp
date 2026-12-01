@@ -231,6 +231,10 @@ JavaScript `sessionHandle` property. Correlate the same quoted ID across these
 handoffs; UUIDs must remain unchanged. AAMP's `playbackSessionId` is a separate
 player identifier and is not the DRM `sessionHandle`.
 
+AAMP also builds against older MPI releases that report numeric session handles.
+With those, `sessionHandle` is still a string, holding the decimal handle (for
+example `"123"`) rather than a UUID.
+
 SecManager's startup close-all request intentionally logs `sessionId=''`.
 Individual session operations reject empty IDs. These diagnostics do not add
 access tokens, license requests, or license responses to the logs.
