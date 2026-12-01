@@ -4480,7 +4480,19 @@ TEST_F(PrivAampTests,SendBlockedEventTest)
 
 TEST_F(PrivAampTests,SendWatermarkSessionUpdateEventTest)
 {
-	p_aamp->SendWatermarkSessionUpdateEvent(100,200,"SystemString");
+	const std::string sessionHandle = "4d1cb20e-48f0-4b81-9dd9-7d82ab9ba12f";
+	WatermarkSessionUpdateEventPtr sentEvent;
+	EXPECT_CALL(*g_mockAampEventManager, SendEvent(AnEventOfType(AAMP_EVENT_WATERMARK_SESSION_UPDATE), AAMP_EVENT_ASYNC_MODE))
+		.WillOnce([&sentEvent](const AAMPEventPtr &event, AAMPEventMode) {
+			sentEvent = std::dynamic_pointer_cast<WatermarkSessionUpdateEvent>(event);
+		});
+
+	p_aamp->SendWatermarkSessionUpdateEvent(sessionHandle, 200, "SystemString");
+
+	ASSERT_NE(sentEvent, nullptr);
+	EXPECT_EQ(sentEvent->getSessionHandle(), sessionHandle);
+	EXPECT_EQ(sentEvent->getStatus(), 200u);
+	EXPECT_EQ(sentEvent->getSystem(), "SystemString");
 }
 
 TEST_F(PrivAampTests,IsTuneCompletedTest)
