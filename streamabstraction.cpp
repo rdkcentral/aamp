@@ -1167,6 +1167,11 @@ void MediaTrack::ProcessAndInjectFragment(CachedFragment *cachedFragment, bool f
 			mSubtitleParser->processData( ptr, len, cachedFragment->position, cachedFragment->duration);
 		}
 	}
+	if (eTRACK_VIDEO == type && !cachedFragment->initFragment && !fragmentDiscarded)
+	{
+		// Marked before injecting: the sink can report the first frame while the fragment is still being submitted
+		aamp->NotifyVideoFragmentInjected();
+	}
 	if (type != eTRACK_SUBTITLE || (aamp->IsGstreamerSubsEnabled()))
 	{
 		if(AAMP_NORMAL_PLAY_RATE==aamp->rate)
@@ -1177,10 +1182,6 @@ void MediaTrack::ProcessAndInjectFragment(CachedFragment *cachedFragment, bool f
 		{
 			InjectFragmentInternal(cachedFragment, fragmentDiscarded, cachedFragment->discontinuity);
 		}
-	}
-	if (eTRACK_VIDEO == type && !cachedFragment->initFragment && !fragmentDiscarded)
-	{
-		aamp->NotifyVideoFragmentInjected();
 	}
 	if (eTRACK_VIDEO == type && pContext && pContext->GetProfileCount())
 	{

@@ -3703,10 +3703,30 @@ void PrivateInstanceAAMP::NotifyVideoFragmentInjected()
  */
 void PrivateInstanceAAMP::StartTrickplayTransitionProfile(float fromRate, float toRate, long long startMs)
 {
+	// Only HLS and DASH report the cache/inject stages through MediaTrack
+	if (eMEDIAFORMAT_HLS != mMediaFormat && eMEDIAFORMAT_DASH != mMediaFormat && eMEDIAFORMAT_HLS_MP4 != mMediaFormat)
+	{
+		AbandonTrickplayTransitionProfile();
+		return;
+	}
 	std::string superseded = mTrickplayTransitionProfiler.Start(fromRate, toRate, startMs);
 	if (!superseded.empty())
 	{
 		AAMPLOG_MIL("Trickplay transition %s", superseded.c_str());
+	}
+	mTrickplayTransitionTunePending = true;
+}
+
+/**
+ * @brief Stop timing the SetRate() transition in progress and log what was reached
+ */
+void PrivateInstanceAAMP::AbandonTrickplayTransitionProfile()
+{
+	mTrickplayTransitionTunePending = false;
+	std::string abandoned = mTrickplayTransitionProfiler.Stop();
+	if (!abandoned.empty())
+	{
+		AAMPLOG_MIL("Trickplay transition %s", abandoned.c_str());
 	}
 }
 
@@ -6165,6 +6185,12 @@ void PrivateInstanceAAMP::TuneHelper(TuneType tuneType, bool seekWhilePaused)
 	bool newTune;
 	bool previousCCEnabled = false;
 
+	// Only the tune started by SetRate() owns the transition profile; any other tune replaces it
+	if (!mTrickplayTransitionTunePending.exchange(false))
+	{
+		AbandonTrickplayTransitionProfile();
+	}
+
 	aampApplyThreadPrioFromEnv("AAMP_AV_PIPELINE_PRIORITY", SCHED_OTHER, 0);
 	for (int i = 0; i < AAMP_TRACK_COUNT; i++)
 	{
@@ -6494,6 +6520,7 @@ void PrivateInstanceAAMP::TuneHelper(TuneType tuneType, bool seekWhilePaused)
 
 	if (retVal != eAAMPSTATUS_OK)
 	{
+		AbandonTrickplayTransitionProfile();
 		// Check if the seek position is beyond the duration
 		if(retVal == eAAMPSTATUS_SEEK_RANGE_ERROR)
 		{
@@ -8778,13 +8805,7 @@ void PrivateInstanceAAMP::Stop( bool sendStateChangeEvent )
 		mAutoResumeTaskPending = false;
 	}
 	DisableDownloads();
-	{
-		std::string abandoned = mTrickplayTransitionProfiler.Stop();
-		if (!abandoned.empty())
-		{
-			AAMPLOG_MIL("Trickplay transition %s", abandoned.c_str());
-		}
-	}
+	AbandonTrickplayTransitionProfile();
 
 	UnblockWaitForDiscontinuityProcessToComplete();
 	if(mTelemetryInterval > 0)

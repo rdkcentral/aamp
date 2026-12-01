@@ -721,17 +721,19 @@ void PlayerInstanceAAMP::SetRate(float rate,int overshootcorrection)
 	AAMPLOG_INFO("PLAYER[%d] rate=%f.", aamp->mPlayerId, rate);
 	if(aamp)
 	{
+		// Captured before queuing so that scheduler delay is included in the transition timings
+		const long long requestMs = aamp_GetCurrentTimeMS();
 		if(mAsyncTuneEnabled)
 		{
-			mScheduler.ScheduleTask(AsyncTaskObj([rate,overshootcorrection](void *data)
+			mScheduler.ScheduleTask(AsyncTaskObj([rate,overshootcorrection,requestMs](void *data)
 					{
 						PlayerInstanceAAMP *instance = static_cast<PlayerInstanceAAMP *>(data);
-						instance->SetRateInternal(rate,overshootcorrection);
+						instance->SetRateInternal(rate,overshootcorrection,requestMs);
 					}, (void *) this,__FUNCTION__));
 		}
 		else
 		{
-			SetRateInternal(rate,overshootcorrection);
+			SetRateInternal(rate,overshootcorrection,requestMs);
 		}
 	}
 }
@@ -773,11 +775,11 @@ void PlayerInstanceAAMP::SetPlaybackSpeed (float speed)
 /**
  *  @brief Set playback rate - Internal function
  */
-void PlayerInstanceAAMP::SetRateInternal(float rate,int overshootcorrection)
+void PlayerInstanceAAMP::SetRateInternal(float rate,int overshootcorrection, long long requestMs)
 {
 	if( aamp )
 	{
-		const long long setRateStartMs = aamp_GetCurrentTimeMS();
+		const long long setRateStartMs = (requestMs > 0) ? requestMs : aamp_GetCurrentTimeMS();
 		AAMPLOG_INFO("PLAYER[%d] rate=%f.", aamp->mPlayerId, rate);
 		AAMPPlayerState state = GetState();
 

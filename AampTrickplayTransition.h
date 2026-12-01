@@ -43,7 +43,7 @@ enum class TrickplayTransitionStage
 	InitDone,              /**< StreamAbstraction Init()/InitTsbReader() completed */
 	Started,               /**< Sink configured and StreamAbstraction Start() returned */
 	FirstFragmentCached,   /**< First video media fragment downloaded or read from the TSB */
-	FirstFragmentInjected, /**< First video media fragment injected */
+	FirstFragmentInjected, /**< Injection of the first video media fragment started */
 	FirstFrame,            /**< Sink reported the first frame after the first injection */
 	Count
 };
@@ -91,8 +91,9 @@ public:
 		}
 		std::lock_guard<std::mutex> lock(mMutex);
 		const int idx = static_cast<int>(stage);
-		// Media cached or injected before the teardown, and a first frame reported before any media of the
-		// new rate was injected, belong to the previous rate
+		// Media cached or injected before the teardown, and a first frame reported before injection of the
+		// new rate's media started, belong to the previous rate. The first frame may be reported while
+		// the first fragment is still being injected, so completing injection is not required.
 		const bool previousRate =
 			(stage >= TrickplayTransitionStage::FirstFragmentCached &&
 			 mMarkMs[static_cast<int>(TrickplayTransitionStage::TeardownDone)] < 0) ||

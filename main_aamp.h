@@ -1451,8 +1451,9 @@ protected:
 		 *
 		 *   @param  rate - Rate of playback.
 		 *   @param  overshootcorrection - overshoot correction in milliseconds.
+		 *   @param  requestMs - time the SetRate() request was made, 0 to use the time of this call.
 		 */
-	void SetRateInternal(float rate,int overshootcorrection);
+	void SetRateInternal(float rate,int overshootcorrection, long long requestMs = 0);
 	/**
 		 *   @fn PauseAtInternal
 		 *

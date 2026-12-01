@@ -1771,7 +1771,7 @@ public:
 
 	/**
 	 * @fn NotifyVideoFragmentInjected
-	 * @brief Called when a video media fragment has been injected
+	 * @brief Called when injection of a video media fragment is about to start
 	 * @return void
 	 */
 	void NotifyVideoFragmentInjected();
@@ -1786,6 +1786,14 @@ public:
 	 * @return void
 	 */
 	void StartTrickplayTransitionProfile(float fromRate, float toRate, long long startMs);
+
+	/**
+	 * @fn AbandonTrickplayTransitionProfile
+	 * @brief Stop timing the SetRate() transition in progress, logging the stages reached; used when the transition
+	 *        is cut short by a stop, a failed tune or a tune that was not started by SetRate()
+	 * @return void
+	 */
+	void AbandonTrickplayTransitionProfile();
 
 	/**
 	 * @fn MarkTrickplayTransition
@@ -4607,6 +4615,7 @@ protected:
 	bool mSeekOperationInProgress;
 	bool mTrickplayInProgress;
 	AampTrickplayTransitionProfiler mTrickplayTransitionProfiler;	/**< stage timings of the SetRate() transition in progress */
+	std::atomic<bool> mTrickplayTransitionTunePending{false};	/**< true until the TuneHelper() started by SetRate() has begun */
 	std::map<guint, bool> mPendingAsyncEvents;
 	std::unordered_map<std::string, std::vector<std::string>> mCustomHeaders;
 	bool mIsFirstRequestToFOG;

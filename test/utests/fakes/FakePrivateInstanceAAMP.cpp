@@ -296,6 +296,10 @@ void PrivateInstanceAAMP::StartTrickplayTransitionProfile(float fromRate, float 
 {
 }
 
+void PrivateInstanceAAMP::AbandonTrickplayTransitionProfile()
+{
+}
+
 void PrivateInstanceAAMP::MarkTrickplayTransition(TrickplayTransitionStage stage)
 {
 }

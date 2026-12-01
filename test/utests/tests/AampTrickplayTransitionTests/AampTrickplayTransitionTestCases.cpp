@@ -22,9 +22,10 @@
  * @brief L1 tests for AampTrickplayTransitionProfiler.
  *
  * AampTrickplayTransitionProfiler contract: records the first time each stage is reached,
- * relative to the start time, and completes on the first frame reported after a fragment
- * was injected, producing a summary with every stage. Media cached or injected before the
- * teardown, and a first frame before the first injection, belong to the previous rate.
+ * relative to the start time, and completes on the first frame reported once injection of a
+ * fragment has started (it need not have finished), producing a summary with every stage.
+ * Media cached or injected before the teardown, and a first frame before the first injection
+ * started, belong to the previous rate.
  */
 
 #include <gtest/gtest.h>
@@ -83,7 +84,7 @@ TEST_F(AampTrickplayTransitionProfilerTests, MediaBeforeTeardown_IgnoredAsPrevio
 	EXPECT_EQ(mProfiler.GetStageMs(TrickplayTransitionStage::FirstFragmentCached), 71);
 }
 
-TEST_F(AampTrickplayTransitionProfilerTests, FirstFrameBeforeInjection_IgnoredAsPreviousRate)
+TEST_F(AampTrickplayTransitionProfilerTests, FirstFrameBeforeInjectionStart_IgnoredAsPreviousRate)
 {
 	mProfiler.Start(1.0f, -4.0f, 1000);
 	mProfiler.Mark(TrickplayTransitionStage::TeardownDone, 1050, mSummary);
@@ -91,6 +92,7 @@ TEST_F(AampTrickplayTransitionProfilerTests, FirstFrameBeforeInjection_IgnoredAs
 	EXPECT_TRUE(mProfiler.IsActive());
 	EXPECT_EQ(mProfiler.GetStageMs(TrickplayTransitionStage::FirstFrame), -1);
 
+	// First frame reported while the first fragment is still being injected is accepted
 	mProfiler.Mark(TrickplayTransitionStage::FirstFragmentInjected, 1200, mSummary);
 	EXPECT_TRUE(mProfiler.Mark(TrickplayTransitionStage::FirstFrame, 1300, mSummary));
 	EXPECT_EQ(mProfiler.GetStageMs(TrickplayTransitionStage::FirstFrame), 300);
