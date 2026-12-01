@@ -4974,7 +4974,6 @@ void PrivateInstanceAAMP::StopStream(ContentType contentType, bool disableDownlo
 			AAMPLOG_WARN("TeardownStream: StreamAbstraction already stopped by another teardown, skipping");
 			return;
 		}
-		stream->StopUnderflowMonitor();
 		stream->Stop(disableDownloads);
 
 		if (contentType == ContentType_HDMIIN || contentType == ContentType_COMPOSITEIN || !IsLocalAAMPTsb())
@@ -5067,9 +5066,8 @@ void PrivateInstanceAAMP::TeardownStream(bool newTune, bool disableDownloads)
 	lock.unlock();
 
 	// Only the full stop (downloads being disabled, i.e. Stop()) may run the stream stop in parallel with the sink stop,
-	// and only when enabled by config. The direct Rialto sink's stop resets its shared pipeline pointer, which the
-	// stream stop also reads (via StopTrackInjection), so the two must not overlap there.
-	const bool waitForStop = !(disableDownloads && ISCONFIGSET_PRIV(eAAMPConfig_AsyncStreamStop) && !UsingRialto());
+	// and only when enabled by config.
+	const bool waitForStop = !(disableDownloads && ISCONFIGSET_PRIV(eAAMPConfig_AsyncStreamStop));
 
 	// Asynchronous stream stop thread; joined below before this function returns
 	std::thread streamStopThread;
