@@ -35,6 +35,7 @@ int PlayerRialtoCCManager::Initialize(void * handle)
 {
 	MW_LOG_INFO("PlayerRialtoCCManager::Initialize(%p) called", handle);
 
+	std::lock_guard<std::recursive_mutex> handleLock(mHandleLock);
 	bool changedHandle = (handle != mSubtitleControlHandle);
 
 	mSubtitleControlHandle = handle;
@@ -73,7 +74,18 @@ int PlayerRialtoCCManager::GetId()
 void PlayerRialtoCCManager::ResetState()
 {
 	MW_LOG_INFO("PlayerRialtoCCManager::Resetting");
+	std::lock_guard<std::recursive_mutex> handleLock(mHandleLock);
 	PlayerCCManagerBase::ResetState();
+	InvalidateHandle();
+}
+
+/**
+ *  @brief Forget the sink handle but keep track/status for the next handle
+ */
+void PlayerRialtoCCManager::InvalidateHandle()
+{
+	std::lock_guard<std::recursive_mutex> handleLock(mHandleLock);
+	MW_LOG_INFO("PlayerRialtoCCManager::Invalidating handle %p", mSubtitleControlHandle);
 	mSubtitleControlHandle = nullptr;
 }
 
@@ -117,6 +129,7 @@ int PlayerRialtoCCManager::SetTrack(const std::string &track, const CCFormat for
 
 	MW_LOG_INFO("PlayerRialtoCCManager::set track \"%s\"", track.c_str());
 
+	std::lock_guard<std::recursive_mutex> handleLock(mHandleLock);
 	if (nullptr != mSubtitleControlHandle)
 	{
 		// We expect 'track' to have an alphabetic prefix. If it does not,
@@ -136,7 +149,6 @@ int PlayerRialtoCCManager::SetTrack(const std::string &track, const CCFormat for
 		textTrackIdentifier += track;
 
 		MW_LOG_INFO("PlayerRialtoCCManager::set track (modified) \"%s\"", textTrackIdentifier.c_str());
-
 		g_object_set(mSubtitleControlHandle, "text-track-identifier", textTrackIdentifier.c_str(), NULL);
 	}
 	else
@@ -154,6 +166,7 @@ void PlayerRialtoCCManager::StartRendering()
 {
 	MW_LOG_INFO("PlayerRialtoCCManager::unmuting");
 
+	std::lock_guard<std::recursive_mutex> handleLock(mHandleLock);
 	if (nullptr != mSubtitleControlHandle)
 	{
 		g_object_set(mSubtitleControlHandle, "mute", FALSE, NULL);
@@ -172,6 +185,7 @@ void PlayerRialtoCCManager::StopRendering()
 {
 	MW_LOG_INFO("PlayerRialtoCCManager::muting");
 
+	std::lock_guard<std::recursive_mutex> handleLock(mHandleLock);
 	if (nullptr != mSubtitleControlHandle)
 	{
 		g_object_set(mSubtitleControlHandle, "mute", TRUE, NULL);

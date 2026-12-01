@@ -26,9 +26,39 @@
 #include "MockGLib.h"
 #include "MockGstHandlerControl.h"
 #include "MockGstUtils.h"
+#include "PlayerCCManager.h"
 #include <gst/gstplugin.h>
 #include <gst/gstpluginfeature.h>
 
+namespace
+{
+int gInvalidateHandleCount = 0;
+
+class TestPlayerCCManager : public PlayerCCManagerBase
+{
+public:
+	int GetId() override { return 0; }
+	void Release(int) override {}
+	void InvalidateHandle() override { ++gInvalidateHandleCount; }
+	int SetStatus(bool) override { return 0; }
+	int SetTrack(const std::string &, CCFormat) override { return 0; }
+	int SetStyle(const std::string &) override { return 0; }
+	void SetTrickplayStatus(bool) override {}
+	void SetParentalControlStatus(bool) override {}
+	bool IsOOBCCRenderingSupported() override { return false; }
+	void StartRendering() override {}
+	void StopRendering() override {}
+	int SetDigitalChannel(unsigned int) override { return 0; }
+	int SetAnalogChannel(unsigned int) override { return 0; }
+	void ResetState() override {}
+};
+}
+
+PlayerCCManagerBase *PlayerCCManager::GetInstance()
+{
+	static TestPlayerCCManager manager;
+	return &manager;
+}
 
 using ::testing::NiceMock;
 using ::testing::StrictMock;
@@ -371,6 +401,15 @@ TEST_F(InterfacePlayerTests, TearDownStreamTest_misc)
 	stream = &mPlayerContext->stream[eGST_MEDIATYPE_SUBTITLE];
 	stream->format = GST_FORMAT_VIDEO_ES_H264; //dummy value
 	mInterfaceGstPlayer->TearDownStream(eGST_MEDIATYPE_SUBTITLE);
+}
+
+TEST_F(InterfacePlayerTests, TearDownStream_InvalidatesCCHandle)
+{
+	gInvalidateHandleCount = 0;
+
+	mInterfaceGstPlayer->TearDownStream(eGST_MEDIATYPE_SUBTITLE);
+
+	EXPECT_EQ(gInvalidateHandleCount, 1);
 }
 
 TEST_F(InterfacePlayerTests, GstStopTestTrue)

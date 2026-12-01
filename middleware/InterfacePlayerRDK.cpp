@@ -36,6 +36,7 @@
 #include "player-xternal-stats.h"
 #endif
 #include "PlayerUtils.h"
+#include "PlayerCCManager.h"
 
 #define DEFAULT_BUFFERING_TO_MS 10                       /**< TimeOut interval to check buffer fullness */
 #define DEFAULT_BUFFERING_MAX_MS (1000)                  /**< max buffering time */
@@ -1345,6 +1346,8 @@ void InterfacePlayerRDK::TearDownStream(int type)
 		interfacePlayerPriv->gstPrivateContext->mTeardownInProgress = true;
 	}
 	tearDownCb(true, type);
+	// The CC manager caches the subtitle sink handle; clear it before the sink is destroyed.
+	PlayerCCManager::GetInstance()->InvalidateHandle();
 	gst_media_stream* stream = &interfacePlayerPriv->gstPrivateContext->stream[type];
 	RemoveProbe(type);
 	stream->bufferUnderrun = false;

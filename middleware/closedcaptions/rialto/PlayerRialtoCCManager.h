@@ -55,6 +55,13 @@ public:
 	int GetId() override;
 
 	/**
+	 * @fn InvalidateHandle
+	 * Forget the subtitle sink handle, keeping the cached track/status so they
+	 * are re-applied when Initialize() receives the next handle.
+	 */
+	void InvalidateHandle() override;
+
+	/**
 	 * @fn SetTrack
 	 *
 	 * @param[in] track - CC track to be selected
@@ -120,6 +127,7 @@ private:
 
 private:
 	void *mSubtitleControlHandle{nullptr};
+	std::recursive_mutex mHandleLock{};	/**< guards mSubtitleControlHandle and its use */
 
 	std::mutex mIdLock{};
 	int mId{0};
