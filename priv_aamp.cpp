@@ -4004,10 +4004,14 @@ void PrivateInstanceAAMP::NotifyEOSReached()
 		}
 		else if (rate > AAMP_NORMAL_PLAY_RATE)
 		{
+			// Trickplay is bounded by the logical live position, which already
+			// includes the configured live offset. Resume from that captured
+			// position instead of retuning to the moving live position.
+			seek_pos_seconds = mTrickModePositionEOS;
 			rate = AAMP_NORMAL_PLAY_RATE;
 			{
 				std::lock_guard<std::recursive_mutex> lock(mStreamLock);
-				TuneHelper(eTUNETYPE_SEEKTOLIVE);
+				TuneHelper(eTUNETYPE_SEEK);
 			}
 			NotifySpeedChanged(rate);
 		}
@@ -15372,16 +15376,19 @@ const char* PrivateInstanceAAMP::getStringForPlaybackError(PlaybackErrorType err
 
 /**
  *	@brief Calculates the trick mode EOS position
- *	This function only works for (rate > 1)
+ *	This function only works for (rate > 1).
+ *
+ * GetLivePlayPosition() already includes the configured live offset. Capture
+ * it when trickplay starts so the endpoint remains fixed while the live edge
+ * continues moving.
  */
 void PrivateInstanceAAMP::CalculateTrickModePositionEOS(void)
 {
 	if (rate > AAMP_NORMAL_PLAY_RATE)
 	{
-		double positionNow = GetPositionSeconds();
 		double livePlayPositionNow = GetLivePlayPosition();
-		mTrickModePositionEOS = livePlayPositionNow + (livePlayPositionNow - positionNow)/(rate - 1);
-		AAMPLOG_INFO("positionNow %lfs livePlayPositionNow %lfs rate %fs mTrickModePositionEOS %lfs", positionNow, livePlayPositionNow, rate, mTrickModePositionEOS);
+		mTrickModePositionEOS = livePlayPositionNow;
+		AAMPLOG_INFO("livePlayPositionNow %lfs rate %fs mTrickModePositionEOS %lfs", livePlayPositionNow, rate, mTrickModePositionEOS);
 	}
 }
 

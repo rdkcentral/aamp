@@ -531,7 +531,7 @@ TEST_F(PrivAampPrivTests, NotifyEOSReachedFastForwardAampTsbTest)
 	EXPECT_CALL(*g_mockStreamAbstractionAAMP, IsEOSReached()).WillOnce(Return(true));
 	// NotifyEOSReached() calls TuneHelper(), which calls StreamAbstractionAAMP_MPD::Init().
 	// The fake implementation is called, which calls the method in StreamAbstractionAAMP_MPD mock class.
-	EXPECT_CALL(*g_mockStreamAbstractionAAMP_MPD, Init(eTUNETYPE_SEEKTOLIVE)).WillOnce(Return(eAAMPSTATUS_OK));
+	EXPECT_CALL(*g_mockStreamAbstractionAAMP_MPD, Init(eTUNETYPE_SEEK)).WillOnce(Return(eAAMPSTATUS_OK));
 	EXPECT_CALL(*g_mockAampEventManager, SendEvent(SpeedChanged(AAMP_NORMAL_PLAY_RATE), _)).Times(1);
 
 	testp_aamp->NotifyEOSReached();
@@ -6943,7 +6943,7 @@ TEST_F(PrivAampTests, NotifyEOSReachedFFSeekPositionCalculation)
 
 	EXPECT_CALL(*g_mockStreamAbstractionAAMP, IsEOSReached()).WillOnce(Return(true));
 	p_aamp->NotifyEOSReached();
-	EXPECT_EQ(p_aamp->GetTuneType(), eTUNETYPE_SEEKTOLIVE);
+	EXPECT_EQ(p_aamp->GetTuneType(), eTUNETYPE_SEEK);
 }
 
 TEST_F(PrivAampTests, GetLivePlayPositionTest)
@@ -6979,7 +6979,7 @@ TEST_F(PrivAampTests, VerifyTrickModePositionEOS)
 	p_aamp->CalculateTrickModePositionEOS();
 
 	double livePlayPosition =  NOW_STEADY_TS_SECS_FP - kLiveEdgeDeltaFromCurrentTime - kLiveOffset;
-	double calculatedTrickModeEosPos = livePlayPosition + (livePlayPosition - kPositionNow)/(kRate-1);
+	double calculatedTrickModeEosPos = livePlayPosition;
 	/*The calculation involves NOW_STEADY_TS_SECS_FP, in SetRate and calculatedTrickModeEosPos, which will differ a bit, hence using EXPECT_NEAR */
 	EXPECT_NEAR(p_aamp->mTrickModePositionEOS, calculatedTrickModeEosPos, kAbsErrorLivePlayPosition);
 }
