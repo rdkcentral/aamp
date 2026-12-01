@@ -16,6 +16,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+# Middleware player interface tag used when cloning from GitHub
+MW_PLAYER_INTERFACE_TAG="0.2.0-r9_VIPA"
+
 # PREREQUISITES:
 # This script requires the following variables to be set:
 # - LOCAL_DEPS_BUILD_DIR: Directory where dependencies will be built and installed
@@ -120,8 +123,8 @@ function install_build_middleware_interface_fn()
             echo "middleware-player-interface clone already present in .libs"
             mw_src="${LOCAL_DEPS_BUILD_DIR}/middleware-player-interface"
         else
-            echo "Cloning middleware-player-interface from GitHub (0.2.0-r7_VIPA tag)..."
-            if ! do_clone_fn -b 0.2.0-r7_VIPA https://github.com/rdkcentral/middleware-player-interface.git; then
+            echo "Cloning middleware-player-interface from GitHub (${MW_PLAYER_INTERFACE_TAG} tag)..."
+            if ! do_clone_fn -b "${MW_PLAYER_INTERFACE_TAG}" https://github.com/rdkcentral/middleware-player-interface.git; then
                 echo "Error: Failed to clone middleware-player-interface repository"
                 return 1
             fi
