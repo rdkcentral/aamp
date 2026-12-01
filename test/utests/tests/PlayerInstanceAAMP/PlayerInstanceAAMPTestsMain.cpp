@@ -1100,6 +1100,8 @@ TEST_F(PlayerInstanceAAMPTests,SetRateAndSeekvalidTest1)
 	EXPECT_CALL(*g_mockAampConfig, IsConfigSet(_)).WillRepeatedly(Return(false));
 	EXPECT_CALL(*g_mockAampConfig, IsConfigSet(eAAMPConfig_RepairIframes))
 		.WillOnce(Return(true));
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, ArmDeferredSpeedChangedEvent(false))
+		.WillOnce(Return(false));
 	mPlayerInstance->SetRateAndSeek(rate,secondsRelativeToTuneTime);
 }
 TEST_F(PlayerInstanceAAMPTests,SetRateAndSeekvalidTest2)

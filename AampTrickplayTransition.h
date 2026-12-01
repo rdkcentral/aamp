@@ -203,16 +203,33 @@ public:
 	 */
 	bool Defer(float rate, long long nowMs)
 	{
+		return DeferAndRun(rate, nowMs, [](bool) {});
+	}
+
+	/**
+	 * @brief Defer the event and run its notification while serialized with other transitions
+	 * @param[in] rate rate to report
+	 * @param[in] nowMs current time
+	 * @param[in] notify called with true when the event must be sent now
+	 * @return true if the event must be sent now
+	 */
+	template<typename Notify>
+	bool DeferAndRun(float rate, long long nowMs, Notify notify)
+	{
 		std::lock_guard<std::mutex> lock(mMutex);
-		if (mState != State::AwaitingInject || mInjected)
+		const bool sendNow = mState != State::AwaitingInject || mInjected;
+		if (sendNow)
 		{
 			ResetLocked();
-			return true;
 		}
-		mState = State::Pending;
-		mRate = rate;
-		mDeferredAtMs = nowMs;
-		return false;
+		else
+		{
+			mState = State::Pending;
+			mRate = rate;
+			mDeferredAtMs = nowMs;
+		}
+		notify(sendNow);
+		return sendNow;
 	}
 
 	/**
@@ -222,15 +239,25 @@ public:
 	 */
 	bool OnFragmentInjected(float &rate)
 	{
-		if (!mArmed.load(std::memory_order_relaxed))
-		{
-			return false;
-		}
+		return OnFragmentInjectedAndRun([&rate](float deferredRate) {
+			rate = deferredRate;
+		});
+	}
+
+	/**
+	 * @brief Release a deferred event while serialized with cancellation and enqueueing
+	 * @param[in] notify called with the deferred rate when an event is released
+	 * @return true if a deferred event was released
+	 */
+	template<typename Notify>
+	bool OnFragmentInjectedAndRun(Notify notify)
+	{
 		std::lock_guard<std::mutex> lock(mMutex);
 		if (mState == State::Pending)
 		{
-			rate = mRate;
+			const float rate = mRate;
 			ResetLocked();
+			notify(rate);
 			return true;
 		}
 		mInjected = (mState == State::AwaitingInject);
@@ -246,15 +273,27 @@ public:
 	 */
 	bool Expire(long long nowMs, long long timeoutMs, float &rate)
 	{
-		if (!mArmed.load(std::memory_order_relaxed))
-		{
-			return false;
-		}
+		return ExpireAndRun(nowMs, timeoutMs, [&rate](float deferredRate) {
+			rate = deferredRate;
+		});
+	}
+
+	/**
+	 * @brief Release an expired event while serialized with cancellation and enqueueing
+	 * @param[in] nowMs current time
+	 * @param[in] timeoutMs maximum time to hold back the event
+	 * @param[in] notify called with the deferred rate when the event expires
+	 * @return true if a deferred event was released
+	 */
+	template<typename Notify>
+	bool ExpireAndRun(long long nowMs, long long timeoutMs, Notify notify)
+	{
 		std::lock_guard<std::mutex> lock(mMutex);
 		if (mState == State::Pending && (nowMs - mDeferredAtMs) >= timeoutMs)
 		{
-			rate = mRate;
+			const float rate = mRate;
 			ResetLocked();
+			notify(rate);
 			return true;
 		}
 		return false;
@@ -265,12 +304,19 @@ public:
 	 */
 	void Cancel()
 	{
-		if (!mArmed.load(std::memory_order_relaxed))
-		{
-			return;
-		}
+		CancelAndRun([] {});
+	}
+
+	/**
+	 * @brief Cancel any deferred event and run its replacement notification atomically
+	 * @param[in] notify called after pending state is cleared
+	 */
+	template<typename Notify>
+	void CancelAndRun(Notify notify)
+	{
 		std::lock_guard<std::mutex> lock(mMutex);
 		ResetLocked();
+		notify();
 	}
 
 	bool IsArmed() const { return mArmed.load(std::memory_order_relaxed); }
