@@ -520,7 +520,10 @@ bool PrivateInstanceAAMP::IsTuneCompleted()
 
 void PrivateInstanceAAMP::SendWatermarkSessionUpdateEvent(const std::string& sessionHandle, uint32_t status, const std::string &system)
 {
-	return;
+	if (g_mockPrivateInstanceAAMP != nullptr)
+	{
+		g_mockPrivateInstanceAAMP->SendWatermarkSessionUpdateEvent(sessionHandle, status, system);
+	}
 }
 
 void PrivateInstanceAAMP::TuneFail(bool fail)

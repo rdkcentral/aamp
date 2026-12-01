@@ -29,6 +29,7 @@ DrmSessionManager::DrmSessionManager(int maxDrmSessions, void *player, MpiWaterm
 	{
 		// Test seam: report whether a non-null creator reached this constructor.
 		g_mockDRMSessionManager->CaptureSessionCreator(static_cast<bool>(creator));
+		g_mockDRMSessionManager->CaptureWatermarkSessionCallback(watermarkSessionUpdateCallback);
 	}
 }
 
