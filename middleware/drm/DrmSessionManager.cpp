@@ -888,6 +888,7 @@ KeyState DrmSessionManager::getDrmSession(int &err, std::shared_ptr<DrmHelper> d
 		}
 		if (isDifferentKeySystem)
 		{
+			PI_PROFILE_SCOPE("DrmSessionManager::getDrmSession::existing_system_change_log");
 			MW_LOG_WARN("changing DRM session for %s to %s", drmSessionContexts[sessionSlot].drmSession->getKeySystem().c_str(), drmHelper->ocdmSystemId().c_str());
 		}
 		else
@@ -923,16 +924,26 @@ KeyState DrmSessionManager::getDrmSession(int &err, std::shared_ptr<DrmHelper> d
 				}
 				if (existingState == KEY_READY)
 				{
-					MW_LOG_INFO("Found drm session READY with same keyID %s - Reusing drm session", keyIdDebugStr.c_str());
+					{
+						PI_PROFILE_SCOPE("DrmSessionManager::getDrmSession::existing_ready_log");
+						MW_LOG_INFO("Found drm session READY with same keyID %s - Reusing drm session", keyIdDebugStr.c_str());
+					}
 					{
 						PI_PROFILE_SCOPE("DrmSessionManager::getDrmSession::secmanager_session_reuse");
 						auto slotSession = drmSessionContexts[sessionSlot].drmSession->getSecManagerSession();
 						if (slotSession.isSessionValid() && (!mContentSecurityManagerSession.isSessionValid()))
 						{
-							// Set the drmSession's ID as mContentSecurityManagerSession so that this code will not be repeated for multiple calls for createDrmSession
-							mContentSecurityManagerSession = slotSession;
-							bool videoMuteState = mIsVideoOnMute.load();
-							MW_LOG_WARN("Activating re-used DRM, sessionId[%" PRId64 "], with video mute = %d", slotSession.getSessionID(), videoMuteState);
+							bool videoMuteState = false;
+							{
+								PI_PROFILE_SCOPE("DrmSessionManager::getDrmSession::secmanager_session_prepare");
+								// Set the drmSession's ID as mContentSecurityManagerSession so that this code will not be repeated for multiple calls for createDrmSession
+								mContentSecurityManagerSession = slotSession;
+								videoMuteState = mIsVideoOnMute.load();
+							}
+							{
+								PI_PROFILE_SCOPE("DrmSessionManager::getDrmSession::secmanager_reactivate_log");
+								MW_LOG_WARN("Activating re-used DRM, sessionId[%" PRId64 "], with video mute = %d", slotSession.getSessionID(), videoMuteState);
+							}
 							{
 								PI_PROFILE_SCOPE("DrmSessionManager::getDrmSession::secmanager_session_reactivate");
 								ContentSecurityManager::GetInstance()->UpdateSessionState(slotSession.getSessionID(), true);
@@ -943,6 +954,7 @@ KeyState DrmSessionManager::getDrmSession(int &err, std::shared_ptr<DrmHelper> d
 				}
 				if (existingState == KEY_INIT)
 				{
+					PI_PROFILE_SCOPE("DrmSessionManager::getDrmSession::existing_init_log");
 					MW_LOG_WARN("Found drm session in INIT state with same keyID %s - Reusing drm session", keyIdDebugStr.c_str());
 					return KEY_INIT;
 				}
@@ -955,30 +967,55 @@ KeyState DrmSessionManager::getDrmSession(int &err, std::shared_ptr<DrmHelper> d
 					}
 					if (isReady)
 					{
+						PI_PROFILE_SCOPE("DrmSessionManager::getDrmSession::existing_wait_ready_log");
 						MW_LOG_WARN("Waited for drm session READY with same keyID %s - Reusing drm session", keyIdDebugStr.c_str());
 						return KEY_READY;
 					}
-					MW_LOG_WARN("key was never ready for %s ", drmSessionContexts[sessionSlot].drmSession->getKeySystem().c_str());
+					{
+						PI_PROFILE_SCOPE("DrmSessionManager::getDrmSession::existing_wait_timeout_log");
+						MW_LOG_WARN("key was never ready for %s ", drmSessionContexts[sessionSlot].drmSession->getKeySystem().c_str());
+					}
 					// CID-164094 : Added the mutex lock due to overriding the isFailedKeyEntries variable
-					std::lock_guard<std::mutex> guard(cachedKeyMutex);
-					cachedKeyIDs[selectedSlot].isFailedKeyEntries = true;
+					std::unique_lock<std::mutex> guard(cachedKeyMutex, std::defer_lock);
+					{
+						PI_PROFILE_SCOPE("DrmSessionManager::getDrmSession::existing_failure_cache_lock_wait");
+						guard.lock();
+					}
+					{
+						PI_PROFILE_SCOPE("DrmSessionManager::getDrmSession::existing_failure_cache_update");
+						cachedKeyIDs[selectedSlot].isFailedKeyEntries = true;
+					}
 					return KEY_ERROR;
 				}
 				else
 				{
-					MW_LOG_WARN("existing DRM session for %s has error state %d", drmSessionContexts[sessionSlot].drmSession->getKeySystem().c_str(), existingState);
+					{
+						PI_PROFILE_SCOPE("DrmSessionManager::getDrmSession::existing_error_state_log");
+						MW_LOG_WARN("existing DRM session for %s has error state %d", drmSessionContexts[sessionSlot].drmSession->getKeySystem().c_str(), existingState);
+					}
 					// CID-164094 : Added the mutex lock due to overriding the isFailedKeyEntries variable
-					std::lock_guard<std::mutex> guard(cachedKeyMutex);
-					cachedKeyIDs[selectedSlot].isFailedKeyEntries = true;
+					std::unique_lock<std::mutex> guard(cachedKeyMutex, std::defer_lock);
+					{
+						PI_PROFILE_SCOPE("DrmSessionManager::getDrmSession::existing_failure_cache_lock_wait");
+						guard.lock();
+					}
+					{
+						PI_PROFILE_SCOPE("DrmSessionManager::getDrmSession::existing_failure_cache_update");
+						cachedKeyIDs[selectedSlot].isFailedKeyEntries = true;
+					}
 					return KEY_ERROR;
 				}
 			}
 			else
 			{
+				PI_PROFILE_SCOPE("DrmSessionManager::getDrmSession::existing_key_mismatch_log");
 				MW_LOG_WARN("existing DRM session for %s has different key in slot %d", drmSessionContexts[sessionSlot].drmSession->getKeySystem().c_str(), sessionSlot);
 			}
 		}
-		MW_LOG_WARN("deleting existing DRM session for %s ", drmSessionContexts[sessionSlot].drmSession->getKeySystem().c_str());
+		{
+			PI_PROFILE_SCOPE("DrmSessionManager::getDrmSession::existing_delete_log");
+			MW_LOG_WARN("deleting existing DRM session for %s ", drmSessionContexts[sessionSlot].drmSession->getKeySystem().c_str());
+		}
 		/* DELIA-70726 fix: this slot may still be referenced by a GStreamer
 		 * decryptor element of a previous, not-yet-fully-torn-down pipeline
 		 * (rapid/back-to-back channel change). Block here until any decrypt()
@@ -989,7 +1026,10 @@ KeyState DrmSessionManager::getDrmSession(int &err, std::shared_ptr<DrmHelper> d
 			PI_PROFILE_SCOPE("DrmSessionManager::getDrmSession::prepare_for_destruction");
 			drmSessionContexts[sessionSlot].drmSession->PrepareForDestruction();
 		}
-		MW_SAFE_DELETE(drmSessionContexts[sessionSlot].drmSession);
+		{
+			PI_PROFILE_SCOPE("DrmSessionManager::getDrmSession::existing_session_delete");
+			MW_SAFE_DELETE(drmSessionContexts[sessionSlot].drmSession);
+		}
 	}
         this->ProfileUpdateCb();
 

@@ -105,12 +105,16 @@ void OCDMSessionAdapter::initDRMSystem()
 
 OCDMSessionAdapter::~OCDMSessionAdapter()
 {
+	PI_PROFILE_SCOPE("OCDMSessionAdapter::destructor");
 	MW_LOG_WARN("[HHH]OCDMSessionAdapter destructor called! keySystem %s", m_keySystem.c_str());
 	clearDecryptContext();
 
 	if (m_pOpenCDMSystem) {
 #ifdef USE_THUNDER_OCDM_API_0_2
-		opencdm_destruct_system(m_pOpenCDMSystem);
+		{
+			PI_PROFILE_SCOPE("OCDMSessionAdapter::destruct_system");
+			opencdm_destruct_system(m_pOpenCDMSystem);
+		}
 #endif
 		m_pOpenCDMSystem = NULL;
 	}
@@ -432,23 +436,44 @@ KeyState OCDMSessionAdapter::getState()
 
 void OCDMSessionAdapter:: clearDecryptContext()
 {
+	PI_PROFILE_SCOPE("OCDMSessionAdapter::clear_decrypt_context");
 	MW_LOG_WARN("[HHH] clearDecryptContext.");
 
-	std::lock_guard<std::mutex> guard(decryptMutex);
+	std::unique_lock<std::mutex> guard(decryptMutex, std::defer_lock);
+	{
+		PI_PROFILE_SCOPE("OCDMSessionAdapter::clear_context_decrypt_lock_wait");
+		guard.lock();
+	}
 
 	if (m_pOpenCDMSession) {
-		opencdm_session_close(m_pOpenCDMSession);
-		opencdm_destruct_session(m_pOpenCDMSession);
+		{
+			PI_PROFILE_SCOPE("OCDMSessionAdapter::close_opencdm_session");
+			opencdm_session_close(m_pOpenCDMSession);
+		}
+		{
+			PI_PROFILE_SCOPE("OCDMSessionAdapter::destruct_opencdm_session");
+			opencdm_destruct_session(m_pOpenCDMSession);
+		}
 		m_pOpenCDMSession = NULL;
 	}
 
 	// Clear usable keys when clearing the session
 	{
-		std::lock_guard<std::mutex> keyLock(m_usableKeysMutex);
-		m_usableKeys.clear();
+		std::unique_lock<std::mutex> keyLock(m_usableKeysMutex, std::defer_lock);
+		{
+			PI_PROFILE_SCOPE("OCDMSessionAdapter::clear_context_keys_lock_wait");
+			keyLock.lock();
+		}
+		{
+			PI_PROFILE_SCOPE("OCDMSessionAdapter::clear_usable_keys");
+			m_usableKeys.clear();
+		}
 	}
 
-	m_eKeyState = KEY_INIT;
+	{
+		PI_PROFILE_SCOPE("OCDMSessionAdapter::reset_key_state");
+		m_eKeyState = KEY_INIT;
+	}
 }
 
 void OCDMSessionAdapter::setKeyId(const std::vector<uint8_t>& keyId)

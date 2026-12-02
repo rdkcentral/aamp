@@ -474,24 +474,40 @@ void ContentProtectionFirebolt::CloseDrmSession(int64_t sessionId)
 {
 	PI_PROFILE_SCOPE("drm_session_close");
 	// Check if Firebolt is active before proceeding
-	if (!IsActive())
+	bool isActive = false;
+	{
+		PI_PROFILE_SCOPE("ContentProtectionFirebolt::close_session_active_check");
+		isActive = IsActive();
+	}
+	if (!isActive)
 	{
 		MW_LOG_ERR("Firebolt is not active (or) channel couldn't be opened");
 		return;
 	}
-	std::lock_guard<std::mutex> lock(mContentProtectionMutex);
-	// Call the closeDrmSession method from the interface
-	auto result = Firebolt::IFireboltAampAccessor::Instance().ContentProtectionInterface().closeDrmSession(std::to_string(sessionId));
-	// Check for errors
-	if (result.error() == Firebolt::Error::None)
+	std::unique_lock<std::mutex> lock(mContentProtectionMutex, std::defer_lock);
 	{
-		// No error, session was closed successfully
-		MW_LOG_INFO("Drm session closed successfully for sessionId: %" PRId64 "", sessionId);
+		PI_PROFILE_SCOPE("ContentProtectionFirebolt::close_session_mutex_wait");
+		lock.lock();
 	}
-	else
+	// Call the closeDrmSession method from the interface
+	auto result = [&]()
 	{
-		// An error occurred, log the error
-		MW_LOG_ERR("CloseDrmSession: failed for sessionID: %" PRId64 " Firebolt Error: \"%d\"", sessionId, static_cast<int>(result.error()));
+		PI_PROFILE_SCOPE("ContentProtectionFirebolt::close_session_backend_call");
+		return Firebolt::IFireboltAampAccessor::Instance().ContentProtectionInterface().closeDrmSession(std::to_string(sessionId));
+	}();
+	// Check for errors
+	{
+		PI_PROFILE_SCOPE("ContentProtectionFirebolt::close_session_result_handling");
+		if (result.error() == Firebolt::Error::None)
+		{
+			// No error, session was closed successfully
+			MW_LOG_INFO("Drm session closed successfully for sessionId: %" PRId64 "", sessionId);
+		}
+		else
+		{
+			// An error occurred, log the error
+			MW_LOG_ERR("CloseDrmSession: failed for sessionID: %" PRId64 " Firebolt Error: \"%d\"", sessionId, static_cast<int>(result.error()));
+		}
 	}
 }
 bool ContentProtectionFirebolt::SetDrmSessionState(int64_t sessionId, bool active)
