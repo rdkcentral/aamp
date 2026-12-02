@@ -1811,7 +1811,7 @@ TEST_F(AdSelectionTests, AdTransitionTest_PausedWithAampTSB)
 	std::string fragmentUrl;
 	AAMPStatusType status;
 	mPrivateInstanceAAMP->rate = 1.0;
-	mPrivateInstanceAAMP->pipeline_paused = true;
+	mPrivateInstanceAAMP->mSinkPaused = true;
 	mPrivateInstanceAAMP->SetLocalAAMPTsb(true);
 
 	bool ret = false;

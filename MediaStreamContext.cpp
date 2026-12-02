@@ -91,7 +91,7 @@ bool MediaStreamContext::CacheFragment(std::string fragmentUrl, unsigned int cur
 		return IsLocalTSBInjection() &&
 			AAMP_NORMAL_PLAY_RATE == aamp->rate &&
 			// No EOS detection if the user paused the playback, but it can be if the playback was paused due to underflow
-			!(aamp->pipeline_paused && !aamp->GetBufUnderFlowStatus()) &&
+			!(aamp->mSinkPaused.load() && !aamp->GetBufUnderFlowStatus()) &&
 			eTUNETYPE_SEEKTOLIVE == context->mTuneType &&
 			tsbSessionManager &&
 			tsbSessionManager->GetTsbReader((AampMediaType)type) &&
@@ -402,7 +402,7 @@ bool MediaStreamContext::CacheFragment(std::string fragmentUrl, unsigned int cur
 				// If all of the active media contexts are no longer injecting from TSB, update the AAMP flag
 				aamp->UpdateLocalAAMPTsbInjection();
 			}
-			else if (fragmentToTsbSessionMgr->initFragment && !IsLocalTSBInjection() && !aamp->pipeline_paused)
+			else if (fragmentToTsbSessionMgr->initFragment && !IsLocalTSBInjection() && !aamp->mSinkPaused.load())
 			{
 				// In chunk mode, media segments are added to the chunk cache in the SSL callback, but init segments are added here
 				if (aamp->GetLLDashChunkMode())
@@ -431,11 +431,12 @@ bool MediaStreamContext::CacheFragment(std::string fragmentUrl, unsigned int cur
 		}
 
 		// If playing back from local TSB, or pending playing back from local TSB as paused, but not paused due to underflow
+		bool isPipelinePaused = aamp->mSinkPaused.load();
 		if (tsbSessionManager &&
-			(IsLocalTSBInjection() || (aamp->pipeline_paused && !aamp->GetBufUnderFlowStatus())))
+			(IsLocalTSBInjection() || (isPipelinePaused && !aamp->GetBufUnderFlowStatus())))
 		{
-			AAMPLOG_TRACE("[%s] cachedFragment %p ptr %p not injecting IsLocalTSBInjection %d, aamp->pipeline_paused %d, aamp->GetBufUnderFlowStatus() %d",
-				name, cachedFragment, cachedFragment->fragment.GetPtr(), IsLocalTSBInjection(), aamp->pipeline_paused, aamp->GetBufUnderFlowStatus());
+			AAMPLOG_TRACE("[%s] cachedFragment %p ptr %p not injecting IsLocalTSBInjection %d, aamp->mSinkPaused %d, aamp->GetBufUnderFlowStatus() %d",
+				name, cachedFragment, cachedFragment->fragment.GetPtr(), IsLocalTSBInjection(), isPipelinePaused, aamp->GetBufUnderFlowStatus());
 			cachedFragment->fragment.Free();
 		}
 		else
