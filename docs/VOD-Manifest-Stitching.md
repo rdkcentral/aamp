@@ -189,8 +189,10 @@ Content resumes after the ad at those same boundaries.
 
 While stitching, AAMP records one tracker entry per ad:
 
-- the **reservation window**: start of the splice point and the total duration of
-  all ads chained there;
+- the **reservation window**: from the start of the first to the end of the last
+  ad registered under this entry's `breakId` (`SetVodReservationWindows`). It
+  does not span other `breakId`s chained at the same splice point. With one ad per
+  `breakId`, it is the ad window;
 - the **ad window**: this ad's start and duration.
 
 On each progress tick, `CheckVodStitchedAdEvents(positionMs)` fires:
@@ -201,13 +203,16 @@ On each progress tick, `CheckVodStitchedAdEvents(positionMs)` fires:
 | `placementStart` | position ≥ ad start | stitched-timeline ms of the ad start (rounded) |
 | `placementProgress` | periodically during the ad | |
 | `placementEnd` | position ≥ ad end | stitched-timeline ms of the ad end (rounded) |
-| `reservationEnd` | all ads of the `breakId` have ended | stitched-timeline ms of the end of the whole reservation window |
+| `reservationEnd` | all ads of the `breakId` have ended | stitched-timeline ms of the end of the `breakId`'s reservation window |
 
 Earlier builds sent placement times as whole seconds (truncated); all values are
 now milliseconds.
 
 Events are queued and delivered in order once the playhead reaches each event's
-target position. After a seek or retune, `ResetVodAdEventTracker()` re-arms every
+target position (`DeliverAdEvents`). Every event is generated on the tick its
+target is reached, so it is already eligible for delivery when it is queued and
+never holds back the events queued after it. (Delivery still happens on a
+following progress tick, then dispatches asynchronously.) After a seek or retune, `ResetVodAdEventTracker()` re-arms every
 entry so events fire again as breaks are crossed.
 
 ---
@@ -379,25 +384,17 @@ Recommendations:
 | Timing | Estimated `startMs` = insertion point + cumulative prior ad duration. The AAMP-reported placement start (ms) replaces the estimate (e.g. 1329275 vs FreeWheel's 1329200) |
 | Rendering and beacons | `UveStitchedAdRenderer`, driven by placement events, with a position-based fallback when `placementEnd` is late or missing |
 
-Because PPJS registers each ad of a pod as a separate `breakId` at the same point:
-
-- `reservationStart` fires once per ad, all at the start of the pod.
-- Each `reservationEnd` targets the end of the whole pod (see section 8, finding 1).
+Because PPJS registers each ad of a pod as a separate `breakId` at the same point,
+each ad gets its own `reservationStart` / `placementStart` / `placementEnd` /
+`reservationEnd`, in that order, as the playhead crosses it. The `reservationStart`
+for the second and later ads of a slot is a no-op in PPJS, because their slot is
+already playing.
 
 ---
 
 ## 8. Known issues (outside the splice logic)
 
-1. **Chained-ad events delivered late.** For chained `breakId`s, each
-   `reservationEnd` is queued with the end of the whole reservation window as its
-   delivery target. `DeliverAdEvents` delivers the queue strictly in order, so this
-   event blocks the next ad's `placementStart` until an unconditional flush. In the
-   field logs, placement starts for ads 2–4 of a 4-ad pod reached the application
-   about 20–60 s late, which triggered PPJS's position-based fallback. Options: set each
-   ad's reservation window to that ad (or fire the reservation end once per
-   splice), or deliver queued events whose target has passed without blocking on
-   the head of the queue.
-2. **`getVirtualPosition()`.** It is documented in `AAMP-UVE-API.md` as a JS API
+1. **`getVirtualPosition()`.** It is documented in `AAMP-UVE-API.md` as a JS API
    mapping stitched positions to the source timeline, but no JS binding exists. The
    internal `GetVirtualPosition()` belongs to the non-stitched VOD path and maps
    source to virtual time.
@@ -423,8 +420,10 @@ L1 suites (`test/utests/tests/`):
   and mid-segment splices, the snap window, nearest-boundary choice,
   `presentationTimeOffset` mapping, A/V coordination, reference-track selection,
   empty slices, the Period-duration cap, every-segment-exactly-once invariants,
-  and malformed-number handling.
-- `VodStitchedAdEventsTests`: `CheckVodStitchedAdEvents` / `ResetVodAdEventTracker`.
+  and malformed-number handling. Also covers the per-`breakId` reservation windows
+  (`SetVodReservationWindows`).
+- `VodStitchedAdEventsTests`: `CheckVodStitchedAdEvents` / `ResetVodAdEventTracker`,
+  including a chained-`breakId` pod in which every event must be due when sent.
 - `AdManagerMPDTests` (`VodCdai_*`): registration, resolution and cancellation.
 
 Build and run: `cd test/utests && ./run.sh`, then
