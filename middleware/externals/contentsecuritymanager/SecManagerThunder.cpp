@@ -147,6 +147,7 @@ bool SecManagerThunder::AcquireLicenseOpenOrUpdate( std::string clientId, std::s
 	long long licenseDecodeCopyTotalUs = 0;
 	long long retrySleepTotalUs = 0;
 	long long secManagerLockWaitUs = 0;
+	long long payloadBuildUs = 0;
 	bool update = false;	
 	//Initializing it with default error codes (which would be sent if there any jsonRPC
 	//call failures to thunder)
@@ -211,9 +212,14 @@ bool SecManagerThunder::AcquireLicenseOpenOrUpdate( std::string clientId, std::s
 			MW_LOG_INFO("Access token, Content metadata and license request are copied successfully, passing details with SecManager");
 
 			//Set json params to be used by sec manager
+			const auto payloadBuildStart = std::chrono::steady_clock::now();
 			param["accessToken"] = accessTokenStr;
 			param["contentMetadata"] = contentMetaDataStr;
 			param["licenseRequest"] = licenseRequestStr;
+			payloadBuildUs = std::chrono::duration_cast<std::chrono::microseconds>(
+					std::chrono::steady_clock::now() - payloadBuildStart).count();
+			MW_LOG_INFO("DRM_TIMING stage=secmanager_payload_build elapsed_us=%lld",
+					static_cast<long long>(payloadBuildUs));
 
 			//invoke "openPlaybackSession" or "updatePlaybackSession" with retries for specific error cases
 			do
@@ -224,7 +230,7 @@ bool SecManagerThunder::AcquireLicenseOpenOrUpdate( std::string clientId, std::s
 				const auto jsonRpcUs = std::chrono::duration_cast<std::chrono::microseconds>(
 						std::chrono::steady_clock::now() - jsonRpcStart).count();
 				jsonRpcTotalUs += jsonRpcUs;
-				MW_LOG_MIL("DRM_TIMING stage=secmanager_jsonrpc api=%s attempt=%u elapsed_us=%lld transport_ok=%d",
+				MW_LOG_INFO("DRM_TIMING stage=secmanager_jsonrpc api=%s attempt=%u elapsed_us=%lld transport_ok=%d",
 						apiName, rpcAttempt, static_cast<long long>(jsonRpcUs), rpcResult);
 				if (rpcResult)
 				{
@@ -275,7 +281,7 @@ bool SecManagerThunder::AcquireLicenseOpenOrUpdate( std::string clientId, std::s
 							const auto decodeCopyUs = std::chrono::duration_cast<std::chrono::microseconds>(
 									std::chrono::steady_clock::now() - decodeCopyStart).count();
 							licenseDecodeCopyTotalUs += decodeCopyUs;
-							MW_LOG_MIL("DRM_TIMING stage=secmanager_license_decode_copy elapsed_us=%lld result=%d",
+							MW_LOG_INFO("DRM_TIMING stage=secmanager_license_decode_copy elapsed_us=%lld result=%d",
 									static_cast<long long>(decodeCopyUs), ret);
 						}
 					}
@@ -344,7 +350,7 @@ bool SecManagerThunder::AcquireLicenseOpenOrUpdate( std::string clientId, std::s
 						const auto retrySleepUs = std::chrono::duration_cast<std::chrono::microseconds>(
 								std::chrono::steady_clock::now() - retrySleepStart).count();
 						retrySleepTotalUs += retrySleepUs;
-						MW_LOG_MIL("DRM_TIMING stage=secmanager_retry_sleep attempt=%u elapsed_us=%lld",
+						MW_LOG_INFO("DRM_TIMING stage=secmanager_retry_sleep attempt=%u elapsed_us=%lld",
 								rpcAttempt, static_cast<long long>(retrySleepUs));
 					}
 					else
@@ -369,11 +375,11 @@ bool SecManagerThunder::AcquireLicenseOpenOrUpdate( std::string clientId, std::s
 	}
 	const auto totalUs = std::chrono::duration_cast<std::chrono::microseconds>(
 			std::chrono::steady_clock::now() - acquireStart).count();
-	MW_LOG_MIL("DRM_TIMING stage=secmanager_acquire_total total_us=%lld request_prepare_us=%lld"
-			" lock_wait_us=%lld jsonrpc_total_us=%lld decode_copy_total_us=%lld retry_sleep_total_us=%lld"
+	MW_LOG_INFO("DRM_TIMING stage=secmanager_acquire_total total_us=%lld request_prepare_us=%lld"
+			" payload_build_us=%lld lock_wait_us=%lld jsonrpc_total_us=%lld decode_copy_total_us=%lld retry_sleep_total_us=%lld"
 			" attempts=%u retry_count=%u result=%d",
 			static_cast<long long>(totalUs), static_cast<long long>(requestPreparationUs),
-			secManagerLockWaitUs, jsonRpcTotalUs, licenseDecodeCopyTotalUs, retrySleepTotalUs,
+			payloadBuildUs, secManagerLockWaitUs, jsonRpcTotalUs, licenseDecodeCopyTotalUs, retrySleepTotalUs,
 			rpcAttempt, retryCount, ret);
 	return ret;
 }
@@ -383,6 +389,7 @@ bool SecManagerThunder::AcquireLicenseOpenOrUpdate( std::string clientId, std::s
  */
 bool SecManagerThunder::SetDrmSessionState(int64_t sessionId, bool active)
 {
+	const auto start = std::chrono::steady_clock::now();
 	bool success = false;
 	bool rpcResult = false;
 	JsonObject result;
@@ -400,8 +407,18 @@ bool SecManagerThunder::SetDrmSessionState(int64_t sessionId, bool active)
 	}
 
 	{
+		const auto lockWaitStart = std::chrono::steady_clock::now();
 		std::lock_guard<std::mutex> lock(mSecMutex);
+		const auto lockWaitUs = std::chrono::duration_cast<std::chrono::microseconds>(
+				std::chrono::steady_clock::now() - lockWaitStart).count();
+		MW_LOG_INFO("DRM_TIMING stage=secmanager_session_state_lock_wait elapsed_us=%lld",
+				static_cast<long long>(lockWaitUs));
+		const auto rpcStart = std::chrono::steady_clock::now();
 		rpcResult = mSecManagerObj.InvokeJSONRPC("setPlaybackSessionState", param, result);
+		const auto rpcUs = std::chrono::duration_cast<std::chrono::microseconds>(
+				std::chrono::steady_clock::now() - rpcStart).count();
+		MW_LOG_INFO("DRM_TIMING stage=secmanager_session_state_rpc elapsed_us=%lld transport_ok=%d",
+				static_cast<long long>(rpcUs), rpcResult);
 	}
 
 	if (rpcResult)
@@ -421,6 +438,10 @@ bool SecManagerThunder::SetDrmSessionState(int64_t sessionId, bool active)
 	{
 		MW_LOG_ERR("%s:%d SecManager setPlaybackSessionState failed for ID: %" PRId64 " and active: %d", __FUNCTION__, __LINE__, sessionId, active);
 	}
+	const auto elapsedUs = std::chrono::duration_cast<std::chrono::microseconds>(
+			std::chrono::steady_clock::now() - start).count();
+	MW_LOG_INFO("DRM_TIMING stage=secmanager_set_session_state_total elapsed_us=%lld active=%d result=%d",
+			static_cast<long long>(elapsedUs), active, success);
 	return success;
 }
 
@@ -429,6 +450,7 @@ bool SecManagerThunder::SetDrmSessionState(int64_t sessionId, bool active)
  */
 void SecManagerThunder::CloseDrmSession(int64_t sessionId)
 {
+	const auto start = std::chrono::steady_clock::now();
 	bool rpcResult = false;
 	JsonObject result;
 	JsonObject param;
@@ -437,8 +459,18 @@ void SecManagerThunder::CloseDrmSession(int64_t sessionId)
 	MW_LOG_INFO("%s:%d SecManager call closePlaybackSession for ID: %" PRId64 "", __FUNCTION__, __LINE__, sessionId);
 
 	{
+		const auto lockWaitStart = std::chrono::steady_clock::now();
 		std::lock_guard<std::mutex> lock(mSecMutex);
+		const auto lockWaitUs = std::chrono::duration_cast<std::chrono::microseconds>(
+				std::chrono::steady_clock::now() - lockWaitStart).count();
+		MW_LOG_INFO("DRM_TIMING stage=secmanager_close_session_lock_wait elapsed_us=%lld",
+				static_cast<long long>(lockWaitUs));
+		const auto rpcStart = std::chrono::steady_clock::now();
 		rpcResult = mSecManagerObj.InvokeJSONRPC("closePlaybackSession", param, result);
+		const auto rpcUs = std::chrono::duration_cast<std::chrono::microseconds>(
+				std::chrono::steady_clock::now() - rpcStart).count();
+		MW_LOG_INFO("DRM_TIMING stage=secmanager_close_session_rpc elapsed_us=%lld transport_ok=%d",
+				static_cast<long long>(rpcUs), rpcResult);
 	}
 
 	if (rpcResult)
@@ -454,6 +486,10 @@ void SecManagerThunder::CloseDrmSession(int64_t sessionId)
 	{
 		MW_LOG_ERR("%s:%d SecManager closePlaybackSession failed for ID: %" PRId64 "", __FUNCTION__, __LINE__, sessionId);
 	}
+	const auto elapsedUs = std::chrono::duration_cast<std::chrono::microseconds>(
+			std::chrono::steady_clock::now() - start).count();
+	MW_LOG_INFO("DRM_TIMING stage=secmanager_close_session_total elapsed_us=%lld",
+			static_cast<long long>(elapsedUs));
 }
 
 /**

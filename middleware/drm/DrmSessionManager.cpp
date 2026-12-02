@@ -39,6 +39,28 @@
 #define INVALID_SESSION_SLOT -1
 #define DEFAULT_CDM_WAIT_TIMEOUT_MS 2000
 
+namespace
+{
+class DrmApiTimer
+{
+public:
+	explicit DrmApiTimer(const char *stage) : mStage(stage), mStart(std::chrono::steady_clock::now())
+	{
+	}
+
+	~DrmApiTimer()
+	{
+		const auto elapsedUs = std::chrono::duration_cast<std::chrono::microseconds>(
+				std::chrono::steady_clock::now() - mStart).count();
+		MW_LOG_INFO("DRM_TIMING stage=%s elapsed_us=%lld", mStage, static_cast<long long>(elapsedUs));
+	}
+
+private:
+	const char *mStage;
+	std::chrono::steady_clock::time_point mStart;
+};
+}
+
 /**
  * @brief KeyIdEntries constructor.
  */
@@ -106,6 +128,7 @@ void DrmSessionManager::UpdateDRMConfig(
  */
 void DrmSessionManager::clearSessionData()
 {
+	DrmApiTimer timer("drm_clear_session_data");
 	MW_LOG_WARN(" DrmSessionManager:: Clearing session data");
 	for(int i = 0 ; i < mMaxDRMSessions; i++)
 	{
@@ -198,6 +221,7 @@ bool DrmSessionManager::getFailedKeyIdStatus(int sessionIndex)
  */
 void DrmSessionManager::clearDrmSession(bool forceClearSession)
 {
+	DrmApiTimer timer("drm_clear_session");
 	for(int i = 0 ; i < mMaxDRMSessions; i++)
 	{
 		// Clear the session data if license key acquisition failed or if forceClearSession is true in the case of LicenseCaching is false.
@@ -407,6 +431,7 @@ DrmSession * DrmSessionManager::createDrmSession( int& responseCode,
 		DrmCallbacks* player, void *metaDataPtr, const unsigned char* contentMetadataPtr,
 		 bool isPrimarySession)
 {
+	DrmApiTimer timer("drm_session_create_from_init_data");
 	DrmInfo drmInfo;
 	std::shared_ptr<DrmHelper> drmHelper;
 	DrmSession *drmSession = NULL;
@@ -448,6 +473,7 @@ DrmSession * DrmSessionManager::createDrmSession( int& responseCode,
  */
 DrmSession* DrmSessionManager::createDrmSession(int &responseCode, int &err, std::shared_ptr<DrmHelper> drmHelper,  DrmCallbacks* Instance, int streamType,void* metaDataPtr)
 {
+	DrmApiTimer timer("drm_session_create");
 	if (!drmHelper || !Instance)
 	{
 		/* This should never happen, since the caller should have already
@@ -457,7 +483,12 @@ DrmSession* DrmSessionManager::createDrmSession(int &responseCode, int &err, std
 	}
 
 	// protect createDrmSession multi-thread calls; found during PR 4.0 DRM testing
+	const auto drmSessionLockWaitStart = std::chrono::steady_clock::now();
 	std::lock_guard<std::mutex> guard(mDrmSessionLock);
+	const auto drmSessionLockWaitUs = std::chrono::duration_cast<std::chrono::microseconds>(
+			std::chrono::steady_clock::now() - drmSessionLockWaitStart).count();
+	MW_LOG_INFO("DRM_TIMING stage=drm_session_manager_lock_wait elapsed_us=%lld",
+			static_cast<long long>(drmSessionLockWaitUs));
 
 	int cdmError = -1;
 	KeyState code = KEY_ERROR;
@@ -476,8 +507,13 @@ DrmSession* DrmSessionManager::createDrmSession(int &responseCode, int &err, std
 	 * Create drm session without primaryKeyId markup OR retrieve old DRM session.
 	 */
 	{
+		const auto lookupStart = std::chrono::steady_clock::now();
 		PI_PROFILE_SCOPE("drm_session_lookup");
 		code = getDrmSession(err, drmHelper, selectedSlot, Instance);
+		const auto elapsedUs = std::chrono::duration_cast<std::chrono::microseconds>(
+				std::chrono::steady_clock::now() - lookupStart).count();
+		MW_LOG_INFO("DRM_TIMING stage=drm_session_lookup elapsed_us=%lld key_state=%d session_slot=%d",
+				static_cast<long long>(elapsedUs), code, selectedSlot);
 	}
 	/**
 	 * KEY_READY code indicates that a previously created session is being reused.
@@ -502,8 +538,13 @@ DrmSession* DrmSessionManager::createDrmSession(int &responseCode, int &err, std
 		return nullptr;
 	}
 	{
+		const auto initStart = std::chrono::steady_clock::now();
 		PI_PROFILE_SCOPE("drm_session_init");
 		code = initializeDrmSession(drmHelper, selectedSlot, err);
+		const auto elapsedUs = std::chrono::duration_cast<std::chrono::microseconds>(
+				std::chrono::steady_clock::now() - initStart).count();
+		MW_LOG_INFO("DRM_TIMING stage=drm_session_init elapsed_us=%lld key_state=%d session_slot=%d",
+				static_cast<long long>(elapsedUs), code, selectedSlot);
 	}
 	if (code != KEY_INIT)
 	{
@@ -544,7 +585,7 @@ DrmSession* DrmSessionManager::createDrmSession(int &responseCode, int &err, std
 		}
 		const auto elapsedUs = std::chrono::duration_cast<std::chrono::microseconds>(
 				std::chrono::steady_clock::now() - licenseAcquireStart).count();
-		MW_LOG_MIL("DRM_TIMING stage=drm_license_callback attempt=1 elapsed_us=%lld key_state=%d session_slot=%d stream_type=%d",
+		MW_LOG_INFO("DRM_TIMING stage=drm_license_callback attempt=1 elapsed_us=%lld key_state=%d session_slot=%d stream_type=%d",
 				static_cast<long long>(elapsedUs), code, selectedSlot, streamType);
 	}
 	if (code != KEY_READY && reusingPooledSession &&
@@ -574,7 +615,7 @@ DrmSession* DrmSessionManager::createDrmSession(int &responseCode, int &err, std
 			}
 			const auto elapsedUs = std::chrono::duration_cast<std::chrono::microseconds>(
 					std::chrono::steady_clock::now() - licenseAcquireStart).count();
-			MW_LOG_MIL("DRM_TIMING stage=drm_license_callback attempt=2 elapsed_us=%lld key_state=%d session_slot=%d stream_type=%d",
+			MW_LOG_INFO("DRM_TIMING stage=drm_license_callback attempt=2 elapsed_us=%lld key_state=%d session_slot=%d stream_type=%d",
 					static_cast<long long>(elapsedUs), code, selectedSlot, streamType);
 		}
 	}
@@ -740,6 +781,7 @@ bool DrmSessionManager::ValidateMultiKeySlot(const std::vector<uint8_t> &keyId, 
  */
 KeyState DrmSessionManager::getDrmSession(int &err, std::shared_ptr<DrmHelper> drmHelper, int &selectedSlot, DrmCallbacks* Instance, bool isPrimarySession)
 {
+	DrmApiTimer timer("drm_session_lookup_work");
 	KeyState code = KEY_ERROR;
 	bool keySlotFound = false;
 	bool isCachedKeyId = false;
@@ -772,7 +814,12 @@ KeyState DrmSessionManager::getDrmSession(int &err, std::shared_ptr<DrmHelper> d
 	int sessionSlot = 0;
 
 	{
+		const auto cacheLockWaitStart = std::chrono::steady_clock::now();
 		std::lock_guard<std::mutex> guard(cachedKeyMutex);
+		const auto cacheLockWaitUs = std::chrono::duration_cast<std::chrono::microseconds>(
+				std::chrono::steady_clock::now() - cacheLockWaitStart).count();
+		MW_LOG_INFO("DRM_TIMING stage=drm_key_cache_lock_wait elapsed_us=%lld",
+				static_cast<long long>(cacheLockWaitUs));
 
 		for (; sessionSlot < mMaxDRMSessions; sessionSlot++)
 		{
@@ -863,7 +910,12 @@ KeyState DrmSessionManager::getDrmSession(int &err, std::shared_ptr<DrmHelper> d
 
 	selectedSlot = sessionSlot;
 	const std::string systemId = drmHelper->ocdmSystemId();
+	const auto slotLockWaitStart = std::chrono::steady_clock::now();
 	std::lock_guard<std::mutex> guard(drmSessionContexts[sessionSlot].sessionMutex);
+	const auto slotLockWaitUs = std::chrono::duration_cast<std::chrono::microseconds>(
+			std::chrono::steady_clock::now() - slotLockWaitStart).count();
+	MW_LOG_INFO("DRM_TIMING stage=drm_session_slot_lock_wait elapsed_us=%lld session_slot=%d",
+			static_cast<long long>(slotLockWaitUs), sessionSlot);
 	if (drmSessionContexts[sessionSlot].drmSession != NULL)
 	{
 		if (drmHelper->ocdmSystemId() != drmSessionContexts[sessionSlot].drmSession->getKeySystem())
@@ -913,11 +965,20 @@ KeyState DrmSessionManager::getDrmSession(int &err, std::shared_ptr<DrmHelper> d
 				}
 				else if (existingState <= KEY_READY)
 				{
+					const auto waitStart = std::chrono::steady_clock::now();
 					if (drmSessionContexts[sessionSlot].drmSession->waitForState(KEY_READY, drmHelper->keyProcessTimeout()))
 					{
+						const auto waitUs = std::chrono::duration_cast<std::chrono::microseconds>(
+								std::chrono::steady_clock::now() - waitStart).count();
+						MW_LOG_INFO("DRM_TIMING stage=drm_session_wait_ready elapsed_us=%lld result=ready session_slot=%d",
+								static_cast<long long>(waitUs), sessionSlot);
 						MW_LOG_WARN("Waited for drm session READY with same keyID %s - Reusing drm session", keyIdDebugStr.c_str());
 						return KEY_READY;
 					}
+					const auto waitUs = std::chrono::duration_cast<std::chrono::microseconds>(
+							std::chrono::steady_clock::now() - waitStart).count();
+					MW_LOG_INFO("DRM_TIMING stage=drm_session_wait_ready elapsed_us=%lld result=timeout session_slot=%d",
+							static_cast<long long>(waitUs), sessionSlot);
 					MW_LOG_WARN("key was never ready for %s ", drmSessionContexts[sessionSlot].drmSession->getKeySystem().c_str());
 					// CID-164094 : Added the mutex lock due to overriding the isFailedKeyEntries variable
 					std::lock_guard<std::mutex> guard(cachedKeyMutex);
@@ -950,7 +1011,12 @@ KeyState DrmSessionManager::getDrmSession(int &err, std::shared_ptr<DrmHelper> d
 	}
         this->ProfileUpdateCb();
 
+	const auto factoryStart = std::chrono::steady_clock::now();
 	drmSessionContexts[sessionSlot].drmSession = DrmSessionFactory::GetDrmSession(drmHelper, Instance);
+	const auto factoryUs = std::chrono::duration_cast<std::chrono::microseconds>(
+			std::chrono::steady_clock::now() - factoryStart).count();
+	MW_LOG_INFO("DRM_TIMING stage=drm_session_factory elapsed_us=%lld result=%d session_slot=%d",
+			static_cast<long long>(factoryUs), drmSessionContexts[sessionSlot].drmSession != NULL, sessionSlot);
 	if (drmSessionContexts[sessionSlot].drmSession != NULL)
 	{
 		MW_LOG_INFO("Created new DrmSession for DrmSystemId %s", systemId.c_str());
@@ -969,7 +1035,6 @@ KeyState DrmSessionManager::getDrmSession(int &err, std::shared_ptr<DrmHelper> d
 		MW_LOG_WARN("Unable to Get DrmSession for DrmSystemId %s", systemId.c_str());
 		err = MW_DRM_INIT_FAILED ;
 	}
-
 #if defined(USE_OPENCDM_ADAPTER)
 	drmSessionContexts[sessionSlot].drmSession->setKeyId(keyIdArray);
 #endif
@@ -982,16 +1047,37 @@ KeyState DrmSessionManager::getDrmSession(int &err, std::shared_ptr<DrmHelper> d
  */
 KeyState DrmSessionManager::initializeDrmSession(std::shared_ptr<DrmHelper> drmHelper, int sessionSlot, int &err )
 {
+	DrmApiTimer timer("drm_session_init_work");
 	KeyState code = KEY_ERROR;
 
+	const auto initDataStart = std::chrono::steady_clock::now();
 	std::vector<uint8_t> drmInitData;
 	drmHelper->createInitData(drmInitData);
+	const auto initDataUs = std::chrono::duration_cast<std::chrono::microseconds>(
+			std::chrono::steady_clock::now() - initDataStart).count();
+	MW_LOG_INFO("DRM_TIMING stage=drm_init_data elapsed_us=%lld data_size=%zu session_slot=%d",
+			static_cast<long long>(initDataUs), drmInitData.size(), sessionSlot);
 
+	const auto sessionLockWaitStart = std::chrono::steady_clock::now();
 	std::lock_guard<std::mutex> guard(drmSessionContexts[sessionSlot].sessionMutex);
+	const auto sessionLockWaitUs = std::chrono::duration_cast<std::chrono::microseconds>(
+			std::chrono::steady_clock::now() - sessionLockWaitStart).count();
+	MW_LOG_INFO("DRM_TIMING stage=drm_session_init_lock_wait elapsed_us=%lld session_slot=%d",
+			static_cast<long long>(sessionLockWaitUs), sessionSlot);
 	MW_LOG_INFO("DRM session Custom Data - %s ", mCustomData.empty()?"NULL":mCustomData.c_str());
+	const auto generateStart = std::chrono::steady_clock::now();
 	drmSessionContexts[sessionSlot].drmSession->generateDRMSession(drmInitData.data(), (uint32_t)drmInitData.size(), mCustomData);
+	const auto generateUs = std::chrono::duration_cast<std::chrono::microseconds>(
+			std::chrono::steady_clock::now() - generateStart).count();
+	MW_LOG_INFO("DRM_TIMING stage=drm_generate_session elapsed_us=%lld session_slot=%d",
+			static_cast<long long>(generateUs), sessionSlot);
 
+	const auto stateStart = std::chrono::steady_clock::now();
 	code = drmSessionContexts[sessionSlot].drmSession->getState();
+	const auto stateUs = std::chrono::duration_cast<std::chrono::microseconds>(
+			std::chrono::steady_clock::now() - stateStart).count();
+	MW_LOG_INFO("DRM_TIMING stage=drm_initial_state_check elapsed_us=%lld key_state=%d session_slot=%d",
+			static_cast<long long>(stateUs), code, sessionSlot);
 	if (code != KEY_INIT)
 	{
 		MW_LOG_ERR("DRM session was not initialized : Key State %d ", code);

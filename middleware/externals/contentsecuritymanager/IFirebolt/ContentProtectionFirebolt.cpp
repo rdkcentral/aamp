@@ -187,12 +187,20 @@ bool ContentProtectionFirebolt::AcquireLicenseOpenOrUpdate( std::string clientId
 		ContentSecurityManagerSession &session,
 		char** licenseResponse, size_t* licenseResponseLength, int32_t* statusCode, int32_t* reasonCode, int32_t* businessStatus, bool isVideoMuted, int sleepTime)
 {
+	const auto acquireStart = std::chrono::steady_clock::now();
+	const auto requestPreparationStart = std::chrono::steady_clock::now();
 	// licenseUrl un-used now
 	(void) licenseUrl;
 
 	bool ret = false;
 	bool result = false;
 	unsigned int retryCount = 0;
+	unsigned int apiAttempt = 0;
+	long long apiTotalUs = 0;
+	long long licenseDecodeCopyTotalUs = 0;
+	long long retrySleepTotalUs = 0;
+	long long contentProtectionLockWaitUs = 0;
+	long long payloadBuildUs = 0;
 	bool update = false;
 	int32_t errorCode = CONTENT_SECURITY_MANAGER_DRM_GEN_ERR_NONE;
 
@@ -242,9 +250,14 @@ bool ContentProtectionFirebolt::AcquireLicenseOpenOrUpdate( std::string clientId
 		sessionId = session.getSessionID();
 		update = true;
 	}
+	const auto requestPreparationUs = std::chrono::duration_cast<std::chrono::microseconds>(
+			std::chrono::steady_clock::now() - requestPreparationStart).count();
 
 	{
+		const auto lockWaitStart = std::chrono::steady_clock::now();
 		std::lock_guard<std::mutex> lock(mContentProtectionMutex);
+		contentProtectionLockWaitUs = std::chrono::duration_cast<std::chrono::microseconds>(
+				std::chrono::steady_clock::now() - lockWaitStart).count();
 		if (!accessTokenStr.empty() &&
 				!contentMetaDataStr.empty() &&
 				!licenseRequestStr.empty())
@@ -253,25 +266,35 @@ bool ContentProtectionFirebolt::AcquireLicenseOpenOrUpdate( std::string clientId
 			MW_LOG_INFO("Access token, Content metadata and license request are copied successfully, passing details with ContentProtection");
 
 			//Set json params to be used by sec manager
+			const auto payloadBuildStart = std::chrono::steady_clock::now();
 			param.add("accessToken", accessTokenStr);
 			param.add("contentMetadata", contentMetaDataStr);
+			payloadBuildUs = std::chrono::duration_cast<std::chrono::microseconds>(
+					std::chrono::steady_clock::now() - payloadBuildStart).count();
+			MW_LOG_INFO("DRM_TIMING stage=firebolt_payload_build elapsed_us=%lld",
+					static_cast<long long>(payloadBuildUs));
 
 			std::string initData = param.print_UnFormatted();
-			MW_LOG_WARN("ContentProtection %s param: %s",apiName, initData.c_str());
 			bool result = false;
 			//invoke "openDrmSession" or "updateDrmSession" with retries for specific error cases
 			do
 			{
+				++apiAttempt;
 				std::string drmSession;
 				// reset per attempt so a stale transport error is not re-interpreted
 				errorCode = CONTENT_SECURITY_MANAGER_DRM_GEN_ERR_NONE;
 				if (!IsActive())
 				{
 					MW_LOG_ERR("Firebolt is not active (or) channel couldn't be opened");
+					const auto totalUs = std::chrono::duration_cast<std::chrono::microseconds>(
+							std::chrono::steady_clock::now() - acquireStart).count();
+					MW_LOG_INFO("DRM_TIMING stage=firebolt_acquire_total total_us=%lld result=0 api=%s attempts=%u",
+							static_cast<long long>(totalUs), apiName, apiAttempt);
 					return false;
 				}
 
 				// Call the openDrmSession method from the interface
+				const auto apiStart = std::chrono::steady_clock::now();
 				if(!update)
 				{
 					result = OpenDrmSession(clientId, appId, keySystem,
@@ -283,6 +306,11 @@ bool ContentProtectionFirebolt::AcquireLicenseOpenOrUpdate( std::string clientId
 						UpdateDrmSession(sessionId, errorCode,
 								licenseRequest, initData, drmSession);					
 				}
+				const auto apiUs = std::chrono::duration_cast<std::chrono::microseconds>(
+						std::chrono::steady_clock::now() - apiStart).count();
+				apiTotalUs += apiUs;
+				MW_LOG_INFO("DRM_TIMING stage=firebolt_license_api api=%s attempt=%u elapsed_us=%lld result=%d",
+						apiName, apiAttempt, static_cast<long long>(apiUs), result);
 				if (drmSession.empty())
 				{
 					MW_LOG_WARN("DrmSession Response is empty.");
@@ -309,15 +337,15 @@ bool ContentProtectionFirebolt::AcquireLicenseOpenOrUpdate( std::string clientId
 						std::string license;
 						if (sessionObj.get("license", license))
 						{
-							MW_LOG_TRACE("ContentProtection obtained license with length: %zu and data: %s", license.size(), license.c_str());
+							MW_LOG_TRACE("ContentProtection obtained license with length: %zu", license.size());
 
 							if (!license.empty())
 							{
 								unsigned char* licenseDecoded = nullptr;
 								size_t licenseDecodedLen = 0;
 
+								const auto decodeCopyStart = std::chrono::steady_clock::now();
 								licenseDecoded = base64_Decode(license.c_str(), &licenseDecodedLen, license.length() );
-								MW_LOG_TRACE("ContentProtection license decoded len: %zu and data: %p", licenseDecodedLen, licenseDecoded);
 
 								if (licenseDecoded != nullptr && licenseDecodedLen != 0)
 								{
@@ -340,6 +368,11 @@ bool ContentProtectionFirebolt::AcquireLicenseOpenOrUpdate( std::string clientId
 								{
 									MW_LOG_ERR("ContentProtection license base64 decode failed!");
 								}
+								const auto decodeCopyUs = std::chrono::duration_cast<std::chrono::microseconds>(
+										std::chrono::steady_clock::now() - decodeCopyStart).count();
+								licenseDecodeCopyTotalUs += decodeCopyUs;
+								MW_LOG_INFO("DRM_TIMING stage=firebolt_license_decode_copy elapsed_us=%lld result=%d",
+										static_cast<long long>(decodeCopyUs), ret);
 							}
 						}
 					}
@@ -433,7 +466,13 @@ bool ContentProtectionFirebolt::AcquireLicenseOpenOrUpdate( std::string clientId
 					{
 						++retryCount;
 						MW_LOG_WARN("ContentProtection license request failed, response for %s : statusCode: %d, reasonCode: %d, so retrying with delay %d, retry count : %u", apiName, *statusCode, *reasonCode, sleepTime, retryCount );
+						const auto retrySleepStart = std::chrono::steady_clock::now();
 						ms_sleep(sleepTime);						
+						const auto retrySleepUs = std::chrono::duration_cast<std::chrono::microseconds>(
+								std::chrono::steady_clock::now() - retrySleepStart).count();
+						retrySleepTotalUs += retrySleepUs;
+						MW_LOG_INFO("DRM_TIMING stage=firebolt_retry_sleep attempt=%u elapsed_us=%lld",
+								apiAttempt, static_cast<long long>(retrySleepUs));
 					}
 					else
 					{
@@ -454,21 +493,42 @@ bool ContentProtectionFirebolt::AcquireLicenseOpenOrUpdate( std::string clientId
 			MW_LOG_ERR("ContentProtection Failed to copy access token to the shared memory, %s is aborted statusCode: %d, reasonCode: %d", apiName, *statusCode, *reasonCode);
 		}
 	}
+	const auto totalUs = std::chrono::duration_cast<std::chrono::microseconds>(
+			std::chrono::steady_clock::now() - acquireStart).count();
+	MW_LOG_INFO("DRM_TIMING stage=firebolt_acquire_total total_us=%lld request_prepare_us=%lld"
+			" payload_build_us=%lld lock_wait_us=%lld api_total_us=%lld decode_copy_total_us=%lld retry_sleep_total_us=%lld"
+			" attempts=%u retry_count=%u result=%d",
+			static_cast<long long>(totalUs), static_cast<long long>(requestPreparationUs),
+			payloadBuildUs, contentProtectionLockWaitUs, apiTotalUs, licenseDecodeCopyTotalUs, retrySleepTotalUs,
+			apiAttempt, retryCount, ret);
 	return ret;
 }
 
 void ContentProtectionFirebolt::CloseDrmSession(int64_t sessionId)
 {
+	const auto closeStart = std::chrono::steady_clock::now();
 	PI_PROFILE_SCOPE("drm_session_close");
 	// Check if Firebolt is active before proceeding
 	if (!IsActive())
 	{
 		MW_LOG_ERR("Firebolt is not active (or) channel couldn't be opened");
+		const auto elapsedUs = std::chrono::duration_cast<std::chrono::microseconds>(
+				std::chrono::steady_clock::now() - closeStart).count();
+		MW_LOG_INFO("DRM_TIMING stage=firebolt_close_session_total elapsed_us=%lld result=inactive",
+				static_cast<long long>(elapsedUs));
 		return;
 	}
+	const auto lockWaitStart = std::chrono::steady_clock::now();
 	std::lock_guard<std::mutex> lock(mContentProtectionMutex);
+	const auto lockWaitUs = std::chrono::duration_cast<std::chrono::microseconds>(
+			std::chrono::steady_clock::now() - lockWaitStart).count();
 	// Call the closeDrmSession method from the interface
+	const auto apiStart = std::chrono::steady_clock::now();
 	auto result = Firebolt::IFireboltAampAccessor::Instance().ContentProtectionInterface().closeDrmSession(std::to_string(sessionId));
+	const auto apiUs = std::chrono::duration_cast<std::chrono::microseconds>(
+			std::chrono::steady_clock::now() - apiStart).count();
+	MW_LOG_INFO("DRM_TIMING stage=firebolt_close_session_api elapsed_us=%lld",
+			static_cast<long long>(apiUs));
 	// Check for errors
 	if (result.error() == Firebolt::Error::None)
 	{
@@ -480,15 +540,24 @@ void ContentProtectionFirebolt::CloseDrmSession(int64_t sessionId)
 		// An error occurred, log the error
 		MW_LOG_ERR("CloseDrmSession: failed for sessionID: %" PRId64 " Firebolt Error: \"%d\"", sessionId, static_cast<int>(result.error()));
 	}
+	const auto totalUs = std::chrono::duration_cast<std::chrono::microseconds>(
+			std::chrono::steady_clock::now() - closeStart).count();
+	MW_LOG_INFO("DRM_TIMING stage=firebolt_close_session_total elapsed_us=%lld lock_wait_us=%lld",
+			static_cast<long long>(totalUs), static_cast<long long>(lockWaitUs));
 }
 bool ContentProtectionFirebolt::SetDrmSessionState(int64_t sessionId, bool active)
 {
+	const auto stateStart = std::chrono::steady_clock::now();
 	bool ret = false;
 	Firebolt::Error error = Firebolt::Error::None;
 	// Check if Firebolt is active before proceeding
 	if (!IsActive())
 	{
 		MW_LOG_ERR("Firebolt is not active (or) channel couldn't be opened");
+		const auto elapsedUs = std::chrono::duration_cast<std::chrono::microseconds>(
+				std::chrono::steady_clock::now() - stateStart).count();
+		MW_LOG_INFO("DRM_TIMING stage=firebolt_set_session_state_total elapsed_us=%lld active=%d result=inactive",
+				static_cast<long long>(elapsedUs), active);
 		return ret;
 	}
 	Firebolt::ContentProtection::SessionState sessionState;
@@ -500,9 +569,17 @@ bool ContentProtectionFirebolt::SetDrmSessionState(int64_t sessionId, bool activ
 	{
 		sessionState = Firebolt::ContentProtection::SessionState::INACTIVE;
 	}
+	const auto lockWaitStart = std::chrono::steady_clock::now();
 	std::lock_guard<std::mutex> lock(mContentProtectionMutex);
+	const auto lockWaitUs = std::chrono::duration_cast<std::chrono::microseconds>(
+			std::chrono::steady_clock::now() - lockWaitStart).count();
 	// Call the setDrmSessionState method from the interface
+	const auto apiStart = std::chrono::steady_clock::now();
 	auto result = Firebolt::IFireboltAampAccessor::Instance().ContentProtectionInterface().setDrmSessionState(std::to_string(sessionId), sessionState);
+	const auto apiUs = std::chrono::duration_cast<std::chrono::microseconds>(
+			std::chrono::steady_clock::now() - apiStart).count();
+	MW_LOG_INFO("DRM_TIMING stage=firebolt_set_session_state_api elapsed_us=%lld active=%d",
+			static_cast<long long>(apiUs), active);
 	// Check for errors
 	if (result.error() == Firebolt::Error::None)
 	{
@@ -515,6 +592,10 @@ bool ContentProtectionFirebolt::SetDrmSessionState(int64_t sessionId, bool activ
 		// An error occurred, log the error
 		MW_LOG_ERR("DRM session state failed to set to %d for sessionId: %" PRId64 ", Firebolt Error: \"%d\"", static_cast<int>(sessionState), sessionId, static_cast<int>(result.error()));
 	}
+	const auto totalUs = std::chrono::duration_cast<std::chrono::microseconds>(
+			std::chrono::steady_clock::now() - stateStart).count();
+	MW_LOG_INFO("DRM_TIMING stage=firebolt_set_session_state_total elapsed_us=%lld lock_wait_us=%lld active=%d result=%d",
+			static_cast<long long>(totalUs), static_cast<long long>(lockWaitUs), active, ret);
 	return ret;
 }
 /**

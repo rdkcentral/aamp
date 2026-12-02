@@ -118,7 +118,7 @@ std::size_t ContentSecurityManager::getInputSummaryHash(const char* moneyTraceMe
 	std::string InputSummary =  ss.str();
 
 	auto returnHash = std::hash<std::string>{}(InputSummary);
-	MW_LOG_MIL("SecManager input summary hash: %zu", returnHash);
+	MW_LOG_INFO("SecManager input summary hash: %zu", returnHash);
 
 	return returnHash;
 }
@@ -145,13 +145,13 @@ bool ContentSecurityManager::AcquireLicense(std::string clientId, std::string ap
 
 	if(!session.isSessionValid())
 	{
-		MW_LOG_MIL("%s, open new session.", session.ToString().c_str());
+		MW_LOG_INFO("%s, open new session.", session.ToString().c_str());
 	}
 	else if(inputSummaryHash==session.getInputSummaryHash())
 	{
 		sessionValid = true;
 		inputMatches = true;
-		MW_LOG_MIL("%s, & input data matches, set session to active.", session.ToString().c_str());
+		MW_LOG_INFO("%s, & input data matches, set session to active.", session.ToString().c_str());
 		const auto sessionStateStart = std::chrono::steady_clock::now();
 		success = UpdateSessionState(session.getSessionID(), true);
 		sessionStateUs = std::chrono::duration_cast<std::chrono::microseconds>(
@@ -160,7 +160,7 @@ bool ContentSecurityManager::AcquireLicense(std::string clientId, std::string ap
 	else
 	{
 		sessionValid = true;
-		MW_LOG_MIL("%s but the input data has changed, update session.", session.ToString().c_str());
+		MW_LOG_INFO("%s but the input data has changed, update session.", session.ToString().c_str());
 	}
 
 	if(!success)
@@ -180,7 +180,7 @@ bool ContentSecurityManager::AcquireLicense(std::string clientId, std::string ap
 	}
 	const auto totalUs = std::chrono::duration_cast<std::chrono::microseconds>(
 			std::chrono::steady_clock::now() - acquireStart).count();
-	MW_LOG_MIL("DRM_TIMING stage=content_security_acquire total_us=%lld input_hash_us=%lld"
+	MW_LOG_INFO("DRM_TIMING stage=content_security_acquire total_us=%lld input_hash_us=%lld"
 			" session_state_us=%lld open_update_us=%lld session_valid=%d input_match=%d result=%d",
 			static_cast<long long>(totalUs), static_cast<long long>(inputHashUs),
 			sessionStateUs, openUpdateUs, sessionValid, inputMatches, success);
@@ -192,8 +192,13 @@ bool ContentSecurityManager::AcquireLicense(std::string clientId, std::string ap
  */
 bool ContentSecurityManager::UpdateSessionState(int64_t sessionId, bool active)
 {
+	const auto start = std::chrono::steady_clock::now();
 	bool success = false;
 	success = SetDrmSessionState(sessionId, active);
+	const auto elapsedUs = std::chrono::duration_cast<std::chrono::microseconds>(
+			std::chrono::steady_clock::now() - start).count();
+	MW_LOG_INFO("DRM_TIMING stage=content_security_update_session_state elapsed_us=%lld active=%d result=%d",
+			static_cast<long long>(elapsedUs), active, success);
 	return success;
 }
 
@@ -202,7 +207,12 @@ bool ContentSecurityManager::UpdateSessionState(int64_t sessionId, bool active)
  */
 void ContentSecurityManager::ReleaseSession(int64_t sessionId)
 {
+	const auto start = std::chrono::steady_clock::now();
 	CloseDrmSession(sessionId);
+	const auto elapsedUs = std::chrono::duration_cast<std::chrono::microseconds>(
+			std::chrono::steady_clock::now() - start).count();
+	MW_LOG_INFO("DRM_TIMING stage=content_security_release_session elapsed_us=%lld",
+			static_cast<long long>(elapsedUs));
 }
 
 /**
