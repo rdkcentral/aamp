@@ -26,6 +26,7 @@
 #include "SecManagerThunder.h"
 #include "PlayerLogManager.h"
 #include <string.h>
+#include <chrono>
 #include "_base64.h"
 #include <inttypes.h> // For PRId64
 #include <fstream>
@@ -136,9 +137,16 @@ bool SecManagerThunder::AcquireLicenseOpenOrUpdate( std::string clientId, std::s
 	// licenseUrl un-used now
 	(void) licenseUrl;
 
+	const auto acquireStart = std::chrono::steady_clock::now();
+	const auto requestPreparationStart = std::chrono::steady_clock::now();
 	bool ret = false;
 	bool rpcResult = false;
 	unsigned int retryCount = 0;
+	unsigned int rpcAttempt = 0;
+	long long jsonRpcTotalUs = 0;
+	long long licenseDecodeCopyTotalUs = 0;
+	long long retrySleepTotalUs = 0;
+	long long secManagerLockWaitUs = 0;
 	bool update = false;	
 	//Initializing it with default error codes (which would be sent if there any jsonRPC
 	//call failures to thunder)
@@ -182,6 +190,8 @@ bool SecManagerThunder::AcquireLicenseOpenOrUpdate( std::string clientId, std::s
 		apiName = "updatePlaybackSession";
 		param["sessionId"] = session.getSessionID();
 	}
+	const auto requestPreparationUs = std::chrono::duration_cast<std::chrono::microseconds>(
+			std::chrono::steady_clock::now() - requestPreparationStart).count();
 
 #ifdef DEBUG_SECMANAGER
 	std::string params;
@@ -190,7 +200,10 @@ bool SecManagerThunder::AcquireLicenseOpenOrUpdate( std::string clientId, std::s
 #endif
 
 	{
+		const auto lockWaitStart = std::chrono::steady_clock::now();
 		std::lock_guard<std::mutex> lock(mSecMutex);
+		secManagerLockWaitUs = std::chrono::duration_cast<std::chrono::microseconds>(
+				std::chrono::steady_clock::now() - lockWaitStart).count();
 		if(!accessTokenStr.empty() &&
 				!contentMetaDataStr.empty() &&
 				!licenseRequestStr.empty())
@@ -202,27 +215,21 @@ bool SecManagerThunder::AcquireLicenseOpenOrUpdate( std::string clientId, std::s
 			param["contentMetadata"] = contentMetaDataStr;
 			param["licenseRequest"] = licenseRequestStr;
 
-#ifdef DEBUG_SECMANAGER
-			{
-				std::string params;
-				param.ToString(params);
-				MW_LOG_WARN("SecManager %s param: %s",apiName, params.c_str());
-			}
-#endif
-
 			//invoke "openPlaybackSession" or "updatePlaybackSession" with retries for specific error cases
 			do
 			{
+				++rpcAttempt;
+				const auto jsonRpcStart = std::chrono::steady_clock::now();
 				rpcResult = mSecManagerObj.InvokeJSONRPC(apiName, param, response, 10000);
+				const auto jsonRpcUs = std::chrono::duration_cast<std::chrono::microseconds>(
+						std::chrono::steady_clock::now() - jsonRpcStart).count();
+				jsonRpcTotalUs += jsonRpcUs;
+				MW_LOG_MIL("DRM_TIMING stage=secmanager_jsonrpc api=%s attempt=%u elapsed_us=%lld transport_ok=%d",
+						apiName, rpcAttempt, static_cast<long long>(jsonRpcUs), rpcResult);
 				if (rpcResult)
 				{
 					ContentSecurityManagerSession newSession;
 
-#ifdef DEBUG_SECMANAGER
-					std::string output;
-					response.ToString(output);
-					MW_LOG_WARN("SecManager %s o/p: %s",apiName, output.c_str());
-#endif
 					if (response["success"].Boolean())
 					{
 						/*
@@ -236,14 +243,14 @@ bool SecManagerThunder::AcquireLicenseOpenOrUpdate( std::string clientId, std::s
 									mediaUsage, accessToken, isVideoMuted));
 
 						std::string license = response["license"].String();
-						MW_LOG_TRACE("SecManager obtained license with length: %d and data: %s",license.size(), license.c_str());
+						MW_LOG_TRACE("SecManager obtained license with length: %zu", license.size());
 						if (!license.empty())
 						{
 							// Here license is base64 encoded
 							unsigned char * licenseDecoded = nullptr;
 							size_t licenseDecodedLen = 0;
+							const auto decodeCopyStart = std::chrono::steady_clock::now();
 							licenseDecoded = base64_Decode( license.c_str(), &licenseDecodedLen, license.length() );
-							MW_LOG_TRACE("SecManager license decoded len: %d and data: %p", licenseDecodedLen, licenseDecoded);
 
 							if (licenseDecoded != nullptr && licenseDecodedLen != 0)
 							{
@@ -265,6 +272,11 @@ bool SecManagerThunder::AcquireLicenseOpenOrUpdate( std::string clientId, std::s
 							{
 								MW_LOG_ERR("SecManager license base64 decode failed!");
 							}
+							const auto decodeCopyUs = std::chrono::duration_cast<std::chrono::microseconds>(
+									std::chrono::steady_clock::now() - decodeCopyStart).count();
+							licenseDecodeCopyTotalUs += decodeCopyUs;
+							MW_LOG_MIL("DRM_TIMING stage=secmanager_license_decode_copy elapsed_us=%lld result=%d",
+									static_cast<long long>(decodeCopyUs), ret);
 						}
 					}
 
@@ -327,7 +339,13 @@ bool SecManagerThunder::AcquireLicenseOpenOrUpdate( std::string clientId, std::s
 					{
 						++retryCount;
 						MW_LOG_WARN("SecManager license request failed, response for %s : statusCode: %d, reasonCode: %d, so retrying with delay %d, retry count : %u", apiName, *statusCode, *reasonCode, sleepTime, retryCount );
+						const auto retrySleepStart = std::chrono::steady_clock::now();
 						ms_sleep(sleepTime);						
+						const auto retrySleepUs = std::chrono::duration_cast<std::chrono::microseconds>(
+								std::chrono::steady_clock::now() - retrySleepStart).count();
+						retrySleepTotalUs += retrySleepUs;
+						MW_LOG_MIL("DRM_TIMING stage=secmanager_retry_sleep attempt=%u elapsed_us=%lld",
+								rpcAttempt, static_cast<long long>(retrySleepUs));
 					}
 					else
 					{
@@ -349,6 +367,14 @@ bool SecManagerThunder::AcquireLicenseOpenOrUpdate( std::string clientId, std::s
 			MW_LOG_ERR("SecManager Failed to copy access token to the shared memory, %s is aborted statusCode: %d, reasonCode: %d", apiName, *statusCode, *reasonCode);
 		}
 	}
+	const auto totalUs = std::chrono::duration_cast<std::chrono::microseconds>(
+			std::chrono::steady_clock::now() - acquireStart).count();
+	MW_LOG_MIL("DRM_TIMING stage=secmanager_acquire_total total_us=%lld request_prepare_us=%lld"
+			" lock_wait_us=%lld jsonrpc_total_us=%lld decode_copy_total_us=%lld retry_sleep_total_us=%lld"
+			" attempts=%u retry_count=%u result=%d",
+			static_cast<long long>(totalUs), static_cast<long long>(requestPreparationUs),
+			secManagerLockWaitUs, jsonRpcTotalUs, licenseDecodeCopyTotalUs, retrySleepTotalUs,
+			rpcAttempt, retryCount, ret);
 	return ret;
 }
 

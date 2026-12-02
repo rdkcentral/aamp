@@ -26,6 +26,7 @@
 #include "DrmSessionManager.h"
 #include "_base64.h"
 #include <iostream>
+#include <chrono>
 #include "DrmHelper.h"
 #include <inttypes.h>
 #include "PlayerUtils.h"
@@ -536,8 +537,15 @@ DrmSession* DrmSessionManager::createDrmSession(int &responseCode, int &err, std
 	bool reusingPooledSession = mContentSecurityManagerSession.isSessionValid();
 	auto licenseRetryHelper = drmHelper;
 	{
-		PI_PROFILE_SCOPE("drm_license_acquire");
-		code = this->AcquireLicenseCb(responseCode, std::move(drmHelper), selectedSlot, cdmError, (GstMediaType)streamType, metaDataPtr, false);
+		const auto licenseAcquireStart = std::chrono::steady_clock::now();
+		{
+			PI_PROFILE_SCOPE("drm_license_acquire");
+			code = this->AcquireLicenseCb(responseCode, std::move(drmHelper), selectedSlot, cdmError, (GstMediaType)streamType, metaDataPtr, false);
+		}
+		const auto elapsedUs = std::chrono::duration_cast<std::chrono::microseconds>(
+				std::chrono::steady_clock::now() - licenseAcquireStart).count();
+		MW_LOG_MIL("DRM_TIMING stage=drm_license_callback attempt=1 elapsed_us=%lld key_state=%d session_slot=%d stream_type=%d",
+				static_cast<long long>(elapsedUs), code, selectedSlot, streamType);
 	}
 	if (code != KEY_READY && reusingPooledSession &&
 			sessionMgrState != SessionMgrState::eSESSIONMGR_INACTIVE)
@@ -559,8 +567,15 @@ DrmSession* DrmSessionManager::createDrmSession(int &responseCode, int &err, std
 			ContentSecurityManager::GetInstance()->ReleaseSession(localSession.getSessionID());
 		}
 		{
-			PI_PROFILE_SCOPE("drm_license_acquire");
-			code = this->AcquireLicenseCb(responseCode, std::move(licenseRetryHelper), selectedSlot, cdmError, (GstMediaType)streamType, metaDataPtr, false);
+			const auto licenseAcquireStart = std::chrono::steady_clock::now();
+			{
+				PI_PROFILE_SCOPE("drm_license_acquire");
+				code = this->AcquireLicenseCb(responseCode, std::move(licenseRetryHelper), selectedSlot, cdmError, (GstMediaType)streamType, metaDataPtr, false);
+			}
+			const auto elapsedUs = std::chrono::duration_cast<std::chrono::microseconds>(
+					std::chrono::steady_clock::now() - licenseAcquireStart).count();
+			MW_LOG_MIL("DRM_TIMING stage=drm_license_callback attempt=2 elapsed_us=%lld key_state=%d session_slot=%d stream_type=%d",
+					static_cast<long long>(elapsedUs), code, selectedSlot, streamType);
 		}
 	}
 	if (code != KEY_READY)
