@@ -97,6 +97,7 @@ namespace
 // because changing a mock's expectations while the fulfil-loop thread calls it is unsafe in gmock.
 thread_local bool tlsIsAdWaiter = false;
 std::atomic<bool> gAdWaiterPredEvaluated{false};
+std::atomic<bool> gDownloadsEnabled{true};
 }
 
 /**
@@ -130,12 +131,13 @@ protected:
 
     g_mockPrivateInstanceAAMP = std::make_shared<StrictMock<MockPrivateInstanceAAMP>>();
 
+    gDownloadsEnabled = true;
     EXPECT_CALL(*g_mockPrivateInstanceAAMP, DownloadsAreEnabled()).WillRepeatedly(Invoke([]() {
       if (tlsIsAdWaiter)
       {
         gAdWaiterPredEvaluated = true;
       }
-      return true;
+      return gDownloadsEnabled.load();
     }));
     mCdaiObj = new CDAIObjectMPD(mPrivateInstanceAAMP);
     mPrivateCDAIObjectMPD = mCdaiObj->GetPrivateCDAIObjectMPD();
@@ -4704,7 +4706,7 @@ TEST_F(AdManagerMPDTests, WaitForNextAdResolved_DisableDownloadsBeforeWait)
   mPrivateCDAIObjectMPD->mAdFulfillObj = AdFulfillObj(periodId, adId, "dummy");
 
   // Abort before waiting
-  EXPECT_CALL(*g_mockPrivateInstanceAAMP ,DownloadsAreEnabled()).WillRepeatedly(Return(false));
+  gDownloadsEnabled = false;
 
   auto start = std::chrono::steady_clock::now();
   bool result = mPrivateCDAIObjectMPD->WaitForNextAdResolved(5000);

@@ -33,7 +33,6 @@ static int PLAYERID_CNTR = 0;
 PrivateInstanceAAMP::PrivateInstanceAAMP(AampConfig *config) :
 	profiler(),
 	licenceFromManifest(false),
-	previousAudioType(eAUDIO_UNKNOWN),
 	isPreferredDRMConfigured(false),
 	mFogTSBEnabled(false),
 	mLiveOffset(AAMP_LIVE_OFFSET),
@@ -139,7 +138,7 @@ PrivateInstanceAAMP::PrivateInstanceAAMP(AampConfig *config) :
 	mLocalAAMPTsb(false),
 	mVideoFormat(),
 	mAudioFormat(),
-	mPreviousAudioType(),
+	mPreviousAudioType(FORMAT_UNKNOWN),
 	mCurlShared(),
 	mIsChunkMode(false),
 	mLatencyMonitor(std::make_unique<AampLatencyMonitor>(this))
@@ -744,7 +743,7 @@ bool PrivateInstanceAAMP::IsTuneCompleted()
 	return false;
 }
 
-void PrivateInstanceAAMP::SendWatermarkSessionUpdateEvent(uint32_t sessionHandle, uint32_t status, const std::string &system)
+void PrivateInstanceAAMP::SendWatermarkSessionUpdateEvent(const std::string& sessionHandle, uint32_t status, const std::string &system)
 {
 	return;
 }

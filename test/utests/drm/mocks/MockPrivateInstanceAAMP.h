@@ -37,6 +37,7 @@ public:
 			const std::string &responseData));
 	MOCK_METHOD(void, SendDrmErrorEvent, (DrmMetaDataEventPtr event, bool isRetryEnabled));
 	MOCK_METHOD(void, SendDRMMetaData, (DrmMetaDataEventPtr e));
+	MOCK_METHOD(void, SendWatermarkSessionUpdateEvent, (const std::string &sessionHandle, uint32_t status, const std::string &system));
 };
 
 extern std::shared_ptr<MockPrivateInstanceAAMP> g_mockPrivateInstanceAAMP;
