@@ -109,6 +109,7 @@ std::size_t ContentSecurityManager::getInputSummaryHash(const char* moneyTraceMe
 		size_t contMetaLen, const char* licenseRequest, const char* keySystemId,
 		const char* mediaUsage, const char* accessToken, bool isVideoMuted)
 {
+	PI_PROFILE_SCOPE("ContentSecurityManager::input_summary_hash");
 	std::stringstream ss;
 	ss<< moneyTraceMetadata[0][1]<<isVideoMuted<<//sessionConfiguration (only variables)
 		//ignoring hard coded aspectDimensions 
@@ -136,18 +137,21 @@ bool ContentSecurityManager::AcquireLicense(std::string clientId, std::string ap
 			contMetaLen, licenseRequest, keySystemId,
 			mediaUsage, accessToken, isVideoMuted);
 
-	if(!session.isSessionValid())
 	{
-		MW_LOG_MIL("%s, open new session.", session.ToString().c_str());
-	}
-	else if(inputSummaryHash==session.getInputSummaryHash())
-	{
-		MW_LOG_MIL("%s, & input data matches, set session to active.", session.ToString().c_str());
-		success = UpdateSessionState(session.getSessionID(), true);
-	}
-	else
-	{
-		MW_LOG_MIL("%s but the input data has changed, update session.", session.ToString().c_str());
+		PI_PROFILE_SCOPE("ContentSecurityManager::session_reuse_check");
+		if(!session.isSessionValid())
+		{
+			MW_LOG_MIL("%s, open new session.", session.ToString().c_str());
+		}
+		else if(inputSummaryHash==session.getInputSummaryHash())
+		{
+			MW_LOG_MIL("%s, & input data matches, set session to active.", session.ToString().c_str());
+			success = UpdateSessionState(session.getSessionID(), true);
+		}
+		else
+		{
+			MW_LOG_MIL("%s but the input data has changed, update session.", session.ToString().c_str());
+		}
 	}
 
 	if(!success)

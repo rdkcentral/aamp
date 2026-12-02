@@ -408,6 +408,7 @@ DrmSession * DrmSessionManager::createDrmSession( int& responseCode,
 		DrmCallbacks* player, void *metaDataPtr, const unsigned char* contentMetadataPtr,
 		 bool isPrimarySession)
 {
+	PI_PROFILE_SCOPE("DrmSessionManager::prepareDrmSession");
 	DrmInfo drmInfo;
 	std::shared_ptr<DrmHelper> drmHelper;
 	DrmSession *drmSession = NULL;
@@ -459,7 +460,11 @@ DrmSession* DrmSessionManager::createDrmSession(int &responseCode, int &err, std
 	}
 
 	// protect createDrmSession multi-thread calls; found during PR 4.0 DRM testing
-	std::lock_guard<std::mutex> guard(mDrmSessionLock);
+	std::unique_lock<std::mutex> guard(mDrmSessionLock, std::defer_lock);
+	{
+		PI_PROFILE_SCOPE("DrmSessionManager::create_session_lock_wait");
+		guard.lock();
+	}
 
 	int cdmError = -1;
 	KeyState code = KEY_ERROR;
@@ -585,7 +590,12 @@ DrmSession* DrmSessionManager::createDrmSession(int &responseCode, int &err, std
 	if (code == KEY_READY && isMultiKeySession)
 	{
 		// Multiple KeyIDs present for this session, validate them
-		if(!ValidateMultiKeySlot(keyId, selectedSlot))
+		bool validMultiKeySlot;
+		{
+			PI_PROFILE_SCOPE("DrmSessionManager::multi_key_validation");
+			validMultiKeySlot = ValidateMultiKeySlot(keyId, selectedSlot);
+		}
+		if(!validMultiKeySlot)
 		{
 			// Validation failed as current keyId is marked as failed
 			std::lock_guard<std::mutex> guard(cachedKeyMutex);
@@ -975,9 +985,16 @@ KeyState DrmSessionManager::initializeDrmSession(std::shared_ptr<DrmHelper> drmH
 	KeyState code = KEY_ERROR;
 
 	std::vector<uint8_t> drmInitData;
-	drmHelper->createInitData(drmInitData);
+	{
+		PI_PROFILE_SCOPE("DrmSessionManager::create_init_data");
+		drmHelper->createInitData(drmInitData);
+	}
 
-	std::lock_guard<std::mutex> guard(drmSessionContexts[sessionSlot].sessionMutex);
+	std::unique_lock<std::mutex> guard(drmSessionContexts[sessionSlot].sessionMutex, std::defer_lock);
+	{
+		PI_PROFILE_SCOPE("DrmSessionManager::session_mutex_wait");
+		guard.lock();
+	}
 	MW_LOG_INFO("DRM session Custom Data - %s ", mCustomData.empty()?"NULL":mCustomData.c_str());
 	drmSessionContexts[sessionSlot].drmSession->generateDRMSession(drmInitData.data(), (uint32_t)drmInitData.size(), mCustomData);
 

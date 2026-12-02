@@ -138,11 +138,13 @@ void OCDMSessionAdapter::generateDRMSession(const uint8_t *f_pbInitData,
 			OCDMSessionAdapter* userSession = reinterpret_cast<OCDMSessionAdapter*>(userData);
 			userSession->timeBeforeCallback = ((GetCurrentTimeMS())-(userSession->timeBeforeCallback));
 			MW_LOG_WARN( "Duration for process_challenge_callback %lld",(userSession->timeBeforeCallback));
+			PI_PROFILE_SCOPE("OCDMSessionAdapter::challenge_callback");
 			userSession->processOCDMChallenge(destUrl, challenge, challengeSize);
 		};
 
 		m_OCDMSessionCallbacks.key_update_callback = [](OpenCDMSession* session, void* userData, const uint8_t key[], const uint8_t keySize) {
 			OCDMSessionAdapter* userSession = reinterpret_cast<OCDMSessionAdapter*>(userData);
+			PI_PROFILE_SCOPE("OCDMSessionAdapter::key_update_callback");
 			userSession->keyUpdateOCDM(key, keySize);
 		};
 
@@ -151,21 +153,26 @@ void OCDMSessionAdapter::generateDRMSession(const uint8_t *f_pbInitData,
 
 		m_OCDMSessionCallbacks.keys_updated_callback = [](const OpenCDMSession* session, void* userData) {
 			OCDMSessionAdapter* userSession = reinterpret_cast<OCDMSessionAdapter*>(userData);
+			PI_PROFILE_SCOPE("OCDMSessionAdapter::keys_updated_callback");
 			userSession->keysUpdatedOCDM();
 		};
 		const unsigned char *customDataMessage = customData.empty() ? nullptr:reinterpret_cast<const unsigned char *>(customData.c_str()) ;
 		const uint16_t customDataMessageLength = customData.length();
 		MW_LOG_INFO("data length : %d: ", customDataMessageLength);
+		OpenCDMError ocdmRet;
+		{
+			PI_PROFILE_SCOPE("OCDMSessionAdapter::opencdm_construct_session");
 #ifdef USE_THUNDER_OCDM_API_0_2
-	OpenCDMError ocdmRet = opencdm_construct_session(m_pOpenCDMSystem, LicenseType::Temporary, "cenc",
+			ocdmRet = opencdm_construct_session(m_pOpenCDMSystem, LicenseType::Temporary, "cenc",
 #else
-    OpenCDMError ocdmRet = opencdm_construct_session(m_pOpenCDMSystem, m_keySystem.c_str(), LicenseType::Temporary, "cenc",
+			ocdmRet = opencdm_construct_session(m_pOpenCDMSystem, m_keySystem.c_str(), LicenseType::Temporary, "cenc",
 #endif
 				  const_cast<unsigned char*>(f_pbInitData), f_cbInitData,
 				  customDataMessage, customDataMessageLength,
 				  &m_OCDMSessionCallbacks,
 				  static_cast<void*>(this),
 				  &m_pOpenCDMSession);
+		}
 		if (ocdmRet != ERROR_NONE)
 		{
 			MW_LOG_ERR("Error constructing OCDM session. OCDM err=0x%x", ocdmRet);
@@ -176,6 +183,7 @@ void OCDMSessionAdapter::generateDRMSession(const uint8_t *f_pbInitData,
 
 
 void OCDMSessionAdapter::processOCDMChallenge(const char destUrl[], const uint8_t challenge[], const uint16_t challengeSize) {
+	PI_PROFILE_SCOPE("OCDMSessionAdapter::processOCDMChallenge");
 
 	MW_LOG_INFO("at %p, with %p, %p", this , m_pOpenCDMSystem, m_pOpenCDMSession);
 
@@ -261,7 +269,12 @@ DrmData * OCDMSessionAdapter::generateKeyRequest(string& destinationURL, uint32_
 
 	m_eKeyState = KEY_ERROR;
 
-	if (m_challengeReady.wait(timeout) == true) {
+	bool challengeReady;
+	{
+		PI_PROFILE_SCOPE("OCDMSessionAdapter::challenge_ready_wait");
+		challengeReady = m_challengeReady.wait(timeout);
+	}
+	if (challengeReady == true) {
 		if (m_challenge.empty() != true) {
 			std::string delimiter (":Type:");
 			std::string requestType (m_challenge.substr(0, m_challenge.find(delimiter)));
@@ -303,6 +316,7 @@ int OCDMSessionAdapter::processDRMKey(DrmData* key, uint32_t timeout)
 	if (keyMessage)
 	{
 		MW_LOG_INFO("Calling opencdm_session_update, key length=%u", keyMessageLength);
+		PI_PROFILE_SCOPE("OCDMSessionAdapter::opencdm_session_update");
 		status = opencdm_session_update(m_pOpenCDMSession, keyMessage, keyMessageLength);
 	}
 	else
@@ -314,7 +328,12 @@ int OCDMSessionAdapter::processDRMKey(DrmData* key, uint32_t timeout)
 	}
 
 	if (status == OpenCDMError::ERROR_NONE) {
-		if (m_keyStatusReady.wait(timeout) == true) {
+		bool keyStatusReady;
+		{
+			PI_PROFILE_SCOPE("OCDMSessionAdapter::key_status_wait");
+			keyStatusReady = m_keyStatusReady.wait(timeout);
+		}
+		if (keyStatusReady == true) {
 			MW_LOG_WARN("Key Status updated");
 		}
 		// The key could be signalled ready before the session is even created, so we need to check we didn't miss it

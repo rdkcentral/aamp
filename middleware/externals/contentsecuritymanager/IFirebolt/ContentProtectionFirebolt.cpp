@@ -187,6 +187,7 @@ bool ContentProtectionFirebolt::AcquireLicenseOpenOrUpdate( std::string clientId
 		ContentSecurityManagerSession &session,
 		char** licenseResponse, size_t* licenseResponseLength, int32_t* statusCode, int32_t* reasonCode, int32_t* businessStatus, bool isVideoMuted, int sleepTime)
 {
+	PI_PROFILE_SCOPE("ContentProtectionFirebolt::AcquireLicenseOpenOrUpdate");
 	// licenseUrl un-used now
 	(void) licenseUrl;
 
@@ -244,7 +245,11 @@ bool ContentProtectionFirebolt::AcquireLicenseOpenOrUpdate( std::string clientId
 	}
 
 	{
-		std::lock_guard<std::mutex> lock(mContentProtectionMutex);
+		std::unique_lock<std::mutex> lock(mContentProtectionMutex, std::defer_lock);
+		{
+			PI_PROFILE_SCOPE("ContentProtectionFirebolt::mutex_wait");
+			lock.lock();
+		}
 		if (!accessTokenStr.empty() &&
 				!contentMetaDataStr.empty() &&
 				!licenseRequestStr.empty())
@@ -274,14 +279,15 @@ bool ContentProtectionFirebolt::AcquireLicenseOpenOrUpdate( std::string clientId
 				// Call the openDrmSession method from the interface
 				if(!update)
 				{
+					PI_PROFILE_SCOPE("ContentProtectionFirebolt::OpenDrmSession");
 					result = OpenDrmSession(clientId, appId, keySystem,
 							licenseRequest, initData, sessionId, errorCode, drmSession);
 				}
 				else
 				{
-					result = 
-						UpdateDrmSession(sessionId, errorCode,
-								licenseRequest, initData, drmSession);					
+					PI_PROFILE_SCOPE("ContentProtectionFirebolt::UpdateDrmSession");
+					result = UpdateDrmSession(sessionId, errorCode,
+							licenseRequest, initData, drmSession);
 				}
 				if (drmSession.empty())
 				{
@@ -290,6 +296,7 @@ bool ContentProtectionFirebolt::AcquireLicenseOpenOrUpdate( std::string clientId
 				if (result) 
 				{
 					ContentSecurityManagerSession newSession;
+					PI_PROFILE_SCOPE("ContentProtectionFirebolt::response_processing");
 					PlayerJsonObject sessionObj(drmSession);
 
 					if(!drmSession.empty())
@@ -316,7 +323,10 @@ bool ContentProtectionFirebolt::AcquireLicenseOpenOrUpdate( std::string clientId
 								unsigned char* licenseDecoded = nullptr;
 								size_t licenseDecodedLen = 0;
 
-								licenseDecoded = base64_Decode(license.c_str(), &licenseDecodedLen, license.length() );
+								{
+									PI_PROFILE_SCOPE("ContentProtectionFirebolt::license_decode");
+									licenseDecoded = base64_Decode(license.c_str(), &licenseDecodedLen, license.length() );
+								}
 								MW_LOG_TRACE("ContentProtection license decoded len: %zu and data: %p", licenseDecodedLen, licenseDecoded);
 
 								if (licenseDecoded != nullptr && licenseDecodedLen != 0)
@@ -433,7 +443,10 @@ bool ContentProtectionFirebolt::AcquireLicenseOpenOrUpdate( std::string clientId
 					{
 						++retryCount;
 						MW_LOG_WARN("ContentProtection license request failed, response for %s : statusCode: %d, reasonCode: %d, so retrying with delay %d, retry count : %u", apiName, *statusCode, *reasonCode, sleepTime, retryCount );
-						ms_sleep(sleepTime);						
+						{
+							PI_PROFILE_SCOPE("ContentProtectionFirebolt::retry_backoff");
+							ms_sleep(sleepTime);
+						}
 					}
 					else
 					{
@@ -598,10 +611,13 @@ bool ContentProtectionFirebolt::OpenDrmSession(std::string& clientId, std::strin
 		return false; // Return false if system is not active
 	}
 //	Firebolt::ContentProtection::DRMSession drmSession;
-	auto drmSession = Firebolt::IFireboltAampAccessor::Instance()
-		.ContentProtectionInterface()
-		.openDrmSession(clientId, appId, convertStringToKeySystem(keySystem),
-				licenseRequest, initData);
+	auto drmSession = [&]() {
+		PI_PROFILE_SCOPE("ContentProtectionFirebolt::open_license_backend_roundtrip");
+		return Firebolt::IFireboltAampAccessor::Instance()
+			.ContentProtectionInterface()
+			.openDrmSession(clientId, appId, convertStringToKeySystem(keySystem),
+					licenseRequest, initData);
+	}();
 	if (drmSession)
 	{
 		MW_LOG_WARN("DRM session opened successfully with sessionId: '%s' with Response %s", drmSession->sessionId.c_str(), drmSession->openSessionResponse.c_str());
@@ -640,10 +656,13 @@ bool ContentProtectionFirebolt::UpdateDrmSession(int64_t sessionId, int32_t &err
 		return false; // Return false if system is not active
 	}
 
-	auto drmSession =  Firebolt::IFireboltAampAccessor::Instance()
-		.ContentProtectionInterface()
-		.updateDrmSession(std::to_string(sessionId),
-				licenseRequest, initData);
+	auto drmSession = [&]() {
+		PI_PROFILE_SCOPE("ContentProtectionFirebolt::update_license_backend_roundtrip");
+		return Firebolt::IFireboltAampAccessor::Instance()
+			.ContentProtectionInterface()
+			.updateDrmSession(std::to_string(sessionId),
+					licenseRequest, initData);
+	}();
 	if(drmSession)
 	{
 		MW_LOG_INFO("DRM session updated successfully for sessionId: %" PRId64 " with Response %s", sessionId, drmSession.value().c_str());

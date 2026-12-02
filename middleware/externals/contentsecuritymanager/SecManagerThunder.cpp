@@ -133,6 +133,7 @@ bool SecManagerThunder::AcquireLicenseOpenOrUpdate( std::string clientId, std::s
 		ContentSecurityManagerSession &session,
 		char** licenseResponse, size_t* licenseResponseLength, int32_t* statusCode, int32_t* reasonCode, int32_t* businessStatus, bool isVideoMuted, int sleepTime)
 {
+	PI_PROFILE_SCOPE("SecManagerThunder::AcquireLicenseOpenOrUpdate");
 	// licenseUrl un-used now
 	(void) licenseUrl;
 
@@ -190,7 +191,11 @@ bool SecManagerThunder::AcquireLicenseOpenOrUpdate( std::string clientId, std::s
 #endif
 
 	{
-		std::lock_guard<std::mutex> lock(mSecMutex);
+		std::unique_lock<std::mutex> lock(mSecMutex, std::defer_lock);
+		{
+			PI_PROFILE_SCOPE("SecManagerThunder::mutex_wait");
+			lock.lock();
+		}
 		if(!accessTokenStr.empty() &&
 				!contentMetaDataStr.empty() &&
 				!licenseRequestStr.empty())
@@ -213,9 +218,13 @@ bool SecManagerThunder::AcquireLicenseOpenOrUpdate( std::string clientId, std::s
 			//invoke "openPlaybackSession" or "updatePlaybackSession" with retries for specific error cases
 			do
 			{
-				rpcResult = mSecManagerObj.InvokeJSONRPC(apiName, param, response, 10000);
+				{
+					PI_PROFILE_SCOPE(apiName);
+					rpcResult = mSecManagerObj.InvokeJSONRPC(apiName, param, response, 10000);
+				}
 				if (rpcResult)
 				{
+					PI_PROFILE_SCOPE("SecManagerThunder::response_processing");
 					ContentSecurityManagerSession newSession;
 
 #ifdef DEBUG_SECMANAGER
@@ -242,7 +251,10 @@ bool SecManagerThunder::AcquireLicenseOpenOrUpdate( std::string clientId, std::s
 							// Here license is base64 encoded
 							unsigned char * licenseDecoded = nullptr;
 							size_t licenseDecodedLen = 0;
-							licenseDecoded = base64_Decode( license.c_str(), &licenseDecodedLen, license.length() );
+							{
+								PI_PROFILE_SCOPE("SecManagerThunder::license_decode");
+								licenseDecoded = base64_Decode( license.c_str(), &licenseDecodedLen, license.length() );
+							}
 							MW_LOG_TRACE("SecManager license decoded len: %d and data: %p", licenseDecodedLen, licenseDecoded);
 
 							if (licenseDecoded != nullptr && licenseDecodedLen != 0)
@@ -327,7 +339,10 @@ bool SecManagerThunder::AcquireLicenseOpenOrUpdate( std::string clientId, std::s
 					{
 						++retryCount;
 						MW_LOG_WARN("SecManager license request failed, response for %s : statusCode: %d, reasonCode: %d, so retrying with delay %d, retry count : %u", apiName, *statusCode, *reasonCode, sleepTime, retryCount );
-						ms_sleep(sleepTime);						
+						{
+							PI_PROFILE_SCOPE("SecManagerThunder::retry_backoff");
+							ms_sleep(sleepTime);
+						}
 					}
 					else
 					{
