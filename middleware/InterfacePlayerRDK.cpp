@@ -5010,7 +5010,11 @@ void InterfacePlayerRDK::SetAudioVolume(int volume)
 void InterfacePlayerRDK::SetVolumeOrMuteUnMute(void)
 {
 	PI_PROFILE_SCOPE("InterfacePlayerRDK::SetVolumeOrMuteUnMute");
-	const std::lock_guard<std::mutex> lock(interfacePlayerPriv->gstPrivateContext->volumeMuteMutex);
+	std::unique_lock<std::mutex> lock(interfacePlayerPriv->gstPrivateContext->volumeMuteMutex, std::defer_lock);
+	{
+		PI_PROFILE_SCOPE("SetVolumeOrMuteUnMute::lock_wait");
+		lock.lock();
+	}
 	GstElement *gSource = nullptr;
 	const char *mutePropertyName = nullptr;
 	const char *volumePropertyName = nullptr;
@@ -5024,7 +5028,10 @@ void InterfacePlayerRDK::SetVolumeOrMuteUnMute(void)
 
 	else
 	{
-		interfacePlayerPriv->socInterface->SetAudioProperty(volumePropertyName, mutePropertyName, isSinkBinVolume);
+		{
+			PI_PROFILE_SCOPE("SetVolumeOrMuteUnMute::resolve_audio_properties");
+			interfacePlayerPriv->socInterface->SetAudioProperty(volumePropertyName, mutePropertyName, isSinkBinVolume);
+		}
 		if(isSinkBinVolume)
 		{
 			//some platforms sets volume/mute property on sinkbin rather then audio sink
@@ -5044,13 +5051,19 @@ void InterfacePlayerRDK::SetVolumeOrMuteUnMute(void)
 			if (0 == interfacePlayerPriv->gstPrivateContext->audioVolume)
 			{
 				MW_LOG_MIL("Audio Muted");
-				g_object_set(gSource, mutePropertyName, true, NULL);
+				{
+					PI_PROFILE_SCOPE("SetVolumeOrMuteUnMute::set_mute_property");
+					g_object_set(gSource, mutePropertyName, true, NULL);
+				}
 				interfacePlayerPriv->gstPrivateContext->audioMuted = true;
 			}
 			else if (interfacePlayerPriv->gstPrivateContext->audioMuted)
 			{
 				MW_LOG_MIL("Audio Unmuted after a Mute");
-				g_object_set(gSource, mutePropertyName, false, NULL);
+				{
+					PI_PROFILE_SCOPE("SetVolumeOrMuteUnMute::set_mute_property");
+					g_object_set(gSource, mutePropertyName, false, NULL);
+				}
 				interfacePlayerPriv->gstPrivateContext->audioMuted = false;
 			}
 			else
@@ -5061,7 +5074,10 @@ void InterfacePlayerRDK::SetVolumeOrMuteUnMute(void)
 		if ((nullptr != volumePropertyName) && (false == interfacePlayerPriv->gstPrivateContext->audioMuted))
 		{
 			MW_LOG_MIL("Setting Volume %f using \"%s\" property",interfacePlayerPriv->gstPrivateContext->audioVolume, volumePropertyName);
-			g_object_set(gSource, volumePropertyName, interfacePlayerPriv->gstPrivateContext->audioVolume, NULL);
+			{
+				PI_PROFILE_SCOPE("SetVolumeOrMuteUnMute::set_volume_property");
+				g_object_set(gSource, volumePropertyName, interfacePlayerPriv->gstPrivateContext->audioVolume, NULL);
+			}
 		}
 	}
 	else
