@@ -841,3 +841,39 @@ TEST_F(MediaTrackTests, MediaTrackConstructorChunkModeTest)
 	EXPECT_EQ(videoTrack.GetCachedFragmentChunksSize(), kMaxFragmentChunkCached);
 }
 
+/**
+ * @brief A cancel flag that is already set when the wait starts ends the wait at once.
+ *
+ * The TsbReader sets its cancel flag before Stop() calls AbortWaitForCachedFragmentChunk(). When that
+ * notify happens before the reader starts waiting it is not seen by the waiter, so the flag itself must
+ * end the wait, including the infinite wait used while the player is not yet playing.
+ */
+TEST_F(MediaTrackTests, WaitForCachedFragmentChunkInjected_CancelAlreadySet_ReturnsWithoutWaiting)
+{
+	EXPECT_CALL(*g_mockAampConfig, GetConfigValue(eAAMPConfig_MaxFragmentCached))
+		.WillRepeatedly(Return(1));
+	EXPECT_CALL(*g_mockAampConfig, GetConfigValue(eAAMPConfig_MaxFragmentChunkCached))
+		.WillRepeatedly(Return(1));
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, GetLLDashChunkMode()).WillRepeatedly(Return(false));
+
+	TestableMediaTrack videoTrack{eTRACK_VIDEO, mPrivateInstanceAAMP, "video", mStreamAbstractionAAMP_MPD};
+	videoTrack.numberOfFragmentChunksCached = static_cast<int>(videoTrack.GetCachedFragmentChunksSize());
+	std::atomic<bool> cancel{true};
+	// Notify that happened before the wait started
+	videoTrack.AbortWaitForCachedFragmentChunk();
+
+	auto waiter = std::async(std::launch::async, [&videoTrack, &cancel]() {
+		const bool timeoutWait = videoTrack.WaitForCachedFragmentChunkInjected(10000, &cancel);
+		const bool infiniteWait = videoTrack.WaitForCachedFragmentChunkInjected(-1, &cancel);
+		return timeoutWait || infiniteWait;
+	});
+
+	const auto status{waiter.wait_for(std::chrono::seconds(5))};
+	if (status != std::future_status::ready)
+	{
+		videoTrack.AbortWaitForCachedAndFreeFragment(true);
+		waiter.wait();
+	}
+	ASSERT_EQ(status, std::future_status::ready);
+	EXPECT_FALSE(waiter.get());
+}

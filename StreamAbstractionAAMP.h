@@ -167,6 +167,9 @@ public:
 
 	/**
 	 * @fn AbortWaitForCachedFragmentChunk
+	 * @brief Releases every thread currently waiting in WaitForCachedFragmentChunkInjected(), whoever the caller is.
+	 *        A thread that starts waiting after this call is not released;
+	 *        pass a cancel flag to WaitForCachedFragmentChunkInjected() to cover that case.
 	 *
 	 * @return void
 	 */
@@ -360,9 +363,13 @@ public:
 
 	/**
 	 * @fn WaitForCachedFragmentChunkInjected
+	 * @param timeoutMs - timeout in milliseconds. -1 for infinite wait
+	 * @param cancel - optional flag, checked under the track lock before waiting. Setting it does not
+	 *                 wake a waiter by itself: set it, then call AbortWaitForCachedFragmentChunk(). The wait
+	 *                 then ends whether it started before or after the abort.
 	 * @retval true if fragment chunk injected , false on abort.
 	 */
-	bool WaitForCachedFragmentChunkInjected(int timeoutMs = -1);
+	bool WaitForCachedFragmentChunkInjected(int timeoutMs = -1, const std::atomic<bool> *cancel = nullptr);
 
 	/**
 	 * @fn AbortWaitForCachedAndFreeFragment

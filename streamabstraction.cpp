@@ -690,7 +690,7 @@ bool MediaTrack::WaitForCachedFragmentAvailable()
 /**
  *  @brief Wait until a cached fragment chunk is Injected.
  */
-bool MediaTrack::WaitForCachedFragmentChunkInjected(int timeoutMs)
+bool MediaTrack::WaitForCachedFragmentChunkInjected(int timeoutMs, const std::atomic<bool> *cancel)
 {
 	bool ret = true;
 	if(abort)
@@ -698,6 +698,12 @@ bool MediaTrack::WaitForCachedFragmentChunkInjected(int timeoutMs)
 		ret = false;
 	}
 	std::unique_lock<std::mutex> lock(mutex);
+	// A cancel set before an abort notify that this thread missed must still end the wait
+	if (ret && cancel && cancel->load() && (numberOfFragmentChunksCached == mCachedFragmentChunksSize))
+	{
+		AAMPLOG_DEBUG("[%s] cancel set, returning false", name);
+		ret = false;
+	}
 	if (ret && (numberOfFragmentChunksCached == mCachedFragmentChunksSize))
 	{
 		if (timeoutMs >= 0)

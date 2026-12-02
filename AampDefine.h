@@ -107,6 +107,7 @@
 #define MAX_ERROR_DESCRIPTION_LENGTH 128
 #define MAX_ANOMALY_BUFF_SIZE   256
 #define MAX_WAIT_TIMEOUT_MS	200				/**< Max Timeout duration for wait until cache is available to inject next*/
+#define TSB_READER_TRICKPLAY_STARTUP_BURST 4		/**< Fragments read from AAMP TSB back to back, without pacing, when trickplay starts */
 #define MAX_INIT_FRAGMENT_CACHE_PER_TRACK  5       		/**< Max No Of cached Init fragments per track */
 #define MIN_SEG_DURATION_THRESHOLD	(0.25)			/**< Min Segment Duration threshold for pushing to pipeline at period End*/
 #define MAX_CURL_SOCK_STORE		10			/**< Maximum no of host to be maintained in curl store*/
