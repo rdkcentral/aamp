@@ -26,6 +26,9 @@
  */
 
 #include "InterfacePlayerRDK.h"
+#include "MockInterfacePlayerRDK.h"
+
+std::shared_ptr<MockInterfacePlayerRDK> g_mockInterfacePlayerRDK{};
 
 static MonitorAVState sMonitorAVState{};
 static Configs sDefaultConfigs{};
@@ -55,11 +58,23 @@ std::string InterfacePlayerRDK::GetPreferredDRM() const { return {}; }
 void InterfacePlayerRDK::setEncryption(void* /*mEncrypt*/, void* /*mDRMSessionManager*/) {}
 void InterfacePlayerRDK::EnableGstDebugLogging(std::string /*debugLevel*/) {}
 
-void InterfacePlayerRDK::ConfigurePipeline(StreamCodecInfo&&, bool, bool, bool, int32_t, gint, const char*, int, bool, std::string, bool) {}
+void InterfacePlayerRDK::ConfigurePipeline(StreamCodecInfo&& codecInfo, bool, bool, bool, int32_t, gint, const char*, int, bool, std::string, bool)
+{
+	if (g_mockInterfacePlayerRDK)
+	{
+		g_mockInterfacePlayerRDK->ConfigurePipeline(static_cast<int>(codecInfo.video.mCodecFormat));
+	}
+}
 void InterfacePlayerRDK::ConfigurePipeline(int, int, int, bool, bool, bool, int32_t, gint, const char*, int, bool, std::string, bool) {}
 bool InterfacePlayerRDK::CreatePipeline(const char* /*pipelineName*/, int /*PipelinePriority*/) { return false; }
 void InterfacePlayerRDK::DestroyPipeline() {}
-void InterfacePlayerRDK::Stop(bool /*keepLastFrame*/) {}
+void InterfacePlayerRDK::Stop(bool keepLastFrame)
+{
+	if (g_mockInterfacePlayerRDK)
+	{
+		g_mockInterfacePlayerRDK->Stop(keepLastFrame);
+	}
+}
 bool InterfacePlayerRDK::Pause(bool /*pause*/, bool /*forceStopGstreamerPreBuffering*/) { return false; }
 bool InterfacePlayerRDK::Flush(double, int, bool, bool) { return false; }
 double InterfacePlayerRDK::FlushTrack(int, double, double, double) { return 1.0; }
@@ -70,7 +85,13 @@ void InterfacePlayerRDK::SetVideoMute(bool) {}
 void InterfacePlayerRDK::SetSubtitlePtsOffset(std::uint64_t) {}
 void InterfacePlayerRDK::SetSubtitleMute(bool) {}
 bool InterfacePlayerRDK::SetTextStyle(const std::string&) { return false; }
-void InterfacePlayerRDK::SetAudioVolume(int) {}
+void InterfacePlayerRDK::SetAudioVolume(int volume)
+{
+	if (g_mockInterfacePlayerRDK)
+	{
+		g_mockInterfacePlayerRDK->SetAudioVolume(volume);
+	}
+}
 void InterfacePlayerRDK::SetVolumeOrMuteUnMute() {}
 bool InterfacePlayerRDK::SetPlayBackRate(double) { return false; }
 void InterfacePlayerRDK::SetPauseOnStartPlayback(bool) {}

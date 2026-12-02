@@ -4554,7 +4554,7 @@ AAMPStatusType StreamAbstractionAAMP_MPD::Init(TuneType tuneType)
 		//CheckForInitalClearPeriod() check if the current period is clear or encrypted
 		if (pushEncInitFragment)
 		{
-			aamp->mEncryptedHeadersCodecMismatch = false;
+			aamp->mCachedEncryptedHeadersSkipped = false;
 		}
 		if (pushEncInitFragment && CheckForInitalClearPeriod())
 		{
@@ -4570,11 +4570,10 @@ AAMPStatusType StreamAbstractionAAMP_MPD::Init(TuneType tuneType)
 				aamp->mPipelineIsClear = false;
 				aamp->mEncryptedPeriodFound = false;
 			}
-			else if (IsCachedEncryptedHeaderCodecMismatch())
+			else if (ShouldSkipCachedEncryptedHeaders())
 			{
 				// Must be checked before AampStreamSinkManager::GetEncryptedHeaders(), which consumes the headers
-				AAMPLOG_WARN("Skipping cached encrypted headers of main asset, codec differs from current asset");
-				aamp->mEncryptedHeadersCodecMismatch = true;
+				aamp->mCachedEncryptedHeadersSkipped = true;
 			}
 			else
 			{
@@ -9479,12 +9478,30 @@ bool StreamAbstractionAAMP_MPD::CheckForInitalClearPeriod()
 	return ret;
 }
 
-bool StreamAbstractionAAMP_MPD::IsCachedEncryptedHeaderCodecMismatch()
+bool StreamAbstractionAAMP_MPD::ShouldSkipCachedEncryptedHeaders()
 {
-	if (!aamp->UsingRialto())
+	if (!AampStreamSinkManager::GetInstance().IsEncryptedHeadersCached())
 	{
 		return false;
 	}
+	// Direct Rialto sources are always attached DRM capable, DRM sessions are created per source
+	// when protection data arrives, and the pipeline is rebuilt on a codec change, so the
+	// clear-to-encrypted workaround is not needed and only risks locking the main asset's codec.
+	if (ISCONFIGSET(eAAMPConfig_useDirectRialto))
+	{
+		AAMPLOG_WARN("Skipping cached encrypted headers of main asset, not required with direct Rialto");
+		return true;
+	}
+	if (ISCONFIGSET(eAAMPConfig_useRialtoSink) && IsCachedEncryptedHeaderCodecMismatch())
+	{
+		AAMPLOG_WARN("Skipping cached encrypted headers of main asset, codec differs from current asset");
+		return true;
+	}
+	return false;
+}
+
+bool StreamAbstractionAAMP_MPD::IsCachedEncryptedHeaderCodecMismatch()
+{
 	for (const AampMediaType mediaType : mActiveTracks.Load())
 	{
 		if (mediaType != eMEDIATYPE_VIDEO && mediaType != eMEDIATYPE_AUDIO)

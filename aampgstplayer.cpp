@@ -406,7 +406,7 @@ void AAMPGstPlayer::NotifyFirstFrame(int mediatype, bool notifyFirstBuffer, bool
 
 AAMPGstPlayer::AAMPGstPlayer(PrivateInstanceAAMP *aamp, id3_callback_t id3HandlerCallback, std::function<void(const unsigned char *, int, int, int) > exportFrames):
 	aamp(NULL), mEncryptedAamp(NULL), mEncryptedAampId(-1), privateContext(NULL),
-	mBufferingLock(), trickTeardown(false), m_ID3MetadataHandler{std::move(id3HandlerCallback)},
+	mBufferingLock(), mConfiguredVideoFormat(GST_FORMAT_INVALID), trickTeardown(false), m_ID3MetadataHandler{std::move(id3HandlerCallback)},
 	cbExportYUVFrame(NULL), monitorAvTimerId(0), mMonitorAVInterval(0)
 
 {
@@ -882,12 +882,45 @@ void AAMPGstPlayer::Configure(StreamCodecInfo&& codecInfo, bool bESChangeStatus,
 
 	bool FirstFrameFlag = aamp->IsFirstVideoFrameDisplayedRequired();
 	bool isLiveRateCorrection = aamp->mConfig->IsConfigSet(eAAMPConfig_EnableLiveLatencyRateCorrection) && aamp->IsLive();
+	const GstStreamOutputFormat newVideoFormat = codecInfo.video.mCodecFormat;
+	const bool pipelineRecreated = RecreatePipelineOnRialtoVideoCodecChange(newVideoFormat);
 	/*Configure and create the pipeline*/
 	playerInstance->ConfigurePipeline(std::move(codecInfo),
 									  bESChangeStatus, setReadyAfterPipelineCreation,
 									  isSubEnable, trackId, rate, PIPELINE_NAME, PipelinePriority, FirstFrameFlag, aamp->GetManifestUrl().c_str(), isLiveRateCorrection);
+	if (newVideoFormat != GST_FORMAT_INVALID && newVideoFormat != GST_FORMAT_UNKNOWN)
+	{
+		mConfiguredVideoFormat = newVideoFormat;
+	}
+	if (pipelineRecreated)
+	{
+		// Stop() reset the volume and mute state held by the player interface
+		playerInstance->SetAudioVolume(aamp->audio_volume);
+		playerInstance->SetVideoMute(aamp->video_muted.load());
+		playerInstance->SetSubtitleMute(aamp->subtitles_muted.load());
+	}
 	AAMPLOG_TRACE("exiting AAMPGstPlayer");
 	StartMonitorAvTimer();
+}
+
+bool AAMPGstPlayer::RecreatePipelineOnRialtoVideoCodecChange(GstStreamOutputFormat newVideoFormat)
+{
+	if (!ISCONFIGSET(eAAMPConfig_useRialtoSink) ||
+		mConfiguredVideoFormat == GST_FORMAT_INVALID || mConfiguredVideoFormat == GST_FORMAT_UNKNOWN ||
+		newVideoFormat == GST_FORMAT_INVALID || newVideoFormat == GST_FORMAT_UNKNOWN ||
+		newVideoFormat == mConfiguredVideoFormat)
+	{
+		return false;
+	}
+	// All rialto sinks share one RialtoServer session that only ends when every sink reaches NULL,
+	// and RialtoServer cannot replace an attached video source. Swapping just the video stream
+	// keeps the old session and its decoder ("cannot update caps"), so stop the whole pipeline.
+	AAMPLOG_WARN("Rialto sink: video format changed (old=%d, new=%d), recreating pipeline",
+		mConfiguredVideoFormat, newVideoFormat);
+	StopMonitorAvTimer();
+	playerInstance->Stop(false);
+	mConfiguredVideoFormat = GST_FORMAT_INVALID;
+	return true;
 }
 
 /**
@@ -926,6 +959,7 @@ void AAMPGstPlayer::Stop(bool keepLastFrame)
 	AAMPLOG_MIL("entering AAMPGstPlayer_Stop keepLastFrame %d", keepLastFrame);
 	StopMonitorAvTimer();
 	playerInstance->Stop(keepLastFrame);
+	mConfiguredVideoFormat = GST_FORMAT_INVALID;
 
 	aamp->seiTimecode.assign("");
 	AAMPLOG_MIL("exiting AAMPGstPlayer_Stop");

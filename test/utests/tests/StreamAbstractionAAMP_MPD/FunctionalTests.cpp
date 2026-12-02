@@ -1350,7 +1350,7 @@ TEST_F(FunctionalTests, Init_Rialto_ClearPeriod_CachedEncryptedHeaderCodecMismat
 	EXPECT_CALL(*g_mockPrivateInstanceAAMP, SetTrackEncrypted(_, true)).Times(0);
 
 	EXPECT_EQ(InitializeMPD(gClearAvcAacManifest), eAAMPSTATUS_OK);
-	EXPECT_TRUE(mPrivateInstanceAAMP->mEncryptedHeadersCodecMismatch);
+	EXPECT_TRUE(mPrivateInstanceAAMP->mCachedEncryptedHeadersSkipped);
 }
 
 /**
@@ -1382,7 +1382,31 @@ TEST_F(FunctionalTests, Init_Rialto_ClearPeriod_CachedEncryptedHeaderCodecMatch_
 		.Times(AtLeast(1));
 
 	EXPECT_EQ(InitializeMPD(gClearAvcAacManifest), eAAMPSTATUS_OK);
-	EXPECT_FALSE(mPrivateInstanceAAMP->mEncryptedHeadersCodecMismatch);
+	EXPECT_FALSE(mPrivateInstanceAAMP->mCachedEncryptedHeadersSkipped);
+}
+
+/**
+ * @brief Direct Rialto does not need the clear-to-encrypted workaround, so cached main asset
+ * encrypted headers are never injected, even when the codecs match.
+ */
+TEST_F(FunctionalTests, Init_DirectRialto_ClearPeriod_CachedEncryptedHeaders_SkipsInjection)
+{
+	mBoolConfigSettings[eAAMPConfig_useDirectRialto] = true;
+	mBoolConfigSettings[eAAMPConfig_UseMp4Demux] = true;
+
+	EXPECT_CALL(*g_mockMediaStreamContext, CacheFragment(_, _, _, _, _, true, _, _, _))
+		.Times(AnyNumber())
+		.WillRepeatedly(Return(true));
+	EXPECT_CALL(*g_mockAampStreamSinkManager, GetEncryptedHeaderCodec(_)).Times(0);
+	EXPECT_CALL(*g_mockAampStreamSinkManager, IsEncryptedHeadersCached())
+		.WillRepeatedly(Return(true));
+	EXPECT_CALL(*g_mockAampStreamSinkManager, IsEncryptedHeadersCached(_))
+		.WillRepeatedly(Return(true));
+	EXPECT_CALL(*g_mockAampStreamSinkManager, GetEncryptedHeaders(_)).Times(0);
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, SetTrackEncrypted(_, true)).Times(0);
+
+	EXPECT_EQ(InitializeMPD(gClearAvcAacManifest), eAAMPSTATUS_OK);
+	EXPECT_TRUE(mPrivateInstanceAAMP->mCachedEncryptedHeadersSkipped);
 }
 
 /**
