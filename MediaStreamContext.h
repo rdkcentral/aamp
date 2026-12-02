@@ -30,6 +30,8 @@
 #include "SegmentIndex.h"
 #include <atomic>
 #include <functional>
+#include <memory>
+#include <mutex>
 
 /**
  * @class MediaStreamContext
@@ -322,7 +324,7 @@ public:
 	 *        (re)started, e.g. a retune resuming from the AAMP TSB, or when the
 	 *        reader hands over from the TSB to the live edge.
 	 */
-	void ClearLiveInjectionStalled() { mLiveInjectionStalled.store(false); }
+	void ClearLiveInjectionStalled();
 
 	AampMediaType mediaType;
 	struct FragmentDescriptor fragmentDescriptor;
@@ -378,16 +380,12 @@ private:
 
 	/**
 	 * @fn WaitForInjectionCacheWithTsb
-	 * @brief AAMP TSB variant of the "wait for a free injection cache slot"
-	 *        throttle in DownloadFragment().
+	 * @brief Waits for a free injection cache slot; returns early if paused.
 	 *
-	 * With AAMP TSB enabled the TSB, not the injector, is the consumer that
-	 * must keep up with the live edge, so the downloader must not be held
-	 * hostage by a stalled injector. Waits for a free slot as usual, but
-	 * returns without one if the pipeline is paused (the fragment will not
-	 * be cached for injection anyway) or if no slot is freed within
-	 * eAAMPConfig_StallTimeoutMS, in which case live injection is declared
-	 * stalled and a retune (which resumes from the AAMP TSB) is scheduled.
+	 * Declares live injection stalled and schedules a retune after
+	 * max(eAAMPConfig_StallTimeoutMS, 2 media fragment durations) with the
+	 * cache full while PLAYING at normal rate. While already stalled, does
+	 * not wait and reschedules the retune once per stall timeout.
 	 *
 	 * @param[in] downloadsEnabled - predicate: downloads still enabled
 	 */
@@ -408,6 +406,15 @@ private:
 	void ResumeLiveInjectionIfDrained();
 
 	/**
+	 * @fn HoldSkippedInitFragment
+	 * @brief Keep the latest init segment that was not cached for injection
+	 *        while live injection is stalled, so it can be replayed if
+	 *        injection resumes without a retune.
+	 * @param[in] initFragment - init segment fragment
+	 */
+	void HoldSkippedInitFragment(std::shared_ptr<CachedFragment> &&initFragment);
+
+	/**
 	 * @fn ScheduleStalledInjectionRetune
 	 * @brief Schedule the asynchronous retune for a stalled live injection.
 	 * @retval true if the retune task was scheduled
@@ -416,6 +423,8 @@ private:
 
 	AampTime mMediaFragmentDuration{0.0};	/**< Duration of the latest media (non-init) fragment requested; floors the stall timeout */
 	std::atomic<long long> mLiveInjectionStalledSinceMs{0};	/**< Time of the last (re)scheduled stall retune */
+	std::mutex mSkippedInitMutex;	/**< Protects mSkippedInitFragment */
+	std::shared_ptr<CachedFragment> mSkippedInitFragment;	/**< Latest init segment skipped while stalled */
 	std::atomic_bool mLiveInjectionStalled{false};	/**< Live injection stalled with AAMP TSB enabled; see IsLiveInjectionStalled() */
 }; // MediaStreamContext
 

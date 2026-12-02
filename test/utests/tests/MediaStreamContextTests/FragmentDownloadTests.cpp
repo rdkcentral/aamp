@@ -658,10 +658,11 @@ TEST_F(FragmentDownloadTests, DownloadFragment_TsbStalledRetuneDeclined_Reschedu
 }
 
 /**
- * @brief If the retune task cannot be scheduled the latch is released, so the
- *        next wait detects the stall and tries again.
+ * @brief If the retune task cannot be scheduled the stall stays latched, so
+ *        downloads keep going to the TSB only and are never blocked on the
+ *        injection cache. The retune is attempted again after the stall timeout.
  */
-TEST_F(FragmentDownloadTests, DownloadFragment_TsbStallRetuneNotScheduled_LatchReleasedAndRedeclared)
+TEST_F(FragmentDownloadTests, DownloadFragment_TsbStallRetuneNotScheduled_StaysLatchedAndRetried)
 {
 	mPrivateInstanceAAMP->SetLocalAAMPTsb(true);
 	mPrivateInstanceAAMP->rate = AAMP_NORMAL_PLAY_RATE;
@@ -682,8 +683,14 @@ TEST_F(FragmentDownloadTests, DownloadFragment_TsbStallRetuneNotScheduled_LatchR
 		.WillRepeatedly(Return(true));
 
 	EXPECT_TRUE(mMediaStreamContext->DownloadFragment(MakeMediaDownloadInfo()));
-	EXPECT_FALSE(mMediaStreamContext->IsLiveInjectionStalled());
+	EXPECT_TRUE(mMediaStreamContext->IsLiveInjectionStalled());
 
+	// Still within the stall timeout: no further attempt
+	mNowMs += 9000;
+	EXPECT_TRUE(mMediaStreamContext->DownloadFragment(MakeMediaDownloadInfo()));
+	EXPECT_TRUE(mMediaStreamContext->IsLiveInjectionStalled());
+
+	mNowMs += 1000;
 	EXPECT_TRUE(mMediaStreamContext->DownloadFragment(MakeMediaDownloadInfo()));
 	EXPECT_TRUE(mMediaStreamContext->IsLiveInjectionStalled());
 }
@@ -1497,6 +1504,56 @@ TEST_F(TsbLiveInjectionStallTests, StallCleared_ResumesInjectionCaching)
 	EXPECT_FALSE(fragmentSlot.fragment.empty());
 	aamp_utils::ClearAndRelease(chunkSlot.fragment);
 	aamp_utils::ClearAndRelease(fragmentSlot.fragment);
+}
+
+/**
+ * @brief An init segment that completes while stalled is written to the TSB but
+ *        not injected. If injection then resumes without a retune it is replayed
+ *        into the injection cache, so later media has its init.
+ */
+TEST_F(TsbLiveInjectionStallTests, StalledInitSegment_ReplayedWhenInjectionResumes)
+{
+	LatchLiveInjectionStall();
+
+	DownloadInfoPtr initInfo = PrepareCompletedFragment();
+	initInfo->isInitSegment = true;
+	mMediaStreamContext->mStagingFragment.initFragment = true;
+	EXPECT_CALL(*g_mockTSBSessionManager, EnqueueWrite(_, _, _)).Times(1);
+	EXPECT_CALL(*g_mockAampTimeBasedBufferManager, ConsumeBuffer(_)).Times(1);
+	// GetFetchBuffer() is not expected yet (StrictMock): nothing is injected while stalled.
+	mMediaStreamContext->OnFragmentDownloadSuccess(initInfo);
+	ASSERT_TRUE(mMediaStreamContext->IsLiveInjectionStalled());
+
+	CachedFragment initSlot;
+	EXPECT_CALL(*g_mockMediaTrack, GetFetchBuffer(true)).WillOnce(Return(&initSlot));
+	EXPECT_CALL(*g_mockMediaTrack, UpdateTSAfterFetch()).Times(1);
+	mCacheFull = false;
+	EXPECT_TRUE(mMediaStreamContext->DownloadFragment(MakeMediaDownloadInfo()));
+	EXPECT_FALSE(mMediaStreamContext->IsLiveInjectionStalled());
+	EXPECT_FALSE(initSlot.fragment.empty());
+	EXPECT_TRUE(initSlot.initFragment);
+	aamp_utils::ClearAndRelease(initSlot.fragment);
+}
+
+/**
+ * @brief A retune restarts injection from the TSB, which supplies its own init,
+ *        so the init segment skipped while stalled is dropped, not replayed.
+ */
+TEST_F(TsbLiveInjectionStallTests, StalledInitSegment_DroppedWhenLatchCleared)
+{
+	LatchLiveInjectionStall();
+
+	DownloadInfoPtr initInfo = PrepareCompletedFragment();
+	initInfo->isInitSegment = true;
+	mMediaStreamContext->mStagingFragment.initFragment = true;
+	EXPECT_CALL(*g_mockTSBSessionManager, EnqueueWrite(_, _, _)).Times(1);
+	EXPECT_CALL(*g_mockAampTimeBasedBufferManager, ConsumeBuffer(_)).Times(1);
+	mMediaStreamContext->OnFragmentDownloadSuccess(initInfo);
+
+	mMediaStreamContext->ClearLiveInjectionStalled();
+	mCacheFull = false;
+	// GetFetchBuffer() is not expected (StrictMock): the held init was discarded.
+	EXPECT_TRUE(mMediaStreamContext->DownloadFragment(MakeMediaDownloadInfo()));
 }
 
 /**
