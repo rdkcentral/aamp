@@ -3759,23 +3759,19 @@ AAMPStatusType StreamAbstractionAAMP_MPD::InitTsbReader(TuneType tuneType)
 			seekPosition = position;
 			mFirstPTS = tsbSessionManager->GetTsbReader(PrimaryMediaType())->GetFirstPTS();
 			AAMPLOG_MIL("Updated position: %lfs, pts:%lfs", seekPosition, mFirstPTS);
-			if (aamp->IsLocalAAMPTsbInjection())
-			{
-				for (const AampMediaType mediaType : mActiveTracks.Load())
-				{
-					if (mMediaStreamContext[mediaType] != NULL)
-					{
-						mMediaStreamContext[mediaType]->SetLocalTSBInjection(true);
-					}
-				}
-			}
 			// Injection restarts here (e.g. retune after a stalled live injection).
-			// Cleared after SetLocalTSBInjection() so that no download completes with
+			// Within each track, SetLocalTSBInjection() is called before
+			// ClearLiveInjectionStalled() so that no download completes with
 			// the latch cleared but local TSB injection not yet set.
+			const bool localTsbInjection = aamp->IsLocalAAMPTsbInjection();
 			for (const AampMediaType mediaType : mActiveTracks.Load())
 			{
 				if (mMediaStreamContext[mediaType] != NULL)
 				{
+					if (localTsbInjection)
+					{
+						mMediaStreamContext[mediaType]->SetLocalTSBInjection(true);
+					}
 					mMediaStreamContext[mediaType]->ClearLiveInjectionStalled();
 				}
 			}
