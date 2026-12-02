@@ -1362,12 +1362,12 @@ void MediaStreamContext::ResumeLiveInjectionIfDrained()
 	}
 	if (skippedInit && !IsLocalTSBInjection())
 	{
-		AAMPLOG_WARN("[%s] replaying init segment skipped while injection was stalled", name);
+		AAMPLOG_MIL("[%s] replaying init segment skipped while injection was stalled", name);
 		CacheTsbFragment(std::move(skippedInit));
 	}
 	if (mLiveInjectionStalled.exchange(false))
 	{
-		AAMPLOG_WARN("[%s] injection cache draining again, resuming live injection", name);
+		AAMPLOG_MIL("[%s] injection cache draining again, resuming live injection", name);
 	}
 }
 
