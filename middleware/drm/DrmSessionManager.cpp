@@ -881,16 +881,25 @@ KeyState DrmSessionManager::getDrmSession(int &err, std::shared_ptr<DrmHelper> d
 	if (drmSessionContexts[sessionSlot].drmSession != NULL)
 	{
 		PI_PROFILE_SCOPE("DrmSessionManager::getDrmSession::existing_session_check");
-		if (drmHelper->ocdmSystemId() != drmSessionContexts[sessionSlot].drmSession->getKeySystem())
+		bool isDifferentKeySystem = false;
+		{
+			PI_PROFILE_SCOPE("DrmSessionManager::getDrmSession::existing_session_system_check");
+			isDifferentKeySystem = drmHelper->ocdmSystemId() != drmSessionContexts[sessionSlot].drmSession->getKeySystem();
+		}
+		if (isDifferentKeySystem)
 		{
 			MW_LOG_WARN("changing DRM session for %s to %s", drmSessionContexts[sessionSlot].drmSession->getKeySystem().c_str(), drmHelper->ocdmSystemId().c_str());
 		}
 		else
 		{
 			bool isKeyIdFound = false;
+			std::unique_lock<std::mutex> existingKeyCacheGuard(cachedKeyMutex, std::defer_lock);
 			{
-				// Protect access to cachedKeyIDs
-				std::lock_guard<std::mutex> guard(cachedKeyMutex);
+				PI_PROFILE_SCOPE("DrmSessionManager::getDrmSession::existing_key_cache_lock_wait");
+				existingKeyCacheGuard.lock();
+			}
+			{
+				PI_PROFILE_SCOPE("DrmSessionManager::getDrmSession::existing_key_match_scan");
 				auto &keyIDSlot = cachedKeyIDs[sessionSlot].data;
 				const auto &keyIdToFind = drmSessionContexts[sessionSlot].data;
 
@@ -903,21 +912,32 @@ KeyState DrmSessionManager::getDrmSession(int &err, std::shared_ptr<DrmHelper> d
 					});
 				isKeyIdFound = (it != keyIDSlot.end());
 			}
+			existingKeyCacheGuard.unlock();
 
 			if (isKeyIdFound)
 			{
-				KeyState existingState = drmSessionContexts[sessionSlot].drmSession->getState();
+				KeyState existingState = KEY_ERROR;
+				{
+					PI_PROFILE_SCOPE("DrmSessionManager::getDrmSession::existing_session_state_read");
+					existingState = drmSessionContexts[sessionSlot].drmSession->getState();
+				}
 				if (existingState == KEY_READY)
 				{
 					MW_LOG_INFO("Found drm session READY with same keyID %s - Reusing drm session", keyIdDebugStr.c_str());
-					auto slotSession = drmSessionContexts[sessionSlot].drmSession->getSecManagerSession();
-					if (slotSession.isSessionValid() && (!mContentSecurityManagerSession.isSessionValid()))
 					{
-						// Set the drmSession's ID as mContentSecurityManagerSession so that this code will not be repeated for multiple calls for createDrmSession
-						mContentSecurityManagerSession = slotSession;
-						bool videoMuteState = mIsVideoOnMute.load();
-						MW_LOG_WARN("Activating re-used DRM, sessionId[%" PRId64 "], with video mute = %d", slotSession.getSessionID(), videoMuteState);
-						ContentSecurityManager::GetInstance()->UpdateSessionState(slotSession.getSessionID(), true);
+						PI_PROFILE_SCOPE("DrmSessionManager::getDrmSession::secmanager_session_reuse");
+						auto slotSession = drmSessionContexts[sessionSlot].drmSession->getSecManagerSession();
+						if (slotSession.isSessionValid() && (!mContentSecurityManagerSession.isSessionValid()))
+						{
+							// Set the drmSession's ID as mContentSecurityManagerSession so that this code will not be repeated for multiple calls for createDrmSession
+							mContentSecurityManagerSession = slotSession;
+							bool videoMuteState = mIsVideoOnMute.load();
+							MW_LOG_WARN("Activating re-used DRM, sessionId[%" PRId64 "], with video mute = %d", slotSession.getSessionID(), videoMuteState);
+							{
+								PI_PROFILE_SCOPE("DrmSessionManager::getDrmSession::secmanager_session_reactivate");
+								ContentSecurityManager::GetInstance()->UpdateSessionState(slotSession.getSessionID(), true);
+							}
+						}
 					}
 					return KEY_READY;
 				}
