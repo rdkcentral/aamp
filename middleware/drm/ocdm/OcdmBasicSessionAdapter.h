@@ -32,7 +32,11 @@ class OCDMBasicSessionAdapter : public OCDMSessionAdapter
 {
 public:
 	OCDMBasicSessionAdapter(DrmHelperPtr drmHelper, DrmCallbacks *drmCallbacks)
-	: OCDMSessionAdapter(drmHelper, drmCallbacks)
+	: OCDMBasicSessionAdapter(drmHelper, drmCallbacks, DrmTiming::CurrentRequestId())
+	{}
+	OCDMBasicSessionAdapter(DrmHelperPtr drmHelper, DrmCallbacks *drmCallbacks,
+			DrmTiming::RequestId drmRequestId)
+	: OCDMSessionAdapter(drmHelper, drmCallbacks, drmRequestId)
 	{};
 	~OCDMBasicSessionAdapter() {};
 

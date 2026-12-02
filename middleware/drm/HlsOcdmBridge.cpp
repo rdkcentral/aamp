@@ -25,14 +25,17 @@
 #include "HlsOcdmBridge.h"
 
 #include "PlayerLogManager.h"
+#include "DrmTiming.h"
+#include <chrono>
 #define DRM_IV_LEN 16
 
 
 HlsOcdmBridge::HlsOcdmBridge(DrmSession * drmSession) :
+	m_drmState(eDRM_INITIALIZED),
 	m_drmInfo(nullptr),
 	m_drmSession(drmSession),
-	m_drmState(eDRM_INITIALIZED),
-	m_Mutex()
+	m_Mutex(),
+	mFirstDecryptLogged(false)
 {
 }
 
@@ -62,7 +65,7 @@ DrmReturn HlsOcdmBridge::SetDecryptInfo( const struct DrmInfo *drmInfo,  int acq
 
 DrmReturn HlsOcdmBridge::Decrypt( int bucketTypeIn, void *encryptedDataPtr, size_t encryptedDataLen,int timeInMs)
 {
-
+	const auto decryptStart = std::chrono::steady_clock::now();
 	DrmReturn result = eDRM_ERROR;
 
 	std::lock_guard<std::mutex> guard(m_Mutex);
@@ -83,6 +86,22 @@ DrmReturn HlsOcdmBridge::Decrypt( int bucketTypeIn, void *encryptedDataPtr, size
 	else
 	{
 		MW_LOG_WARN("Decrypt Called in Incorrect State! DrmState = %d", (int)m_drmState);
+	}
+	const auto decryptUs = std::chrono::duration_cast<std::chrono::microseconds>(
+			std::chrono::steady_clock::now() - decryptStart).count();
+	MW_LOG_INFO("DRM_TIMING stage=hls_ocdm_bridge_decrypt elapsed_us=%lld result=%d"
+			" drm_request_id=%llu thread_id=%llu",
+			static_cast<long long>(decryptUs), result,
+			static_cast<unsigned long long>(m_drmSession ? m_drmSession->getDrmRequestId() : 0),
+			static_cast<unsigned long long>(DrmTiming::CurrentThreadId()));
+	if (!mFirstDecryptLogged)
+	{
+		mFirstDecryptLogged = true;
+		MW_LOG_INFO("DRM_TIMING stage=hls_ocdm_bridge_first_decrypt elapsed_us=%lld result=%d"
+				" drm_request_id=%llu thread_id=%llu",
+				static_cast<long long>(decryptUs), result,
+				static_cast<unsigned long long>(m_drmSession ? m_drmSession->getDrmRequestId() : 0),
+				static_cast<unsigned long long>(DrmTiming::CurrentThreadId()));
 	}
 	return result;
 }

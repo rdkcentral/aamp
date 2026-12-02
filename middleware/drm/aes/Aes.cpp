@@ -32,6 +32,7 @@
 #include <stdlib.h>
 #include <errno.h>
 #include <mutex>
+#include <chrono>
 #include "PlayerLogManager.h"
 #if OPENSSL_VERSION_NUMBER >= 0x10100000L
 #define OPEN_SSL_CONTEXT mOpensslCtx
@@ -57,7 +58,15 @@ void AesDec::acquire_key()
  */
 void AesDec::NotifyDRMError(DrmTuneFailure drmFailure)
 {
+	const auto callbackStart = std::chrono::steady_clock::now();
         this->NotifyDrmErrorCb((int)drmFailure);
+	const auto callbackUs = std::chrono::duration_cast<std::chrono::microseconds>(
+			std::chrono::steady_clock::now() - callbackStart).count();
+	MW_LOG_INFO("DRM_TIMING stage=hls_aes_notify_error_callback elapsed_us=%lld"
+			" failure_reason=%d drm_request_id=%llu thread_id=%llu",
+			static_cast<long long>(callbackUs), static_cast<int>(drmFailure),
+			static_cast<unsigned long long>(mDrmRequestId.load(std::memory_order_relaxed)),
+			static_cast<unsigned long long>(DrmTiming::CurrentThreadId()));
 	SignalDrmError();
 	MW_LOG_ERR("AesDec::NotifyDRMError: drmState:%d", mDrmState );
 }
@@ -92,6 +101,8 @@ void AesDec::SignalKeyAcquired()
  */
 void AesDec::AcquireKey()
 {
+	const DrmTiming::RequestId requestId = mDrmRequestId.load(std::memory_order_relaxed);
+	DrmTiming::RequestScope requestScope(requestId);
 	std::string tempEffectiveUrl;
 	std::string keyURI;
 	int http_error = 0;  //CID:88814 - Initialization
@@ -109,7 +120,15 @@ void AesDec::AcquireKey()
 	int failureReason = (int)failureReasonIn;
 	 
          char* ptr = NULL;
+	const auto callbackStart = std::chrono::steady_clock::now();
 	this->GetAccessKeyCb(keyURI,  tempEffectiveUrl, http_error, downloadTime, mCurlInstance, keyAcquisitionStatus, failureReason, &ptr);
+	const auto callbackUs = std::chrono::duration_cast<std::chrono::microseconds>(
+			std::chrono::steady_clock::now() - callbackStart).count();
+	MW_LOG_INFO("DRM_TIMING stage=hls_aes_get_access_key_callback elapsed_us=%lld"
+			" result=%d http_error=%d download_time=%.3f drm_request_id=%llu thread_id=%llu",
+			static_cast<long long>(callbackUs), keyAcquisitionStatus, http_error, downloadTime,
+			static_cast<unsigned long long>(requestId),
+			static_cast<unsigned long long>(DrmTiming::CurrentThreadId()));
         m_ptr = ( char*)ptr;
 	if(keyAcquisitionStatus)
 	{
@@ -160,7 +179,7 @@ DrmReturn AesDec::SetDecryptInfo(const struct DrmInfo *drmInfo, int acquireKeyWa
 	if (mDrmState == eDRM_ACQUIRING_KEY)
 	{
 		MW_LOG_WARN("AesDec:: acquiring key in progress");
-		WaitForKeyAcquireCompleteUnlocked(mAcquireKeyWaitTime, err, lock );
+		WaitForKeyAcquireCompleteUnlocked(mAcquireKeyWaitTime, err, lock, "set_decrypt_info");
 	}
 	mDrmInfo = *drmInfo;
 
@@ -173,13 +192,33 @@ DrmReturn AesDec::SetDecryptInfo(const struct DrmInfo *drmInfo, int acquireKeyWa
 		}
 	}
 	mDrmUrl = drmInfo->keyURI;
+	const DrmTiming::RequestId requestId = DrmTiming::NextHlsRequestId();
+	mDrmRequestId.store(requestId, std::memory_order_relaxed);
+	mFirstDecryptLogged.store(false, std::memory_order_relaxed);
+	DrmTiming::RequestScope requestScope(requestId);
 	mDrmState = eDRM_ACQUIRING_KEY;
 	mPrevDrmState = eDRM_INITIALIZED;
+	const auto curlInitStart = std::chrono::steady_clock::now();
 	this->GetCurlInitCb(mCurlInstance);
+	const auto curlInitUs = std::chrono::duration_cast<std::chrono::microseconds>(
+			std::chrono::steady_clock::now() - curlInitStart).count();
+	MW_LOG_INFO("DRM_TIMING stage=hls_aes_get_curl_init_callback elapsed_us=%lld"
+			" curl_instance=%d drm_request_id=%llu thread_id=%llu",
+			static_cast<long long>(curlInitUs), mCurlInstance,
+			static_cast<unsigned long long>(requestId),
+			static_cast<unsigned long long>(DrmTiming::CurrentThreadId()));
 
 	if (licenseAcquisitionThreadId.joinable())
 	{
+		const auto joinStart = std::chrono::steady_clock::now();
 		licenseAcquisitionThreadId.join();
+		const auto joinUs = std::chrono::duration_cast<std::chrono::microseconds>(
+				std::chrono::steady_clock::now() - joinStart).count();
+		MW_LOG_INFO("DRM_TIMING stage=hls_aes_acquire_thread_join elapsed_us=%lld"
+				" reason=set_decrypt_info drm_request_id=%llu thread_id=%llu",
+				static_cast<long long>(joinUs),
+				static_cast<unsigned long long>(requestId),
+				static_cast<unsigned long long>(DrmTiming::CurrentThreadId()));
 	}
 
 	try
@@ -200,10 +239,22 @@ DrmReturn AesDec::SetDecryptInfo(const struct DrmInfo *drmInfo, int acquireKeyWa
 /**
  * @brief Wait for key acquisition completion
  */
-void AesDec::WaitForKeyAcquireCompleteUnlocked(int timeInMs, DrmReturn &err, std::unique_lock<std::mutex>& lock )
+void AesDec::WaitForKeyAcquireCompleteUnlocked(int timeInMs, DrmReturn &err,
+		std::unique_lock<std::mutex>& lock, const char* waitStage)
 {
 	MW_LOG_INFO( "waiting for key acquisition to complete,wait time:%d",timeInMs );
-	if( std::cv_status::timeout == mCond.wait_for(lock, std::chrono::milliseconds(timeInMs)) ) // block until drm ready
+	const auto waitStart = std::chrono::steady_clock::now();
+	const std::cv_status waitStatus = mCond.wait_for(lock, std::chrono::milliseconds(timeInMs));
+	const auto waitUs = std::chrono::duration_cast<std::chrono::microseconds>(
+			std::chrono::steady_clock::now() - waitStart).count();
+	MW_LOG_INFO("DRM_TIMING stage=hls_aes_key_wait elapsed_us=%lld result=%s wait_reason=%s"
+			" timeout_ms=%d drm_state=%d drm_request_id=%llu thread_id=%llu",
+			static_cast<long long>(waitUs),
+			waitStatus == std::cv_status::timeout ? "timeout" : "signaled",
+			waitStage, timeInMs, mDrmState,
+			static_cast<unsigned long long>(mDrmRequestId.load(std::memory_order_relaxed)),
+			static_cast<unsigned long long>(DrmTiming::CurrentThreadId()));
+	if( waitStatus == std::cv_status::timeout )
 	{
 		MW_LOG_WARN("AesDec:: wait for key acquisition timed out");
 		err = eDRM_KEY_ACQUISITION_TIMEOUT;
@@ -215,13 +266,24 @@ void AesDec::WaitForKeyAcquireCompleteUnlocked(int timeInMs, DrmReturn &err, std
  */
 DrmReturn AesDec::Decrypt( int bucketTypeIn, void *encryptedDataPtr, size_t encryptedDataLen,int timeInMs)
 {
+	const DrmTiming::RequestId requestId = mDrmRequestId.load(std::memory_order_relaxed);
+	DrmTiming::RequestScope requestScope(requestId);
+	const auto decryptStart = std::chrono::steady_clock::now();
 	DrmProfilerBucketType bucketType = (DrmProfilerBucketType)bucketTypeIn;
 	DrmReturn err = eDRM_ERROR;
 
+	const auto mutexWaitStart = std::chrono::steady_clock::now();
 	std::unique_lock<std::mutex> lock(mMutex);
+	const auto mutexWaitUs = std::chrono::duration_cast<std::chrono::microseconds>(
+			std::chrono::steady_clock::now() - mutexWaitStart).count();
+	MW_LOG_INFO("DRM_TIMING stage=hls_aes_mutex_wait elapsed_us=%lld operation=decrypt"
+			" drm_request_id=%llu thread_id=%llu",
+			static_cast<long long>(mutexWaitUs),
+			static_cast<unsigned long long>(requestId),
+			static_cast<unsigned long long>(DrmTiming::CurrentThreadId()));
 	if (mDrmState == eDRM_ACQUIRING_KEY)
 	{
-		WaitForKeyAcquireCompleteUnlocked(timeInMs, err, lock);
+		WaitForKeyAcquireCompleteUnlocked(timeInMs, err, lock, "decrypt");
 	}
 	if (mDrmState == eDRM_KEY_ACQUIRED)
 	{
@@ -233,7 +295,8 @@ DrmReturn AesDec::Decrypt( int bucketTypeIn, void *encryptedDataPtr, size_t encr
 			int decLen = (int)encryptedDataLen;
 			memset(decryptedDataBuf, 0, encryptedDataLen);
 	               
-		       this->ProfileUpdateDrmDecrypt(0, bucketType);
+			this->ProfileUpdateDrmDecrypt(0, bucketType);
+			const auto cryptoStart = std::chrono::steady_clock::now();
 		       if(!EVP_DecryptInit_ex(OPEN_SSL_CONTEXT, EVP_aes_128_cbc(), NULL, (unsigned char*)m_ptr, mDrmInfo.iv))
 			{
 				MW_LOG_ERR( "AesDec::EVP_DecryptInit_ex failed mDrmState = %d",(int)mDrmState);
@@ -262,6 +325,13 @@ DrmReturn AesDec::Decrypt( int bucketTypeIn, void *encryptedDataPtr, size_t encr
 					}
 				}
 			}
+			const auto cryptoUs = std::chrono::duration_cast<std::chrono::microseconds>(
+					std::chrono::steady_clock::now() - cryptoStart).count();
+			MW_LOG_INFO("DRM_TIMING stage=hls_aes_decrypt_crypto elapsed_us=%lld result=%d"
+					" bytes=%zu drm_request_id=%llu thread_id=%llu",
+					static_cast<long long>(cryptoUs), err, encryptedDataLen,
+					static_cast<unsigned long long>(requestId),
+					static_cast<unsigned long long>(DrmTiming::CurrentThreadId()));
                         this->ProfileUpdateDrmDecrypt(1, bucketType);
 			memcpy(encryptedDataPtr, decryptedDataBuf, encryptedDataLen);
 			free(decryptedDataBuf);
@@ -271,6 +341,21 @@ DrmReturn AesDec::Decrypt( int bucketTypeIn, void *encryptedDataPtr, size_t encr
 	else
 	{
 		MW_LOG_ERR( "AesDec::key acquisition failure! mDrmState = %d",(int)mDrmState);
+	}
+	const auto decryptUs = std::chrono::duration_cast<std::chrono::microseconds>(
+			std::chrono::steady_clock::now() - decryptStart).count();
+	MW_LOG_INFO("DRM_TIMING stage=hls_aes_decrypt_total elapsed_us=%lld result=%d"
+			" drm_state=%d bytes=%zu drm_request_id=%llu thread_id=%llu",
+			static_cast<long long>(decryptUs), err, mDrmState, encryptedDataLen,
+			static_cast<unsigned long long>(requestId),
+			static_cast<unsigned long long>(DrmTiming::CurrentThreadId()));
+	if (!mFirstDecryptLogged.exchange(true, std::memory_order_relaxed))
+	{
+		MW_LOG_INFO("DRM_TIMING stage=hls_aes_first_decrypt elapsed_us=%lld result=%d"
+				" bytes=%zu drm_request_id=%llu thread_id=%llu",
+				static_cast<long long>(decryptUs), err, encryptedDataLen,
+				static_cast<unsigned long long>(requestId),
+				static_cast<unsigned long long>(DrmTiming::CurrentThreadId()));
 	}
 	return err;
 }
@@ -287,16 +372,32 @@ void AesDec::Release()
 	//the appropriate state will be set to mDrmState and hence RestoreKeyState will be a no-op.
 	if ( ( mDrmState == eDRM_ACQUIRING_KEY || mPrevDrmState == eDRM_ACQUIRING_KEY ) && mDrmState != eDRM_KEY_FAILED )
 	{
-		WaitForKeyAcquireCompleteUnlocked(mAcquireKeyWaitTime, err, lock );
+		WaitForKeyAcquireCompleteUnlocked(mAcquireKeyWaitTime, err, lock, "release");
 	}
 	if (licenseAcquisitionThreadId.joinable())
 	{
+		const auto joinStart = std::chrono::steady_clock::now();
 		licenseAcquisitionThreadId.join();
+		const auto joinUs = std::chrono::duration_cast<std::chrono::microseconds>(
+				std::chrono::steady_clock::now() - joinStart).count();
+		MW_LOG_INFO("DRM_TIMING stage=hls_aes_acquire_thread_join elapsed_us=%lld"
+				" reason=release drm_request_id=%llu thread_id=%llu",
+				static_cast<long long>(joinUs),
+				static_cast<unsigned long long>(mDrmRequestId.load(std::memory_order_relaxed)),
+				static_cast<unsigned long long>(DrmTiming::CurrentThreadId()));
 	}
 	mCond.notify_all();
 	if (-1 != mCurlInstance)
 	{
+		const auto terminateStart = std::chrono::steady_clock::now();
 		this->TerminateCurlInstanceCb(mCurlInstance);
+		const auto terminateUs = std::chrono::duration_cast<std::chrono::microseconds>(
+				std::chrono::steady_clock::now() - terminateStart).count();
+		MW_LOG_INFO("DRM_TIMING stage=hls_aes_terminate_curl_callback elapsed_us=%lld"
+				" drm_request_id=%llu thread_id=%llu",
+				static_cast<long long>(terminateUs),
+				static_cast<unsigned long long>(mDrmRequestId.load(std::memory_order_relaxed)),
+				static_cast<unsigned long long>(DrmTiming::CurrentThreadId()));
 
 		mCurlInstance = -1;
 	}
@@ -356,8 +457,10 @@ AesDec::AesDec() :  mDrmState(eDRM_INITIALIZED),
 		mPrevDrmState(eDRM_INITIALIZED), mDrmUrl(""),
 		mCond(), mMutex(), mOpensslCtx(),
          	mDrmInfo(), mCurlInstance(-1),
-		licenseAcquisitionThreadId(),
-		mAcquireKeyWaitTime(MAX_LICENSE_ACQ_WAIT_TIME)
+		mAcquireKeyWaitTime(MAX_LICENSE_ACQ_WAIT_TIME),
+		mDrmRequestId(0),
+		mFirstDecryptLogged(false),
+		licenseAcquisitionThreadId()
 {
 #if OPENSSL_VERSION_NUMBER >= 0x10100000L
 	OPEN_SSL_CONTEXT = EVP_CIPHER_CTX_new();

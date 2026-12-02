@@ -42,3 +42,14 @@ DrmSession* DrmSessionFactory::GetDrmSession(DrmHelperPtr drmHelper, DrmCallback
 	}
 	return nullptr;
 }
+
+DrmSession* DrmSessionFactory::GetDrmSession(DrmHelperPtr drmHelper, DrmCallbacks *drmCallbacks,
+		DrmTiming::RequestId drmRequestId)
+{
+	DrmSession* session = GetDrmSession(drmHelper, drmCallbacks);
+	if (session)
+	{
+		session->setDrmRequestId(drmRequestId);
+	}
+	return session;
+}

@@ -31,6 +31,8 @@
 #include <stdio.h>
 #include <cstdarg>
 #include <thread>
+#include <chrono>
+#include <chrono>
 
 #include "gst/video/gstvideotimecode.h"
 #include "gst/video/gstvideometa.h"
@@ -332,11 +334,37 @@ int OCDMGSTSessionAdapter::decrypt(GstBuffer *keyIDBuffer, GstBuffer *ivBuffer, 
 								GstStructure *crypto_info = gst_structure_new ("protection_meta_info","subsample_count", G_TYPE_UINT, subSampleCount, "subsamples", GST_TYPE_BUFFER, subSamplesBuffer, "iv", GST_TYPE_BUFFER, ivBuffer, "kid", GST_TYPE_BUFFER, keyIDBuffer, "initWithLast15", G_TYPE_UINT, 0, NULL);
 					gst_buffer_add_protection_meta (buffer, crypto_info);
 							}
+						const auto apiStart = std::chrono::steady_clock::now();
 						retValue = OCDMGSTSessionDecrypt(m_pOpenCDMSession, buffer, caps);
+						if (MarkFirstDecryptApiCall())
+						{
+							const auto apiUs = std::chrono::duration_cast<std::chrono::microseconds>(
+									std::chrono::steady_clock::now() - apiStart).count();
+							MW_LOG_INFO("DRM_TIMING stage=opencdm_first_decrypt_api elapsed_us=%lld"
+									" api=opencdm_gstreamer_session_decrypt_buffer result=%d"
+									" session_slot=%d drm_request_id=%llu thread_id=%llu",
+									static_cast<long long>(apiUs), retValue, mDrmSessionSlot,
+									static_cast<unsigned long long>(mDrmRequestId),
+									static_cast<unsigned long long>(DrmTiming::CurrentThreadId()));
+						}
 			}
 			else
 				/* CID:328751 - Waiting while holding a lock, got detected due to usage of external API. It may be replaced if approach is redesigned in future */
-				retValue = opencdm_gstreamer_session_decrypt(m_pOpenCDMSession, buffer, subSamplesBuffer, subSampleCount, ivBuffer, keyIDBuffer, 0);
+			{
+						const auto apiStart = std::chrono::steady_clock::now();
+						retValue = opencdm_gstreamer_session_decrypt(m_pOpenCDMSession, buffer, subSamplesBuffer, subSampleCount, ivBuffer, keyIDBuffer, 0);
+						if (MarkFirstDecryptApiCall())
+						{
+							const auto apiUs = std::chrono::duration_cast<std::chrono::microseconds>(
+									std::chrono::steady_clock::now() - apiStart).count();
+							MW_LOG_INFO("DRM_TIMING stage=opencdm_first_decrypt_api elapsed_us=%lld"
+									" api=opencdm_gstreamer_session_decrypt result=%d"
+									" session_slot=%d drm_request_id=%llu thread_id=%llu",
+									static_cast<long long>(apiUs), retValue, mDrmSessionSlot,
+									static_cast<unsigned long long>(mDrmRequestId),
+									static_cast<unsigned long long>(DrmTiming::CurrentThreadId()));
+						}
+			}
 			uint64_t end_decrypt_time = GetCurrentTimeStampInMSec();
 			if (retValue != 0)
 			{

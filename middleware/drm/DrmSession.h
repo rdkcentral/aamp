@@ -34,6 +34,7 @@
 #include <condition_variable>
 #include "DrmUtils.h"
 #include "ContentSecurityManagerSession.h"
+#include "DrmTiming.h"
 
 using namespace std;
 
@@ -67,6 +68,8 @@ class DrmSession
 {
 protected:
 	std::string m_keySystem;
+	DrmTiming::RequestId mDrmRequestId;
+	int mDrmSessionSlot;
 	bool m_OutputProtectionEnabled;
 	ContentSecurityManagerSession mContentSecurityManagerSession;
 
@@ -195,7 +198,7 @@ public:
 	 * @fn DrmSession
 	 * @param keySystem : DRM key system uuid
 	 */
-	DrmSession(const string &keySystem);
+	DrmSession(const string &keySystem, DrmTiming::RequestId drmRequestId = 0);
 	/**     
      	 * @brief Copy constructor disabled
      	 *
@@ -216,6 +219,10 @@ public:
 	 * @retval DRM system uuid
 	 */
 	string getKeySystem();
+	DrmTiming::RequestId getDrmRequestId() const { return mDrmRequestId; }
+	void setDrmRequestId(DrmTiming::RequestId drmRequestId) { mDrmRequestId = drmRequestId; }
+	int getDrmSessionSlot() const { return mDrmSessionSlot; }
+	void setDrmSessionSlot(int sessionSlot) { mDrmSessionSlot = sessionSlot; }
 
 	/**
 	 * @brief Set the OutputProtection for DRM Session

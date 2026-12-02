@@ -27,6 +27,7 @@
 
 #include "PlayerExternalsInterface.h"
 #include "DrmSession.h"
+#include <atomic>
 #include "DrmHelper.h"
 
 #include "open_cdm.h"
@@ -117,20 +118,27 @@ protected:
 
 	DrmHelperPtr m_drmHelper;
 	DrmCallbacks *m_drmCallbacks;
+	std::atomic<std::int64_t> mConstructSessionStartNs{0};
+	std::atomic<bool> mFirstDecryptApiLogged{false};
 
 	bool verifyOutputProtection();
+	bool MarkFirstDecryptApiCall()
+	{
+		return !mFirstDecryptApiLogged.exchange(true, std::memory_order_relaxed);
+	}
 public:
 	void processOCDMChallenge(const char destUrl[], const uint8_t challenge[], const uint16_t challengeSize);
 	void keysUpdatedOCDM();
 	void keyUpdateOCDM(const uint8_t key[], const uint8_t keySize);
 	const std::vector<std::vector<uint8_t>>& getUsableKeys() const override;
-	long long timeBeforeCallback;
 
 private:
 	void initDRMSystem();
 
 public:
     	OCDMSessionAdapter(DrmHelperPtr drmHelper, DrmCallbacks *callbacks = nullptr);
+	OCDMSessionAdapter(DrmHelperPtr drmHelper, DrmCallbacks *callbacks,
+			DrmTiming::RequestId drmRequestId);
 	~OCDMSessionAdapter();
     	OCDMSessionAdapter(const OCDMSessionAdapter&) = delete;
 	OCDMSessionAdapter& operator=(const OCDMSessionAdapter&) = delete;

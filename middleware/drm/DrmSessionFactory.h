@@ -44,5 +44,7 @@ public:
 	 *  @return		Pointer to DrmSession.
 	 */
 	static DrmSession* GetDrmSession(DrmHelperPtr drmHelper, DrmCallbacks *drmCallbacks);
+	static DrmSession* GetDrmSession(DrmHelperPtr drmHelper, DrmCallbacks *drmCallbacks,
+			DrmTiming::RequestId drmRequestId);
 };
 #endif

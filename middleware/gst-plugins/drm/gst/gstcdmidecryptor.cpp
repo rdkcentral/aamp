@@ -20,6 +20,9 @@
 #include <gst/gst.h>
 #include <gst/base/gstbasetransform.h>
 #include "gstcdmidecryptor.h"
+#include "DrmTiming.h"
+#include "PlayerLogManager.h"
+#include <chrono>
 #include <open_cdm.h>
 #include <open_cdm_adapter.h>
 #include <dlfcn.h>
@@ -221,6 +224,8 @@ static void gst_cdmidecryptor_init(
 	g_cond_init(&cdmidecryptor->condition);
 	g_cond_init(&cdmidecryptor->sinkCapsCond);
 	cdmidecryptor->streamReceived = false;
+	cdmidecryptor->drmRequestId = 0;
+	cdmidecryptor->firstDecryptLogged = FALSE;
 	// Lock access to canWait to keep Coverity happy
 	g_mutex_lock(&cdmidecryptor->mutex);
 	cdmidecryptor->canWait = false;
@@ -521,13 +526,28 @@ static GstFlowReturn gst_cdmidecryptor_transform_ip(
 	if (cdmidecryptor->sinkCaps == NULL && cdmidecryptor->streamReceived) {
 		// Caps negotiation hasn't completed yet - wait briefly
 		gint64 end_time = g_get_monotonic_time() + 500 * G_TIME_SPAN_MILLISECOND;
+		const auto capsWaitStart = std::chrono::steady_clock::now();
 		while (cdmidecryptor->sinkCaps == NULL) {
 			if (!g_cond_wait_until(&cdmidecryptor->sinkCapsCond, &cdmidecryptor->mutex, end_time)) {
+				const auto waitUs = std::chrono::duration_cast<std::chrono::microseconds>(
+						std::chrono::steady_clock::now() - capsWaitStart).count();
+				MW_LOG_INFO("DRM_TIMING stage=gst_sink_caps_wait elapsed_us=%lld result=timeout"
+						" drm_request_id=%llu thread_id=%llu",
+						static_cast<long long>(waitUs),
+						static_cast<unsigned long long>(cdmidecryptor->drmRequestId),
+						static_cast<unsigned long long>(DrmTiming::CurrentThreadId()));
 				GST_WARNING_OBJECT(cdmidecryptor, "Timeout waiting for sinkCaps");
 				result = GST_FLOW_NOT_SUPPORTED;
 				goto free_resources;
 			}
 		}
+		const auto waitUs = std::chrono::duration_cast<std::chrono::microseconds>(
+				std::chrono::steady_clock::now() - capsWaitStart).count();
+		MW_LOG_INFO("DRM_TIMING stage=gst_sink_caps_wait elapsed_us=%lld result=ready"
+				" drm_request_id=%llu thread_id=%llu",
+				static_cast<long long>(waitUs),
+				static_cast<unsigned long long>(cdmidecryptor->drmRequestId),
+				static_cast<unsigned long long>(DrmTiming::CurrentThreadId()));
 	}
 
 	if (!protectionMeta)
@@ -544,7 +564,21 @@ static GstFlowReturn gst_cdmidecryptor_transform_ip(
 			if (cdmidecryptor->drmSession != NULL && cdmidecryptor->sinkCaps != NULL
 					&& cdmidecryptor->drmSession->AcquireForUse())
 			{
+				const auto decryptStart = std::chrono::steady_clock::now();
 				errorCode = cdmidecryptor->drmSession->decrypt(keyIDBuffer, ivBuffer, buffer, subSampleCount, subsamplesBuffer, cdmidecryptor->sinkCaps);
+				if (!cdmidecryptor->firstDecryptLogged)
+				{
+					cdmidecryptor->firstDecryptLogged = TRUE;
+					const auto decryptUs = std::chrono::duration_cast<std::chrono::microseconds>(
+							std::chrono::steady_clock::now() - decryptStart).count();
+					MW_LOG_INFO("DRM_TIMING stage=drm_first_decrypt elapsed_us=%lld result=%d"
+							" sample_type=clear drm_request_id=%llu session_request_id=%llu"
+							" thread_id=%llu",
+							static_cast<long long>(decryptUs), errorCode,
+							static_cast<unsigned long long>(cdmidecryptor->drmRequestId),
+							static_cast<unsigned long long>(cdmidecryptor->drmSession->getDrmRequestId()),
+							static_cast<unsigned long long>(DrmTiming::CurrentThreadId()));
+				}
 				cdmidecryptor->drmSession->ReleaseAfterUse();
 			}
 			else
@@ -573,8 +607,21 @@ static GstFlowReturn gst_cdmidecryptor_transform_ip(
 	}
 	// The key might not have been received yet. Wait for it.
 	if (!cdmidecryptor->streamReceived)
+	{
+		const auto keyWaitStart = std::chrono::steady_clock::now();
+		const guint64 waiterRequestId = cdmidecryptor->drmRequestId;
 		g_cond_wait(&cdmidecryptor->condition,
 				&cdmidecryptor->mutex);
+		const auto waitUs = std::chrono::duration_cast<std::chrono::microseconds>(
+				std::chrono::steady_clock::now() - keyWaitStart).count();
+		MW_LOG_INFO("DRM_TIMING stage=gst_stream_received_wait elapsed_us=%lld result=%s"
+				" waiter_request_id=%llu drm_request_id=%llu thread_id=%llu",
+				static_cast<long long>(waitUs),
+				cdmidecryptor->streamReceived ? "signaled" : "state_change",
+				static_cast<unsigned long long>(waiterRequestId),
+				static_cast<unsigned long long>(cdmidecryptor->drmRequestId),
+				static_cast<unsigned long long>(DrmTiming::CurrentThreadId()));
+	}
 
 	if (!cdmidecryptor->streamReceived)
 	{
@@ -679,7 +726,21 @@ static GstFlowReturn gst_cdmidecryptor_transform_ip(
 		result = GST_FLOW_NOT_SUPPORTED;
 		goto free_resources;
 	}
+	const auto decryptStart = std::chrono::steady_clock::now();
 	errorCode = cdmidecryptor->drmSession->decrypt(keyIDBuffer, ivBuffer, buffer, subSampleCount, subsamplesBuffer, cdmidecryptor->sinkCaps);
+	if (!cdmidecryptor->firstDecryptLogged)
+	{
+		cdmidecryptor->firstDecryptLogged = TRUE;
+		const auto decryptUs = std::chrono::duration_cast<std::chrono::microseconds>(
+				std::chrono::steady_clock::now() - decryptStart).count();
+		MW_LOG_INFO("DRM_TIMING stage=drm_first_decrypt elapsed_us=%lld result=%d"
+				" sample_type=protected drm_request_id=%llu session_request_id=%llu"
+				" thread_id=%llu",
+				static_cast<long long>(decryptUs), errorCode,
+				static_cast<unsigned long long>(cdmidecryptor->drmRequestId),
+				static_cast<unsigned long long>(cdmidecryptor->drmSession->getDrmRequestId()),
+				static_cast<unsigned long long>(DrmTiming::CurrentThreadId()));
+	}
 	cdmidecryptor->drmSession->ReleaseAfterUse();
 
 	cdmidecryptor->streamEncrypted = true;
@@ -922,26 +983,69 @@ static gboolean gst_cdmidecryptor_sink_event(GstBaseTransform * trans,
 			}
 		}
 
+		const DrmTiming::RequestId drmRequestId =
+				cdmidecryptor->sessionManager->createDrmRequestId();
+		const auto drmRequestStart = std::chrono::steady_clock::now();
+		const auto profileBeginStart = std::chrono::steady_clock::now();
 		cdmidecryptor->sessionManager->laprofileBeginCb(cdmidecryptor->mediaType);
+		const auto profileBeginUs = std::chrono::duration_cast<std::chrono::microseconds>(
+				std::chrono::steady_clock::now() - profileBeginStart).count();
+		MW_LOG_INFO("DRM_TIMING stage=host_la_profile_begin_callback elapsed_us=%lld"
+				" drm_request_id=%llu thread_id=%llu",
+				static_cast<long long>(profileBeginUs),
+				static_cast<unsigned long long>(drmRequestId),
+				static_cast<unsigned long long>(DrmTiming::CurrentThreadId()));
 		g_mutex_lock(&cdmidecryptor->mutex);
 		GST_DEBUG_OBJECT(cdmidecryptor, "\n acquired lock for mutex\n");
+		cdmidecryptor->drmRequestId = drmRequestId;
+		cdmidecryptor->firstDecryptLogged = FALSE;
+		const auto metadataCallbackStart = std::chrono::steady_clock::now();
 		std::shared_ptr<void> e = cdmidecryptor->sessionManager->DrmMetaDataCb();
+		const auto metadataCallbackUs = std::chrono::duration_cast<std::chrono::microseconds>(
+				std::chrono::steady_clock::now() - metadataCallbackStart).count();
+		MW_LOG_INFO("DRM_TIMING stage=host_drm_metadata_callback elapsed_us=%lld"
+				" drm_request_id=%llu thread_id=%llu",
+				static_cast<long long>(metadataCallbackUs),
+				static_cast<unsigned long long>(drmRequestId),
+				static_cast<unsigned long long>(DrmTiming::CurrentThreadId()));
                 int err = -1;
 		int responseCode =-1;
 		if (cdmidecryptor->sessionManager->m_drmConfigParam->mIsWVKIDWorkaround){
 			cdmidecryptor->drmSession =	cdmidecryptor->sessionManager->createDrmSession(responseCode, err,
 						reinterpret_cast<const char *>(systemId), eMEDIAFORMAT_DASH,
-						outData, outDataLen, (int)cdmidecryptor->mediaType, cdmidecryptor->player, e.get(), nullptr, false);
+						outData, outDataLen, (int)cdmidecryptor->mediaType, cdmidecryptor->player,
+						e.get(), nullptr, false, drmRequestId);
 		}else{
 			cdmidecryptor->drmSession =
 				cdmidecryptor->sessionManager->createDrmSession(responseCode, err,
 						reinterpret_cast<const char *>(systemId), eMEDIAFORMAT_DASH,
 						reinterpret_cast<const unsigned char *>(mapInfo.data),
-						mapInfo.size, (int)cdmidecryptor->mediaType, cdmidecryptor->player, e.get(), nullptr, false);
+						mapInfo.size, (int)cdmidecryptor->mediaType, cdmidecryptor->player,
+						e.get(), nullptr, false, drmRequestId);
 		}
+		const auto drmRequestUs = std::chrono::duration_cast<std::chrono::microseconds>(
+				std::chrono::steady_clock::now() - drmRequestStart).count();
+		MW_LOG_INFO("DRM_TIMING stage=gst_drm_session_ready elapsed_us=%lld result=%s"
+				" response_code=%d error_code=%d session_slot=%d drm_request_id=%llu"
+				" session_request_id=%llu thread_id=%llu",
+				static_cast<long long>(drmRequestUs),
+				cdmidecryptor->drmSession ? "ready" : "failed", responseCode, err,
+				cdmidecryptor->drmSession ? cdmidecryptor->drmSession->getDrmSessionSlot() : -1,
+				static_cast<unsigned long long>(drmRequestId),
+				static_cast<unsigned long long>(cdmidecryptor->drmSession ?
+						cdmidecryptor->drmSession->getDrmRequestId() : 0),
+				static_cast<unsigned long long>(DrmTiming::CurrentThreadId()));
 		if(err != -1)
                 {
+			const auto failureCallbackStart = std::chrono::steady_clock::now();
                        cdmidecryptor->sessionManager->setfailureCb(e.get(),err);
+			const auto failureCallbackUs = std::chrono::duration_cast<std::chrono::microseconds>(
+					std::chrono::steady_clock::now() - failureCallbackStart).count();
+			MW_LOG_INFO("DRM_TIMING stage=host_set_failure_callback elapsed_us=%lld"
+					" drm_request_id=%llu thread_id=%llu",
+					static_cast<long long>(failureCallbackUs),
+					static_cast<unsigned long long>(drmRequestId),
+					static_cast<unsigned long long>(DrmTiming::CurrentThreadId()));
                 }
 		if (NULL == cdmidecryptor->drmSession)
 		{
@@ -961,7 +1065,15 @@ static gboolean gst_cdmidecryptor_sink_event(GstBaseTransform * trans,
 		 */
 		if(SessionMgrState::eSESSIONMGR_ACTIVE == cdmidecryptor->sessionManager->getSessionMgrState())
 		{
+			const auto errorCallbackStart = std::chrono::steady_clock::now();
 			cdmidecryptor->sessionManager->laprofileErrorCb(e.get());
+			const auto errorCallbackUs = std::chrono::duration_cast<std::chrono::microseconds>(
+					std::chrono::steady_clock::now() - errorCallbackStart).count();
+			MW_LOG_INFO("DRM_TIMING stage=host_la_profile_error_callback elapsed_us=%lld"
+					" drm_request_id=%llu thread_id=%llu",
+					static_cast<long long>(errorCallbackUs),
+					static_cast<unsigned long long>(drmRequestId),
+					static_cast<unsigned long long>(DrmTiming::CurrentThreadId()));
 			GST_ERROR_OBJECT(cdmidecryptor,"Failed to create DRM Session\n");
 		}
 			result = TRUE;
@@ -969,7 +1081,15 @@ static gboolean gst_cdmidecryptor_sink_event(GstBaseTransform * trans,
 	else
 		{
 			cdmidecryptor->streamReceived = TRUE;
+		const auto profileEndStart = std::chrono::steady_clock::now();
 			cdmidecryptor->sessionManager->laprofileEndCb(cdmidecryptor->mediaType);
+		const auto profileEndUs = std::chrono::duration_cast<std::chrono::microseconds>(
+				std::chrono::steady_clock::now() - profileEndStart).count();
+		MW_LOG_INFO("DRM_TIMING stage=host_la_profile_end_callback elapsed_us=%lld"
+				" drm_request_id=%llu thread_id=%llu",
+				static_cast<long long>(profileEndUs),
+				static_cast<unsigned long long>(drmRequestId),
+				static_cast<unsigned long long>(DrmTiming::CurrentThreadId()));
 			if (!cdmidecryptor->firstsegprocessed)
 			{
 

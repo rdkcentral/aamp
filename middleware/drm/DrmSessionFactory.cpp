@@ -34,6 +34,12 @@
  */
 DrmSession* DrmSessionFactory::GetDrmSession(DrmHelperPtr drmHelper, DrmCallbacks *drmCallbacks)
 {
+	return GetDrmSession(drmHelper, drmCallbacks, DrmTiming::CurrentRequestId());
+}
+
+DrmSession* DrmSessionFactory::GetDrmSession(DrmHelperPtr drmHelper, DrmCallbacks *drmCallbacks,
+		DrmTiming::RequestId drmRequestId)
+{
 	const std::string systemId = drmHelper->ocdmSystemId();
 
 #if defined (USE_OPENCDM_ADAPTER)
@@ -47,12 +53,12 @@ DrmSession* DrmSessionFactory::GetDrmSession(DrmHelperPtr drmHelper, DrmCallback
 		else
 #endif
 		{
-			return new OCDMBasicSessionAdapter(drmHelper, drmCallbacks);
+			return new OCDMBasicSessionAdapter(drmHelper, drmCallbacks, drmRequestId);
 		}
 	}
 	else
 	{
-		return new OCDMGSTSessionAdapter(drmHelper, drmCallbacks);
+		return new OCDMGSTSessionAdapter(drmHelper, drmCallbacks, drmRequestId);
 	}
 #else // No form of OCDM support. Attempt to fallback to hardcoded session classes
     if (systemId == CLEAR_KEY_SYSTEM_STRING)

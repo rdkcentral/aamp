@@ -29,7 +29,11 @@
 /**
  * @brief Constructor for DrmSession.
  */
-DrmSession::DrmSession(const string &keySystem) : m_keySystem(keySystem),m_OutputProtectionEnabled(false)
+DrmSession::DrmSession(const string &keySystem, DrmTiming::RequestId drmRequestId) :
+		m_keySystem(keySystem),
+		mDrmRequestId(drmRequestId),
+		mDrmSessionSlot(-1),
+		m_OutputProtectionEnabled(false)
 		, mContentSecurityManagerSession()
 		, mLifecycleMutex()
 		, mLifecycleCV()

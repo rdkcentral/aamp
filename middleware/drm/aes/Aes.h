@@ -33,6 +33,8 @@
 #include <functional>
 #include <DrmInfo.h>
 #include <thread>
+#include <atomic>
+#include "DrmTiming.h"
 
 #define MAX_LICENSE_ACQ_WAIT_TIME 12000                         /**< 12 secs Increase from 10 to 12 sec */
 
@@ -137,7 +139,8 @@ public:
 	 * @param[in] timeInMs timeout
 	 * @param[out] err error on failure
 	 */
-	void WaitForKeyAcquireCompleteUnlocked(int timeInMs, DrmReturn &err, std::unique_lock<std::mutex>& lock );
+	void WaitForKeyAcquireCompleteUnlocked(int timeInMs, DrmReturn &err,
+			std::unique_lock<std::mutex>& lock, const char* waitStage);
 	/**
 	 * @fn AesDec
 	 * 
@@ -217,6 +220,8 @@ private:
 	std::string mDrmUrl;
 	int mCurlInstance;
 	int mAcquireKeyWaitTime;
+	std::atomic<DrmTiming::RequestId> mDrmRequestId;
+	std::atomic<bool> mFirstDecryptLogged;
 	std::thread licenseAcquisitionThreadId;
 };
 

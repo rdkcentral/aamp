@@ -24,6 +24,8 @@
 
 #include "OcdmBasicSessionAdapter.h"
 #include "PlayerLogManager.h"
+#include "DrmTiming.h"
+#include <chrono>
 
 int OCDMBasicSessionAdapter::decrypt(const uint8_t *f_pbIV, uint32_t f_cbIV, const uint8_t *payloadData,
 										 uint32_t payloadDataSize, uint8_t **ppOpaqueData)
@@ -53,12 +55,24 @@ int OCDMBasicSessionAdapter::decrypt(const uint8_t *f_pbIV, uint32_t f_cbIV, con
 	EncryptionScheme encScheme = AesCtr_Cenc;
 	EncryptionPattern pattern = {0};
 	/* CID:313823 - Waiting while holding a lock, got detected due to usage of external API. It may be replaced if approach is redesigned in future */
+	const auto apiStart = std::chrono::steady_clock::now();
 	int retvalue = opencdm_session_decrypt(m_pOpenCDMSession,
 										   dataToSend,
 										   sizeToSend,
 										   encScheme, pattern,
 										   f_pbIV, f_cbIV,
 										   m_keyId.data(), m_keyId.size(), 0 );
+	if (MarkFirstDecryptApiCall())
+	{
+		const auto apiUs = std::chrono::duration_cast<std::chrono::microseconds>(
+				std::chrono::steady_clock::now() - apiStart).count();
+		MW_LOG_INFO("DRM_TIMING stage=opencdm_first_decrypt_api elapsed_us=%lld"
+				" api=opencdm_session_decrypt result=%d session_slot=%d"
+				" drm_request_id=%llu thread_id=%llu",
+				static_cast<long long>(apiUs), retvalue, mDrmSessionSlot,
+				static_cast<unsigned long long>(mDrmRequestId),
+				static_cast<unsigned long long>(DrmTiming::CurrentThreadId()));
+	}
 	if (retvalue != 0)
 	{
 		if (m_drmHelper->getMemorySystem() != nullptr)

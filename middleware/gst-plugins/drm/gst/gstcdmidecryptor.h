@@ -47,6 +47,8 @@ struct _GstCDMIDecryptor
     GstBaseTransform                base_cdmidecryptor;
     class DrmSessionManager*    sessionManager;
     class DrmSession*           drmSession;
+    guint64                         drmRequestId;
+    gboolean                        firstDecryptLogged;
     class DrmCallbacks *     player;
     gboolean                        streamReceived;
     gboolean                        canWait;

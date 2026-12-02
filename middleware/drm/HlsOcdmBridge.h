@@ -39,6 +39,7 @@ class HlsOcdmBridge : public HlsDrmBase
 	const DrmInfo* m_drmInfo;
 	DrmSession* m_drmSession;
 	std::mutex m_Mutex;
+	bool mFirstDecryptLogged;
 public:
 	HlsOcdmBridge(DrmSession * DrmSession);
 

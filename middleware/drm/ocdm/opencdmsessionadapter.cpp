@@ -39,9 +39,11 @@
 #include <unistd.h>
 #include <sys/syscall.h>
 #include "PlayerLogManager.h"
+#include "DrmTiming.h"
 
 #include <sys/time.h>
 #include <set>
+#include <chrono>
 #define LICENSE_RENEWAL_MESSAGE_TYPE "1"
 
 /**
@@ -49,7 +51,13 @@
  * @brief OCDMSessionAdapter constructor
  */
 OCDMSessionAdapter::OCDMSessionAdapter(DrmHelperPtr drmHelper, DrmCallbacks *callbacks) :
-		DrmSession(drmHelper->ocdmSystemId()),
+		OCDMSessionAdapter(drmHelper, callbacks, DrmTiming::CurrentRequestId())
+{
+}
+
+OCDMSessionAdapter::OCDMSessionAdapter(DrmHelperPtr drmHelper, DrmCallbacks *callbacks,
+		DrmTiming::RequestId drmRequestId) :
+		DrmSession(drmHelper->ocdmSystemId(), drmRequestId),
 		m_eKeyState(KEY_INIT),
 		m_pOpenCDMSystem(NULL),
 		m_pOpenCDMSession(NULL),
@@ -57,7 +65,6 @@ OCDMSessionAdapter::OCDMSessionAdapter(DrmHelperPtr drmHelper, DrmCallbacks *cal
 		decryptMutex(),
 		m_sessionID(),
 		m_challenge(),
-		timeBeforeCallback(0),
 		m_challengeReady(),
 		m_challengeSize(0),
 		m_keyStatus(InternalError),
@@ -86,14 +93,24 @@ OCDMSessionAdapter::OCDMSessionAdapter(DrmHelperPtr drmHelper, DrmCallbacks *cal
 
 void OCDMSessionAdapter::initDRMSystem()
 {
+	DrmTiming::RequestScope requestScope(mDrmRequestId);
 	std::lock_guard<std::mutex> guard(decryptMutex);
 	MW_LOG_WARN("initDRMSystem :: enter ");
 	if (m_pOpenCDMSystem == nullptr) {
+		const auto start = std::chrono::steady_clock::now();
 #ifdef USE_THUNDER_OCDM_API_0_2
 		m_pOpenCDMSystem = opencdm_create_system(m_keySystem.c_str());
 #else
 		m_pOpenCDMSystem = opencdm_create_system();
 #endif
+		const auto elapsedUs = std::chrono::duration_cast<std::chrono::microseconds>(
+				std::chrono::steady_clock::now() - start).count();
+		MW_LOG_INFO("DRM_TIMING stage=opencdm_create_system elapsed_us=%lld result=%d session_slot=%d"
+				" drm_request_id=%llu thread_id=%llu",
+				static_cast<long long>(elapsedUs), m_pOpenCDMSystem != nullptr,
+				mDrmSessionSlot,
+				static_cast<unsigned long long>(mDrmRequestId),
+				static_cast<unsigned long long>(DrmTiming::CurrentThreadId()));
 		if (m_pOpenCDMSystem == nullptr) {
 			MW_LOG_ERR("opencdm_create_system() FAILED");
 		}
@@ -120,6 +137,7 @@ OCDMSessionAdapter::~OCDMSessionAdapter()
 void OCDMSessionAdapter::generateDRMSession(const uint8_t *f_pbInitData,
 		uint32_t f_cbInitData, std::string &customData)
 {
+	DrmTiming::RequestScope requestScope(mDrmRequestId);
 	MW_LOG_INFO("at %p, with %p, %p", this , m_pOpenCDMSystem, m_pOpenCDMSession);
 
 	std::lock_guard<std::mutex> guard(decryptMutex);
@@ -131,16 +149,26 @@ void OCDMSessionAdapter::generateDRMSession(const uint8_t *f_pbInitData,
 	else
 	{
 		memset(&m_OCDMSessionCallbacks, 0, sizeof(m_OCDMSessionCallbacks));
-		timeBeforeCallback = GetCurrentTimeMS();
 		m_OCDMSessionCallbacks.process_challenge_callback = [](OpenCDMSession* session, void* userData, const char destUrl[], const uint8_t challenge[], const uint16_t challengeSize) {
 			OCDMSessionAdapter* userSession = reinterpret_cast<OCDMSessionAdapter*>(userData);
-			userSession->timeBeforeCallback = ((GetCurrentTimeMS())-(userSession->timeBeforeCallback));
-			MW_LOG_WARN( "Duration for process_challenge_callback %lld",(userSession->timeBeforeCallback));
+			DrmTiming::RequestScope requestScope(userSession->mDrmRequestId);
+			const auto callbackElapsedUs = std::chrono::duration_cast<std::chrono::microseconds>(
+					std::chrono::steady_clock::now().time_since_epoch()).count() -
+					userSession->mConstructSessionStartNs.load(std::memory_order_relaxed) / 1000;
+			MW_LOG_INFO("DRM_TIMING stage=opencdm_challenge_callback_from_construct_start elapsed_us=%lld"
+					" session_slot=%d drm_request_id=%llu thread_id=%llu",
+					static_cast<long long>(callbackElapsedUs),
+					userSession->mDrmSessionSlot,
+					static_cast<unsigned long long>(userSession->mDrmRequestId),
+					static_cast<unsigned long long>(DrmTiming::CurrentThreadId()));
+			MW_LOG_WARN("Duration for process_challenge_callback %lld",
+					static_cast<long long>(callbackElapsedUs / 1000));
 			userSession->processOCDMChallenge(destUrl, challenge, challengeSize);
 		};
 
 		m_OCDMSessionCallbacks.key_update_callback = [](OpenCDMSession* session, void* userData, const uint8_t key[], const uint8_t keySize) {
 			OCDMSessionAdapter* userSession = reinterpret_cast<OCDMSessionAdapter*>(userData);
+			DrmTiming::RequestScope requestScope(userSession->mDrmRequestId);
 			userSession->keyUpdateOCDM(key, keySize);
 		};
 
@@ -149,11 +177,17 @@ void OCDMSessionAdapter::generateDRMSession(const uint8_t *f_pbInitData,
 
 		m_OCDMSessionCallbacks.keys_updated_callback = [](const OpenCDMSession* session, void* userData) {
 			OCDMSessionAdapter* userSession = reinterpret_cast<OCDMSessionAdapter*>(userData);
+			DrmTiming::RequestScope requestScope(userSession->mDrmRequestId);
 			userSession->keysUpdatedOCDM();
 		};
 		const unsigned char *customDataMessage = customData.empty() ? nullptr:reinterpret_cast<const unsigned char *>(customData.c_str()) ;
 		const uint16_t customDataMessageLength = customData.length();
 		MW_LOG_INFO("data length : %d: ", customDataMessageLength);
+		const auto constructStart = std::chrono::steady_clock::now();
+		mConstructSessionStartNs.store(
+				std::chrono::duration_cast<std::chrono::nanoseconds>(
+						constructStart.time_since_epoch()).count(),
+				std::memory_order_relaxed);
 #ifdef USE_THUNDER_OCDM_API_0_2
 	OpenCDMError ocdmRet = opencdm_construct_session(m_pOpenCDMSystem, LicenseType::Temporary, "cenc",
 #else
@@ -164,6 +198,14 @@ void OCDMSessionAdapter::generateDRMSession(const uint8_t *f_pbInitData,
 				  &m_OCDMSessionCallbacks,
 				  static_cast<void*>(this),
 				  &m_pOpenCDMSession);
+		const auto constructUs = std::chrono::duration_cast<std::chrono::microseconds>(
+				std::chrono::steady_clock::now() - constructStart).count();
+		MW_LOG_INFO("DRM_TIMING stage=opencdm_construct_session elapsed_us=%lld result=%d session_slot=%d"
+				" drm_request_id=%llu thread_id=%llu",
+				static_cast<long long>(constructUs), static_cast<int>(ocdmRet),
+				mDrmSessionSlot,
+				static_cast<unsigned long long>(mDrmRequestId),
+				static_cast<unsigned long long>(DrmTiming::CurrentThreadId()));
 		if (ocdmRet != ERROR_NONE)
 		{
 			MW_LOG_ERR("Error constructing OCDM session. OCDM err=0x%x", ocdmRet);
@@ -174,6 +216,7 @@ void OCDMSessionAdapter::generateDRMSession(const uint8_t *f_pbInitData,
 
 
 void OCDMSessionAdapter::processOCDMChallenge(const char destUrl[], const uint8_t challenge[], const uint16_t challengeSize) {
+	DrmTiming::RequestScope requestScope(mDrmRequestId);
 
 	MW_LOG_INFO("at %p, with %p, %p", this , m_pOpenCDMSystem, m_pOpenCDMSession);
 
@@ -191,7 +234,16 @@ void OCDMSessionAdapter::processOCDMChallenge(const char destUrl[], const uint8_
 
 		if (m_drmCallbacks)
 		{
+			const auto callbackStart = std::chrono::steady_clock::now();
 			m_drmCallbacks->Individualization(challengeData.substr(delimiterPos + delimiter.length()));
+			const auto callbackUs = std::chrono::duration_cast<std::chrono::microseconds>(
+					std::chrono::steady_clock::now() - callbackStart).count();
+			MW_LOG_INFO("DRM_TIMING stage=host_individualization_callback elapsed_us=%lld session_slot=%d"
+					" drm_request_id=%llu thread_id=%llu",
+					static_cast<long long>(callbackUs),
+					static_cast<int>(mDrmSessionSlot),
+					static_cast<unsigned long long>(mDrmRequestId),
+					static_cast<unsigned long long>(DrmTiming::CurrentThreadId()));
 		}
 	}
 	else
@@ -204,16 +256,34 @@ void OCDMSessionAdapter::processOCDMChallenge(const char destUrl[], const uint8_
 		MW_LOG_WARN("processOCDMChallenge destUrl = %s (default value used as drm server)", m_destUrl.c_str());
 
 		m_challengeReady.signal();
+		MW_LOG_INFO("DRM_TIMING stage=opencdm_challenge_ready session_slot=%d"
+				" drm_request_id=%llu thread_id=%llu",
+				mDrmSessionSlot,
+				static_cast<unsigned long long>(mDrmRequestId),
+				static_cast<unsigned long long>(DrmTiming::CurrentThreadId()));
 	}
 
 	if(messageType == LICENSE_RENEWAL_MESSAGE_TYPE)
 	{
 		if (m_drmCallbacks)
+		{
+			const auto callbackStart = std::chrono::steady_clock::now();
 			m_drmCallbacks->LicenseRenewal(m_drmHelper,static_cast<DrmSession*> (this));
+			const auto callbackUs = std::chrono::duration_cast<std::chrono::microseconds>(
+					std::chrono::steady_clock::now() - callbackStart).count();
+			MW_LOG_INFO("DRM_TIMING stage=host_license_renewal_callback elapsed_us=%lld session_slot=%d"
+					" drm_request_id=%llu thread_id=%llu",
+					static_cast<long long>(callbackUs),
+					mDrmSessionSlot,
+					static_cast<unsigned long long>(mDrmRequestId),
+					static_cast<unsigned long long>(DrmTiming::CurrentThreadId()));
+		}
 	}
 }
 
 void OCDMSessionAdapter::keyUpdateOCDM(const uint8_t key[], const uint8_t keySize) {
+	DrmTiming::RequestScope requestScope(mDrmRequestId);
+	const auto callbackStart = std::chrono::steady_clock::now();
 	MW_LOG_INFO("at %p, with %p, %p", this , m_pOpenCDMSystem, m_pOpenCDMSession);
 	// Validate input parameters
 	if (key != nullptr && keySize > 0)
@@ -223,7 +293,15 @@ void OCDMSessionAdapter::keyUpdateOCDM(const uint8_t key[], const uint8_t keySiz
 
 		if (m_pOpenCDMSession)
 		{
+			const auto statusStart = std::chrono::steady_clock::now();
 			m_keyStatus = opencdm_session_status(m_pOpenCDMSession, key, keySize);
+			const auto statusUs = std::chrono::duration_cast<std::chrono::microseconds>(
+					std::chrono::steady_clock::now() - statusStart).count();
+			MW_LOG_INFO("DRM_TIMING stage=opencdm_key_update_status elapsed_us=%lld"
+					" session_slot=%d drm_request_id=%llu thread_id=%llu",
+					static_cast<long long>(statusUs), mDrmSessionSlot,
+					static_cast<unsigned long long>(mDrmRequestId),
+					static_cast<unsigned long long>(DrmTiming::CurrentThreadId()));
 			m_keyStateIndeterminate = false;
 		}
 		else
@@ -243,22 +321,47 @@ void OCDMSessionAdapter::keyUpdateOCDM(const uint8_t key[], const uint8_t keySiz
 			}
 		}
 	}
+	const auto callbackUs = std::chrono::duration_cast<std::chrono::microseconds>(
+			std::chrono::steady_clock::now() - callbackStart).count();
+	MW_LOG_INFO("DRM_TIMING stage=opencdm_key_update_callback elapsed_us=%lld key_size=%u session_slot=%d"
+			" drm_request_id=%llu thread_id=%llu",
+			static_cast<long long>(callbackUs), keySize,
+			mDrmSessionSlot,
+			static_cast<unsigned long long>(mDrmRequestId),
+			static_cast<unsigned long long>(DrmTiming::CurrentThreadId()));
 }
 
 void OCDMSessionAdapter::keysUpdatedOCDM() {
+	DrmTiming::RequestScope requestScope(mDrmRequestId);
 	MW_LOG_INFO("at %p, with %p, %p", this , m_pOpenCDMSystem, m_pOpenCDMSession);
 	m_keyStatusReady.signal();
+	MW_LOG_INFO("DRM_TIMING stage=opencdm_keys_updated_callback session_slot=%d"
+			" drm_request_id=%llu thread_id=%llu",
+			mDrmSessionSlot,
+			static_cast<unsigned long long>(mDrmRequestId),
+			static_cast<unsigned long long>(DrmTiming::CurrentThreadId()));
 }
 
 
 DrmData * OCDMSessionAdapter::generateKeyRequest(string& destinationURL, uint32_t timeout)
 {
+	DrmTiming::RequestScope requestScope(mDrmRequestId);
 	MW_LOG_INFO("at %p, with %p, %p", this , m_pOpenCDMSystem, m_pOpenCDMSession);
 	DrmData * result = NULL;
 
 	m_eKeyState = KEY_ERROR;
 
-	if (m_challengeReady.wait(timeout) == true) {
+	const auto waitStart = std::chrono::steady_clock::now();
+	const bool challengeReady = m_challengeReady.wait(timeout);
+	const auto waitUs = std::chrono::duration_cast<std::chrono::microseconds>(
+			std::chrono::steady_clock::now() - waitStart).count();
+	MW_LOG_INFO("DRM_TIMING stage=opencdm_challenge_wait elapsed_us=%lld result=%s timeout_ms=%u"
+			" session_slot=%d drm_request_id=%llu thread_id=%llu",
+			static_cast<long long>(waitUs), challengeReady ? "ready" : "timeout", timeout,
+			mDrmSessionSlot,
+			static_cast<unsigned long long>(mDrmRequestId),
+			static_cast<unsigned long long>(DrmTiming::CurrentThreadId()));
+	if (challengeReady) {
 		if (m_challenge.empty() != true) {
 			std::string delimiter (":Type:");
 			std::string requestType (m_challenge.substr(0, m_challenge.find(delimiter)));
@@ -283,6 +386,8 @@ DrmData * OCDMSessionAdapter::generateKeyRequest(string& destinationURL, uint32_
 
 int OCDMSessionAdapter::processDRMKey(DrmData* key, uint32_t timeout)
 {
+	DrmTiming::RequestScope requestScope(mDrmRequestId);
+	const auto processStart = std::chrono::steady_clock::now();
 	MW_LOG_INFO("at %p, with %p, %p", this , m_pOpenCDMSystem, m_pOpenCDMSession);
 	int retValue = -1;
 	const uint8_t* keyMessage = NULL;
@@ -299,7 +404,16 @@ int OCDMSessionAdapter::processDRMKey(DrmData* key, uint32_t timeout)
 	if (keyMessage)
 	{
 		MW_LOG_INFO("Calling opencdm_session_update, key length=%u", keyMessageLength);
+		const auto updateStart = std::chrono::steady_clock::now();
 		status = opencdm_session_update(m_pOpenCDMSession, keyMessage, keyMessageLength);
+		const auto updateUs = std::chrono::duration_cast<std::chrono::microseconds>(
+				std::chrono::steady_clock::now() - updateStart).count();
+		MW_LOG_INFO("DRM_TIMING stage=opencdm_session_update elapsed_us=%lld result=%d session_slot=%d"
+				" drm_request_id=%llu thread_id=%llu",
+				static_cast<long long>(updateUs), static_cast<int>(status),
+				mDrmSessionSlot,
+				static_cast<unsigned long long>(mDrmRequestId),
+				static_cast<unsigned long long>(DrmTiming::CurrentThreadId()));
 	}
 	else
 	{
@@ -310,12 +424,30 @@ int OCDMSessionAdapter::processDRMKey(DrmData* key, uint32_t timeout)
 	}
 
 	if (status == OpenCDMError::ERROR_NONE) {
-		if (m_keyStatusReady.wait(timeout) == true) {
+		const auto waitStart = std::chrono::steady_clock::now();
+		const bool keyStatusReady = m_keyStatusReady.wait(timeout);
+		const auto waitUs = std::chrono::duration_cast<std::chrono::microseconds>(
+				std::chrono::steady_clock::now() - waitStart).count();
+		MW_LOG_INFO("DRM_TIMING stage=opencdm_key_status_wait elapsed_us=%lld result=%s timeout_ms=%u"
+				" session_slot=%d drm_request_id=%llu thread_id=%llu",
+				static_cast<long long>(waitUs), keyStatusReady ? "ready" : "timeout", timeout,
+				mDrmSessionSlot,
+				static_cast<unsigned long long>(mDrmRequestId),
+				static_cast<unsigned long long>(DrmTiming::CurrentThreadId()));
+		if (keyStatusReady) {
 			MW_LOG_WARN("Key Status updated");
 		}
 		// The key could be signalled ready before the session is even created, so we need to check we didn't miss it
 		if (m_keyStateIndeterminate) {
+			const auto statusStart = std::chrono::steady_clock::now();
 			m_keyStatus = opencdm_session_status(m_pOpenCDMSession, m_keyStored.data(), m_keyStored.size());
+			const auto statusUs = std::chrono::duration_cast<std::chrono::microseconds>(
+					std::chrono::steady_clock::now() - statusStart).count();
+			MW_LOG_INFO("DRM_TIMING stage=opencdm_early_key_status elapsed_us=%lld"
+					" session_slot=%d drm_request_id=%llu thread_id=%llu",
+					static_cast<long long>(statusUs), mDrmSessionSlot,
+					static_cast<unsigned long long>(mDrmRequestId),
+					static_cast<unsigned long long>(DrmTiming::CurrentThreadId()));
 			m_keyStateIndeterminate = false;
 			MW_LOG_WARN("Key arrived early, new state is %d", m_keyStatus);
 		}
@@ -384,19 +516,44 @@ int OCDMSessionAdapter::processDRMKey(DrmData* key, uint32_t timeout)
 		}
 	}
 	m_keyStatusWait.signal();
+	const auto processUs = std::chrono::duration_cast<std::chrono::microseconds>(
+			std::chrono::steady_clock::now() - processStart).count();
+	MW_LOG_INFO("DRM_TIMING stage=opencdm_process_drm_key elapsed_us=%lld result=%d key_state=%d"
+			" session_slot=%d drm_request_id=%llu thread_id=%llu",
+			static_cast<long long>(processUs), retValue, m_eKeyState,
+			mDrmSessionSlot,
+			static_cast<unsigned long long>(mDrmRequestId),
+			static_cast<unsigned long long>(DrmTiming::CurrentThreadId()));
 	return retValue;
 }
 
 
 bool OCDMSessionAdapter::waitForState(KeyState state, const uint32_t timeout)
 {
+	DrmTiming::RequestScope requestScope(mDrmRequestId);
 	if (m_eKeyState == state) {
+		MW_LOG_INFO("DRM_TIMING stage=opencdm_wait_for_state elapsed_us=0 result=ready"
+				" expected_state=%d session_slot=%d drm_request_id=%llu thread_id=%llu",
+				state, mDrmSessionSlot, static_cast<unsigned long long>(mDrmRequestId),
+				static_cast<unsigned long long>(DrmTiming::CurrentThreadId()));
 		return true;
 	}
-	if (!m_keyStatusWait.wait(timeout)) {
+	const auto waitStart = std::chrono::steady_clock::now();
+	const bool signaled = m_keyStatusWait.wait(timeout);
+	const auto waitUs = std::chrono::duration_cast<std::chrono::microseconds>(
+			std::chrono::steady_clock::now() - waitStart).count();
+	const bool ready = signaled && m_eKeyState == state;
+	MW_LOG_INFO("DRM_TIMING stage=opencdm_wait_for_state elapsed_us=%lld result=%s"
+			" expected_state=%d actual_state=%d timeout_ms=%u session_slot=%d"
+			" drm_request_id=%llu thread_id=%llu",
+			static_cast<long long>(waitUs), ready ? "ready" : (signaled ? "state_mismatch" : "timeout"),
+			state, m_eKeyState, timeout, mDrmSessionSlot,
+			static_cast<unsigned long long>(mDrmRequestId),
+			static_cast<unsigned long long>(DrmTiming::CurrentThreadId()));
+	if (!signaled) {
 		return false;
 	}
-	return m_eKeyState == state;
+	return ready;
 }
 
 

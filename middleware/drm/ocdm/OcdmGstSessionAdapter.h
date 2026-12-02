@@ -38,7 +38,12 @@ class OCDMGSTSessionAdapter : public OCDMSessionAdapter
 {
         void ExtractSEI( GstBuffer *buffer);
 public:
-	OCDMGSTSessionAdapter(DrmHelperPtr drmHelper,  DrmCallbacks *drmCallbacks) : OCDMSessionAdapter(drmHelper, drmCallbacks)
+	OCDMGSTSessionAdapter(DrmHelperPtr drmHelper, DrmCallbacks *drmCallbacks) :
+		OCDMGSTSessionAdapter(drmHelper, drmCallbacks, DrmTiming::CurrentRequestId())
+	{}
+	OCDMGSTSessionAdapter(DrmHelperPtr drmHelper, DrmCallbacks *drmCallbacks,
+			DrmTiming::RequestId drmRequestId) :
+                OCDMSessionAdapter(drmHelper, drmCallbacks, drmRequestId)
 , OCDMGSTSessionDecrypt(nullptr)
 	{
                 const char* ocdmgstsessiondecrypt = "opencdm_gstreamer_session_decrypt_buffer";

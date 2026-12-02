@@ -37,6 +37,7 @@
 #include "ContentSecurityManagerSession.h"
 
 #include <functional>
+#include <cstdint>
 
 
 #define VIDEO_SESSION 0
@@ -159,6 +160,9 @@ private:
 	SessionMgrState sessionMgrState;
 	std::mutex accessTokenMutex;
 	std::mutex mDrmSessionLock;
+	DrmTiming::RequestId mDrmSessionLockOwnerRequestId;
+	std::string mDrmSessionLockOwnerOperation;
+	std::uint64_t mDrmSessionLockOwnerThreadId;
 	bool mEnableAccessAttributes;
 	int mMaxDRMSessions;
 	std::function<void(uint32_t, uint32_t, const std::string&)> mPlayerSendWatermarkSessionUpdateEventCB;
@@ -288,6 +292,12 @@ public:
 			const unsigned char * initDataPtr, uint16_t dataLength, int streamType,
 			DrmCallbacks* player, void *ptr, const unsigned char *contentMetadata = nullptr, 
 	                	bool isPrimarySession = false );
+	DrmSession * createDrmSession(int &responseCode, int &err, const char* systemId,
+			MediaFormat mediaFormat, const unsigned char * initDataPtr, uint16_t dataLength,
+			int streamType, DrmCallbacks* player, void *ptr,
+			const unsigned char *contentMetadata, bool isPrimarySession,
+			DrmTiming::RequestId drmRequestId);
+	DrmTiming::RequestId createDrmRequestId();
 	/**
 	 * @fn createDrmSession
 	 * @return drmSession
@@ -396,7 +406,9 @@ public:
 	 * @fn getDrmSession
 	 * @return index to the selected drmSessionContext which has been selected
 	 */
-	KeyState getDrmSession(int &err, DrmHelperPtr drmHelper, int &selectedSlot, DrmCallbacks* Instance, bool isPrimarySession = false );
+	KeyState getDrmSession(int &err, DrmHelperPtr drmHelper, int &selectedSlot,
+			DrmCallbacks* Instance, DrmTiming::RequestId drmRequestId,
+			bool isPrimarySession = false );
 	/**
 	 * @fn getSlotIdForSession
 	 * @return index to the session slot for selected drmSessionContext 
@@ -409,7 +421,8 @@ public:
 	/**
 	 * @fn initializeDrmSession
 	 */
-	KeyState initializeDrmSession(DrmHelperPtr drmHelper, int sessionSlot,  int &err );
+	KeyState initializeDrmSession(DrmHelperPtr drmHelper, int sessionSlot, int &err,
+			DrmTiming::RequestId drmRequestId );
 	/**
 	 * @fn notifyCleanup
 	 */
