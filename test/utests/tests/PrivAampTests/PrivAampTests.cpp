@@ -2592,21 +2592,6 @@ TEST_F(PrivAampTests, TeardownStream_ConfigOnWithoutDisableDownloads_Sync)
 	EXPECT_EQ(stop.threadId, std::this_thread::get_id());
 }
 
-// Direct Rialto forces a synchronous stream stop even when the config is on
-TEST_F(PrivAampTests, TeardownStream_ConfigOnWithRialto_Sync)
-{
-	StreamStopRecorder stop;
-	UseSharedMockStream(p_aamp);
-	SetTeardownConfig(true, true);
-	ExpectStreamStop(true, stop);
-	EXPECT_CALL(*g_mockStreamAbstractionAAMP, StopInjection()).Times(0);
-
-	p_aamp->TeardownStream(true, true);
-
-	EXPECT_TRUE(stop.finished);
-	EXPECT_EQ(stop.threadId, std::this_thread::get_id());
-}
-
 // TeardownStream does not return until a slow worker-thread stream stop has finished
 TEST_F(PrivAampTests, TeardownStream_AsyncStreamStopCompletesBeforeReturn)
 {

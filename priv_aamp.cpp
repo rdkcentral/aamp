@@ -7976,6 +7976,7 @@ void PrivateInstanceAAMP::Stop( bool isDestructing )
 	auto streamLockStopTime = NOW_STEADY_TS_MS;
 	auto licenseAquisitionLockStartTime = NOW_STEADY_TS_MS;
 	auto licenseAquisitionLockStopTime = NOW_STEADY_TS_MS;
+	unsigned int drmCleanupMs = 0; // total time spent in DRM cleanup steps of Stop()
 	// Stopping the playback, release all DRM context
 	if (mpStreamAbstractionAAMP)
 	{
@@ -7983,6 +7984,7 @@ void PrivateInstanceAAMP::Stop( bool isDestructing )
 		streamLockStopTime = NOW_STEADY_TS_MS;
 		if (mDRMLicenseManager)
 		{
+			auto drmPreparationStartTime = NOW_STEADY_TS_MS;
 			ReleaseDynamicDRMToUpdateWait();
 			mDRMLicenseManager->setLicenseRequestAbort(true);
 			// Reset the mFetchInstance in AampLicensePreFetcher as we are going to delete
@@ -7992,6 +7994,7 @@ void PrivateInstanceAAMP::Stop( bool isDestructing )
 			licenseAquisitionLockStartTime = NOW_STEADY_TS_MS;
 			mDRMLicenseManager->SetLicenseFetcher(nullptr);
 			licenseAquisitionLockStopTime = NOW_STEADY_TS_MS;
+			drmCleanupMs += (unsigned int)(NOW_STEADY_TS_MS - drmPreparationStartTime);
 		}
 		if (HasSidecarData())
 		{ // has sidecar data
