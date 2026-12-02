@@ -184,6 +184,10 @@ public:
 
 	/**
 	 * @fn AbortWaitForCachedFragmentInjected
+	 * @brief Releases every thread currently waiting in WaitForCachedFragmentInjected(), whoever the caller is.
+	 *        A waiter released while the cache is still full returns false, so only call this when
+	 *        stopping or tearing down. A thread that starts waiting after this call is not released;
+	 *        pass a cancel flag to WaitForCachedFragmentInjected() to cover that case.
 	 *
 	 * @return void
 	 */
@@ -372,9 +376,13 @@ public:
 
 	/**
 	 * @fn WaitForCachedFragmentInjected
+	 * @param timeoutMs - timeout in milliseconds. -1 for infinite wait
+	 * @param cancel - optional flag, checked under the track lock before and on each wake-up. Setting it does not
+	 *                 wake a waiter by itself: set it, then call AbortWaitForCachedFragmentInjected(). The wait
+	 *                 then ends whether it started before or after the abort.
 	 * @retval true if fragment injected, false on abort.
 	 */
-	bool WaitForCachedFragmentInjected(int timeoutMs = -1);
+	bool WaitForCachedFragmentInjected(int timeoutMs = -1, const std::atomic<bool> *cancel = nullptr);
 
 	/**
 	 * @fn AbortWaitForCachedAndFreeFragment
@@ -839,6 +847,7 @@ private:
 	std::mutex injectorStartMutex;  		/**< Mutex to protect injector start */
 	std::thread fragmentInjectorThreadID;  	/**< Fragment injector thread id*/
 	std::condition_variable fragmentInjected;	/**< Signaled after a fragment is injected*/
+	uint32_t fragmentInjectedWaitAbortCount{0};	/**< Incremented by AbortWaitForCachedFragmentInjected() to release current waiters, protected by mutex */
 	std::thread bufferMonitorThreadID;    	/**< Buffer Monitor thread id */
 	std::atomic_bool bufferMonitorStop{false};	/**< Set to request the Buffer Monitor thread to exit */
 	std::thread subtitleClockThreadID;    	/**< subtitle clock synchronisation thread id */

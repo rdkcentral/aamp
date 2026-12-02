@@ -639,7 +639,7 @@ bool MediaTrack::WaitForFreeFragmentAvailable( int timeoutMs)
 /**
  *  @brief Wait until a cached fragment is injected.
  */
-bool MediaTrack::WaitForCachedFragmentInjected(int timeoutMs)
+bool MediaTrack::WaitForCachedFragmentInjected(int timeoutMs, const std::atomic<bool> *cancel)
 {
 	bool ret = true;
 	if(abort)
@@ -649,19 +649,21 @@ bool MediaTrack::WaitForCachedFragmentInjected(int timeoutMs)
 	std::unique_lock<std::mutex> lock(mutex);
 	if (ret && (numberOfFragmentsCached == mCachedFragmentSize))
 	{
+		// AbortWaitForCachedFragmentInjected() releases waiters that are already waiting
+		const uint32_t abortCount = fragmentInjectedWaitAbortCount;
+		auto released = [this, abortCount, cancel] { // Predicate to avoid spurious wake ups
+			return numberOfFragmentsCached < mCachedFragmentSize || abort || fragmentInjectedWaitAbortCount != abortCount ||
+				(cancel && cancel->load());
+		};
 		if (timeoutMs >= 0)
 		{
 			AAMPLOG_DEBUG("[%s] waiting for fragmentInjected condition (timeout %dms)", name, timeoutMs);
-			fragmentInjected.wait_for(lock, std::chrono::milliseconds(timeoutMs), [this] { // Predicate to avoid spurious wake ups
-				return numberOfFragmentsCached < mCachedFragmentSize || abort;
-			});
+			fragmentInjected.wait_for(lock, std::chrono::milliseconds(timeoutMs), released);
 		}
 		else
 		{
 			AAMPLOG_DEBUG("[%s] waiting for fragmentInjected condition", name);
-			fragmentInjected.wait(lock, [this] { // Predicate to avoid spurious wake ups
-				return numberOfFragmentsCached < mCachedFragmentSize || abort;
-			});
+			fragmentInjected.wait(lock, released);
 			AAMPLOG_DEBUG("[%s] wait complete for fragmentInjected", name);
 		}
 		if (abort)
@@ -772,6 +774,7 @@ void MediaTrack::AbortWaitForCachedFragmentInjected()
 {
 	std::lock_guard<std::mutex> guard(mutex);
 	AAMPLOG_TRACE("[%s] signal fragmentInjected condition", name);
+	fragmentInjectedWaitAbortCount++;
 	fragmentInjected.notify_all();
 }
 
