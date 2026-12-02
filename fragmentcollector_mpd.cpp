@@ -7795,28 +7795,9 @@ void StreamAbstractionAAMP_MPD::StreamSelection( bool newTune, bool forceSpeedsC
 			AAMPLOG_MIL("StreamAbstractionAAMP_MPD: Media[%s] %s",
 				GetMediaTypeName(AampMediaType(i)), pMediaStreamContext->enabled?"enabled":"disabled");
 
-			if( aamp->IsLocalAAMPTsbFromConfig() && aamp->IsIframeExtractionEnabled())
+			if (i == eMEDIATYPE_VIDEO)
 			{
-				/** Fake the iframe track if AAMP TSB and i-frame extraction are enabled */
-				isIframeAdaptationAvailable = true;
-			}
-			else if (trickplayMode && aamp->IsVODIframeSynthesisEnabled() && pMediaStreamContext->enabled)
-			{
-				/** Fake iframe track availability when VOD synthesis is active.
-				    This sets mIsIframeTrackPresent = true and fires
-				    SendSupportedSpeedsChangedEvent so the player advertises trickplay speeds. */
-				isIframeAdaptationAvailable = true;
-			}
-
-			//Store the iframe track status in current period if there is any change
-			if (!ISCONFIGSET(eAAMPConfig_AudioOnlyPlayback) && (i == eMEDIATYPE_VIDEO) && (aamp->mIsIframeTrackPresent != isIframeAdaptationAvailable))
-			{
-				aamp->mIsIframeTrackPresent = isIframeAdaptationAvailable;
-				//Iframe tracks changed mid-stream, sent a playbackspeed changed event
-				if (!newTune || forceSpeedsChangedEvent)
-				{
-					aamp->SendSupportedSpeedsChangedEvent(aamp->mIsIframeTrackPresent);
-				}
+				UpdateTrickplaySupport(period, !newTune || forceSpeedsChangedEvent);
 			}
 		}
 
@@ -7884,6 +7865,71 @@ void StreamAbstractionAAMP_MPD::StreamSelection( bool newTune, bool forceSpeedsC
 		bitratelist.push_back(audioTrack.bandwidth);
 	}
 	aamp->mCMCDCollector->SetBitrates(eMEDIATYPE_AUDIO, std::move(bitratelist));
+}
+
+bool StreamAbstractionAAMP_MPD::HasVideoAdaptationSet(IPeriod *period) const
+{
+	bool found = false;
+	if (period && !ISCONFIGSET(eAAMPConfig_AudioOnlyPlayback))
+	{
+		for (IAdaptationSet *adaptationSet : period->GetAdaptationSets())
+		{
+			if (mMPDParseHelper->IsContentType(adaptationSet, eMEDIATYPE_VIDEO) &&
+				!IsIframeTrack(adaptationSet) &&
+				(GetDesiredVideoCodecIndex(adaptationSet) != -1))
+			{
+				found = true;
+				break;
+			}
+		}
+	}
+	return found;
+}
+
+bool StreamAbstractionAAMP_MPD::HasIframeAdaptationSet(IPeriod *period) const
+{
+	bool found = false;
+	if (period && !ISCONFIGSET(eAAMPConfig_AudioOnlyPlayback))
+	{
+		for (IAdaptationSet *adaptationSet : period->GetAdaptationSets())
+		{
+			if (mMPDParseHelper->IsContentType(adaptationSet, eMEDIATYPE_VIDEO) && IsIframeTrack(adaptationSet))
+			{
+				found = true;
+				break;
+			}
+		}
+	}
+	return found;
+}
+
+bool StreamAbstractionAAMP_MPD::IsTrickplaySupported(IPeriod *period) const
+{
+	bool supported = HasIframeAdaptationSet(period);
+	if (!supported)
+	{
+		// Local TSB extraction and VOD synthesis both derive iframes from the video track.
+		// Extraction needs an active local TSB, as in UseIframeTrack(). Keep the IsLocalAAMPTsb()
+		// check: a developer config (aamp.cfg) can force extraction on without TSB, and trick play
+		// would then be advertised but fail to select a track.
+		const bool derivesIframes = (aamp->IsLocalAAMPTsb() && aamp->IsIframeExtractionEnabled()) ||
+			aamp->IsVODIframeSynthesisEnabled();
+		supported = derivesIframes && HasVideoAdaptationSet(period);
+	}
+	return supported;
+}
+
+void StreamAbstractionAAMP_MPD::UpdateTrickplaySupport(IPeriod *period, bool notifyChange)
+{
+	const bool trickplaySupported = IsTrickplaySupported(period);
+	if (aamp->mIsIframeTrackPresent != trickplaySupported)
+	{
+		aamp->mIsIframeTrackPresent = trickplaySupported;
+		if (notifyChange)
+		{
+			aamp->SendSupportedSpeedsChangedEvent(aamp->mIsIframeTrackPresent);
+		}
+	}
 }
 
 
@@ -11394,6 +11440,12 @@ AAMPStatusType StreamAbstractionAAMP_MPD::UpdateMPD(bool init)
 					AAMPLOG_INFO("Got Manifest Updated . Continue with Fetcherloop");
 					// mCurrentPeriodIdx, mNumberOfPeriods based on mBasePeriodId
 					ret = IndexNewMPDDocument();
+					// A live to static transition (e.g. a finished recording) can enable VOD iframe synthesis
+					// without a change of period or adaptation sets, so StreamSelection() is not rerun
+					if ((ret == AAMPStatusType::eAAMPSTATUS_OK) && mUpdateManifestState)
+					{
+						UpdateTrickplaySupport(mCurrentPeriod, true);
+					}
 				}
 			}
 		}

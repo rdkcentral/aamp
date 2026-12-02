@@ -4479,6 +4479,64 @@ TEST_F(PrivAampTests,SendSupportedSpeedsChangedEventTest)
 	p_aamp->SendSupportedSpeedsChangedEvent(FALSE);
 }
 
+/**
+ * @brief Rates that are not trick play are never rejected, even without trickplay support.
+ *
+ * Oracle: normal play, pause and slow motion are not trick play, and progressive content changes rate
+ * in the pipeline, so none of them is rejected and no speed is reported.
+ */
+TEST_F(PrivAampTests, RejectUnsupportedTrickplayRate_NotTrickPlay_NotRejected)
+{
+	p_aamp->mIsIframeTrackPresent = false;
+	p_aamp->mMediaFormat = eMEDIAFORMAT_DASH;
+	EXPECT_CALL(*g_mockAampEventManager, SendEvent(AnEventOfType(AAMP_EVENT_SPEED_CHANGED), _)).Times(0);
+
+	EXPECT_FALSE(p_aamp->RejectUnsupportedTrickplayRate(AAMP_NORMAL_PLAY_RATE));
+	EXPECT_FALSE(p_aamp->RejectUnsupportedTrickplayRate(AAMP_RATE_PAUSE));
+	EXPECT_FALSE(p_aamp->RejectUnsupportedTrickplayRate(AAMP_SLOWMOTION_RATE));
+
+	p_aamp->mMediaFormat = eMEDIAFORMAT_PROGRESSIVE;
+	EXPECT_FALSE(p_aamp->RejectUnsupportedTrickplayRate(4.0f));
+}
+
+/**
+ * @brief A trick rate is accepted when the stream abstraction reports trickplay support.
+ */
+TEST_F(PrivAampTests, RejectUnsupportedTrickplayRate_TrickplaySupported_NotRejected)
+{
+	p_aamp->mIsIframeTrackPresent = true;
+	p_aamp->mMediaFormat = eMEDIAFORMAT_DASH;
+	EXPECT_CALL(*g_mockAampEventManager, SendEvent(AnEventOfType(AAMP_EVENT_SPEED_CHANGED), _)).Times(0);
+
+	EXPECT_FALSE(p_aamp->RejectUnsupportedTrickplayRate(4.0f));
+	EXPECT_FALSE(p_aamp->RejectUnsupportedTrickplayRate(-16.0f));
+}
+
+/**
+ * @brief An unsupported trick rate is rejected and the unchanged speed is reported without a state change.
+ *
+ * Oracle: the application is told the speed the player is still at (the current rate while playing,
+ * 0 while paused), and the player state is not changed, since the requested rate was not applied.
+ */
+TEST_F(PrivAampTests, RejectUnsupportedTrickplayRate_Unsupported_ReportsUnchangedSpeedWithoutStateChange)
+{
+	p_aamp->mIsIframeTrackPresent = false;
+	p_aamp->mMediaFormat = eMEDIAFORMAT_DASH;
+	p_aamp->rate = AAMP_NORMAL_PLAY_RATE;
+	const AAMPPlayerState stateBefore = p_aamp->GetState();
+
+	p_aamp->mSinkPaused = false;
+	EXPECT_CALL(*g_mockAampEventManager, SendEvent(SpeedChanged(AAMP_NORMAL_PLAY_RATE), _)).Times(1);
+	EXPECT_TRUE(p_aamp->RejectUnsupportedTrickplayRate(4.0f));
+
+	p_aamp->mSinkPaused = true;
+	EXPECT_CALL(*g_mockAampEventManager, SendEvent(SpeedChanged(AAMP_RATE_PAUSE), _)).Times(1);
+	EXPECT_TRUE(p_aamp->RejectUnsupportedTrickplayRate(4.0f));
+
+	EXPECT_EQ(p_aamp->GetState(), stateBefore);
+	EXPECT_FLOAT_EQ(p_aamp->rate, AAMP_NORMAL_PLAY_RATE);
+}
+
 TEST_F(PrivAampTests,SendBlockedEventTest)
 {
 	p_aamp->SendBlockedEvent("SAMPLE","streamCheck");

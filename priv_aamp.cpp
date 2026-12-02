@@ -10462,6 +10462,21 @@ void PrivateInstanceAAMP::SendHTTPHeaderResponse()
 	}
 }
 
+bool PrivateInstanceAAMP::RejectUnsupportedTrickplayRate(float requestedRate)
+{
+	const bool isTrickRate = (requestedRate != AAMP_NORMAL_PLAY_RATE) && (requestedRate != AAMP_RATE_PAUSE) &&
+		(requestedRate != AAMP_SLOWMOTION_RATE) && (mMediaFormat != eMEDIAFORMAT_PROGRESSIVE);
+	const bool reject = isTrickRate && !mIsIframeTrackPresent;
+	if (reject)
+	{
+		AAMPLOG_WARN("Ignoring trickplay. Not supported for this stream (no iframe source or no video)");
+		// Report the speed the player is still at, so the application resets its requested speed
+		const float currentRate = mSinkPaused.load() ? AAMP_RATE_PAUSE : rate;
+		NotifySpeedChanged(currentRate, false);
+	}
+	return reject;
+}
+
 std::vector<float> PrivateInstanceAAMP::getSupportedPlaybackSpeeds(void)
 {
 	std::vector<float> supportedPlaybackSpeeds = { 0,1 };

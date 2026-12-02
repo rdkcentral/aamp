@@ -141,6 +141,7 @@ PrivateInstanceAAMP::PrivateInstanceAAMP(AampConfig *config) :
 	mPreviousAudioType(FORMAT_UNKNOWN),
 	mCurlShared(),
 	mIsChunkMode(false),
+	mLocalAAMPTsbFromConfig(false),
 	mLatencyMonitor(std::make_unique<AampLatencyMonitor>(this))
 {
 	mbPlayEnabled = true;
@@ -281,6 +282,16 @@ void PrivateInstanceAAMP::NotifySpeedChanged(float rate, bool changeState)
 	{
 		g_mockPrivateInstanceAAMP->NotifySpeedChanged(rate, changeState);
 	}
+}
+
+bool PrivateInstanceAAMP::RejectUnsupportedTrickplayRate(float requestedRate)
+{
+	bool reject = false;
+	if (g_mockPrivateInstanceAAMP != nullptr)
+	{
+		reject = g_mockPrivateInstanceAAMP->RejectUnsupportedTrickplayRate(requestedRate);
+	}
+	return reject;
 }
 
 void PrivateInstanceAAMP::NotifyReservationComplete(const std::string& reservationId)
