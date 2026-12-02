@@ -4479,6 +4479,64 @@ TEST_F(PrivAampTests,SendSupportedSpeedsChangedEventTest)
 	p_aamp->SendSupportedSpeedsChangedEvent(FALSE);
 }
 
+/**
+ * @brief Rates that are not trick play are never rejected, even without trickplay support.
+ *
+ * Oracle: normal play, pause and slow motion are not trick play, and progressive content changes rate
+ * in the pipeline, so none of them is rejected and no speed is reported.
+ */
+TEST_F(PrivAampTests, RejectUnsupportedTrickplayRate_NotTrickPlay_NotRejected)
+{
+	p_aamp->mIsIframeTrackPresent = false;
+	p_aamp->mMediaFormat = eMEDIAFORMAT_DASH;
+	EXPECT_CALL(*g_mockAampEventManager, SendEvent(AnEventOfType(AAMP_EVENT_SPEED_CHANGED), _)).Times(0);
+
+	EXPECT_FALSE(p_aamp->RejectUnsupportedTrickplayRate(AAMP_NORMAL_PLAY_RATE));
+	EXPECT_FALSE(p_aamp->RejectUnsupportedTrickplayRate(AAMP_RATE_PAUSE));
+	EXPECT_FALSE(p_aamp->RejectUnsupportedTrickplayRate(AAMP_SLOWMOTION_RATE));
+
+	p_aamp->mMediaFormat = eMEDIAFORMAT_PROGRESSIVE;
+	EXPECT_FALSE(p_aamp->RejectUnsupportedTrickplayRate(4.0f));
+}
+
+/**
+ * @brief A trick rate is accepted when the stream abstraction reports trickplay support.
+ */
+TEST_F(PrivAampTests, RejectUnsupportedTrickplayRate_TrickplaySupported_NotRejected)
+{
+	p_aamp->mIsIframeTrackPresent = true;
+	p_aamp->mMediaFormat = eMEDIAFORMAT_DASH;
+	EXPECT_CALL(*g_mockAampEventManager, SendEvent(AnEventOfType(AAMP_EVENT_SPEED_CHANGED), _)).Times(0);
+
+	EXPECT_FALSE(p_aamp->RejectUnsupportedTrickplayRate(4.0f));
+	EXPECT_FALSE(p_aamp->RejectUnsupportedTrickplayRate(-16.0f));
+}
+
+/**
+ * @brief An unsupported trick rate is rejected and the unchanged speed is reported without a state change.
+ *
+ * Oracle: the application is told the speed the player is still at (the current rate while playing,
+ * 0 while paused), and the player state is not changed, since the requested rate was not applied.
+ */
+TEST_F(PrivAampTests, RejectUnsupportedTrickplayRate_Unsupported_ReportsUnchangedSpeedWithoutStateChange)
+{
+	p_aamp->mIsIframeTrackPresent = false;
+	p_aamp->mMediaFormat = eMEDIAFORMAT_DASH;
+	p_aamp->rate = AAMP_NORMAL_PLAY_RATE;
+	const AAMPPlayerState stateBefore = p_aamp->GetState();
+
+	p_aamp->mSinkPaused = false;
+	EXPECT_CALL(*g_mockAampEventManager, SendEvent(SpeedChanged(AAMP_NORMAL_PLAY_RATE), _)).Times(1);
+	EXPECT_TRUE(p_aamp->RejectUnsupportedTrickplayRate(4.0f));
+
+	p_aamp->mSinkPaused = true;
+	EXPECT_CALL(*g_mockAampEventManager, SendEvent(SpeedChanged(AAMP_RATE_PAUSE), _)).Times(1);
+	EXPECT_TRUE(p_aamp->RejectUnsupportedTrickplayRate(4.0f));
+
+	EXPECT_EQ(p_aamp->GetState(), stateBefore);
+	EXPECT_FLOAT_EQ(p_aamp->rate, AAMP_NORMAL_PLAY_RATE);
+}
+
 TEST_F(PrivAampTests,SendBlockedEventTest)
 {
 	p_aamp->SendBlockedEvent("SAMPLE","streamCheck");
@@ -4589,6 +4647,64 @@ TEST_F(PrivAampTests,SetAlternateContentsTest)
 	EXPECT_CALL(*g_MockPrivateCDAIObjectMPD, SetAlternateContents(_, _, _)).Times(0);
 	EXPECT_CALL(*g_mockAampEventManager, SendEvent(AdResolved(false, "adstringId", "1051-2", "A configuration issue prevents player from handling ads"), _));
 	p_aamp->SetAlternateContents("adBraeakId","adstringId","http://sampleurl.com");
+}
+
+// Before tune (no CDAI object yet), cancelling a VOD break must drop both its queued
+// registration and its queued alternate content, so the replay at tune neither registers
+// nor resolves it.  The other break is left queued for replay.
+TEST_F(PrivAampTests, CancelVodAdBreak_PreTune_RemovesQueuedBreakAndAlternateContent)
+{
+	EXPECT_CALL(*g_mockAampConfig, IsConfigSet(eAAMPConfig_EnableClientDai))
+		.WillRepeatedly(Return(true));
+	EXPECT_CALL(*g_mockAampEventManager, SendEvent(_, _)).Times(0);
+	ASSERT_EQ(p_aamp->mCdaiObject, nullptr);
+
+	p_aamp->RegisterVodAdBreak("brkA", 30.0, 15.0, "midroll");
+	p_aamp->RegisterVodAdBreak("brkB", 30.0, 20.0, "midroll");
+	p_aamp->SetAlternateContents("brkA", "brkA:ad", "http://ads.example.com/a.mpd");
+	p_aamp->SetAlternateContents("brkB", "brkB:ad", "http://ads.example.com/b.mpd");
+
+	p_aamp->CancelVodAdBreak("brkA");
+
+	ASSERT_EQ(p_aamp->mPendingVodAdBreaks.size(), 1u);
+	EXPECT_EQ(p_aamp->mPendingVodAdBreaks[0].breakId, "brkB");
+	ASSERT_EQ(p_aamp->mPendingAlternateContents.size(), 1u);
+	EXPECT_EQ(p_aamp->mPendingAlternateContents[0].adBreakId, "brkB");
+	EXPECT_EQ(p_aamp->mPendingAlternateContents[0].adId, "brkB:ad");
+	EXPECT_EQ(p_aamp->mPendingAlternateContents[0].url, "http://ads.example.com/b.mpd");
+}
+
+// Alternate content queued before the break is registered (PPJS calls setAlternateContent
+// first) is also dropped when the break is cancelled before tune.
+TEST_F(PrivAampTests, CancelVodAdBreak_PreTune_AlternateContentQueuedBeforeRegistration)
+{
+	EXPECT_CALL(*g_mockAampConfig, IsConfigSet(eAAMPConfig_EnableClientDai))
+		.WillRepeatedly(Return(true));
+
+	p_aamp->SetAlternateContents("brkA", "brkA:ad", "http://ads.example.com/a.mpd");
+	p_aamp->RegisterVodAdBreak("brkA", 0.0, 15.0, "preroll");
+
+	p_aamp->CancelVodAdBreak("brkA");
+
+	EXPECT_TRUE(p_aamp->mPendingVodAdBreaks.empty());
+	EXPECT_TRUE(p_aamp->mPendingAlternateContents.empty());
+}
+
+// Cancelling an unknown break before tune leaves both pending queues untouched.
+TEST_F(PrivAampTests, CancelVodAdBreak_PreTune_UnknownBreak_QueuesUntouched)
+{
+	EXPECT_CALL(*g_mockAampConfig, IsConfigSet(eAAMPConfig_EnableClientDai))
+		.WillRepeatedly(Return(true));
+
+	p_aamp->RegisterVodAdBreak("brkA", 30.0, 15.0, "midroll");
+	p_aamp->SetAlternateContents("brkA", "brkA:ad", "http://ads.example.com/a.mpd");
+
+	p_aamp->CancelVodAdBreak("brkUnknown");
+
+	ASSERT_EQ(p_aamp->mPendingVodAdBreaks.size(), 1u);
+	EXPECT_EQ(p_aamp->mPendingVodAdBreaks[0].breakId, "brkA");
+	ASSERT_EQ(p_aamp->mPendingAlternateContents.size(), 1u);
+	EXPECT_EQ(p_aamp->mPendingAlternateContents[0].adBreakId, "brkA");
 }
 
 

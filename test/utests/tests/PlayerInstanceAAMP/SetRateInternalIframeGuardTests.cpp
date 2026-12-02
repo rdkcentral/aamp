@@ -19,13 +19,11 @@
 
 /**
  * @file SetRateInternalIframeGuardTests.cpp
- * @brief Regression tests for the no-iframe-track guard in SetRateInternal().
+ * @brief Tests that SetRateInternal() and SetRateAndSeek() obey the trickplay guard.
  *
- * VPAAMP-1139: SetRateInternal() was blocking trickplay on VOD DASH streams
- * that have no dedicated iframe AdaptationSet even when
- * synthesizeIframeForVOD=true in aamp.cfg.  The guard must allow trickplay
- * through whenever IsVODIframeSynthesisEnabled() returns true (config flag
- * set AND stream is VOD i.e. !live AND !localTSB).
+ * Whether a rate is rejected is decided by PrivateInstanceAAMP::RejectUnsupportedTrickplayRate()
+ * (tested in PrivAampTests); here it is mocked, and the tests check that a rejected rate is not
+ * applied and an accepted one is.
  */
 
 #include <gtest/gtest.h>
@@ -49,19 +47,10 @@ using ::testing::Return;
 
 /**
  * @class SetRateInternalIframeGuardTests
- * @brief Tests for the no-iframe-track early-return guard in SetRateInternal().
+ * @brief Tests that SetRateInternal() and SetRateAndSeek() obey the trickplay guard.
  *
- * All tests exercise a VOD (non-live, non-TSB) stream with no iframe
- * AdaptationSet (mIsIframeTrackPresent = false) and a trickplay rate of 4x.
- * The only variable is whether synthesizeIframeForVOD is enabled.
- *
- * Oracles:
- *  - Primary   : aamp->rate after the call.
- *    Guard fires → returns early → rate stays at AAMP_NORMAL_PLAY_RATE (1.0).
- *    Guard bypassed → trickplay path runs → rate updated to 4.0.
- *  - Secondary : NotifySpeedChanged(AAMP_NORMAL_PLAY_RATE, _) call count.
- *    The guard calls NotifySpeedChanged(1.0) before returning; the trickplay
- *    path calls it with the new rate (4.0), never with 1.0.
+ * Oracle: aamp->rate after the call. A rejected rate returns early, leaving the rate at
+ * AAMP_NORMAL_PLAY_RATE (1.0); an accepted rate runs the rate-change path, which sets it.
  */
 class SetRateInternalIframeGuardTests : public ::testing::Test
 {
@@ -116,14 +105,10 @@ protected:
             .WillByDefault(Return());
 
         // ---- Common stream preconditions ------------------------------------
-        // Normal play (rate=1.0), pipeline running, no iframe track present.
-        // Stream is VOD: mIsLive and mLocalAAMPTsb are protected members
-        // initialised to false in FakePrivateInstanceAAMP — that is the VOD
-        // condition IsVODIframeSynthesisEnabled() requires; no override needed.
+        // Normal play (rate=1.0), pipeline running.
         mPriv->mbUsingExternalPlayer = false;
         mPriv->rate                  = AAMP_NORMAL_PLAY_RATE;
         mPriv->mSinkPaused           = false;
-        mPriv->mIsIframeTrackPresent = false;
     }
 
     void TearDown() override
@@ -147,57 +132,53 @@ protected:
 // ---------------------------------------------------------------------------
 
 /**
- * @test SetRateInternal_NoIframeTrack_SynthesisDisabled_GuardBlocksTrickplay
- * @brief When no iframe AdaptationSet is present AND synthesizeIframeForVOD is
- *        disabled, the guard must reject trickplay by calling
- *        NotifySpeedChanged(AAMP_NORMAL_PLAY_RATE) and returning early without
- *        updating aamp->rate.
- *
- * This is the pre-existing behaviour that must be preserved for streams that
- * genuinely have no trickplay support.
+ * @test SetRateInternal_RateRejected_RateNotApplied
  */
-TEST_F(SetRateInternalIframeGuardTests,
-    SetRateInternal_NoIframeTrack_SynthesisDisabled_GuardBlocksTrickplay)
+TEST_F(SetRateInternalIframeGuardTests, SetRateInternal_RateRejected_RateNotApplied)
 {
-    // Synthesis disabled (default ON_CALL already returns false for all flags).
-    // Verify the guard fires: NotifySpeedChanged(1.0) called exactly once.
-    EXPECT_CALL(*g_mockPrivateInstanceAAMP,
-                NotifySpeedChanged(AAMP_NORMAL_PLAY_RATE, _))
-        .Times(1);
+    EXPECT_CALL(*g_mockPrivateInstanceAAMP, RejectUnsupportedTrickplayRate(4.0f))
+        .WillOnce(Return(true));
 
     mPlayer->SetRate_Internal(4.0f, 0);
 
-    // Guard returned early → aamp->rate was never updated to the requested rate.
     EXPECT_FLOAT_EQ(mPriv->rate, AAMP_NORMAL_PLAY_RATE);
 }
 
 /**
- * @test SetRateInternal_NoIframeTrack_SynthesisEnabled_GuardAllowsTrickplay
- * @brief When no iframe AdaptationSet is present BUT synthesizeIframeForVOD is
- *        enabled on a VOD stream, the guard must NOT reject trickplay.
- *
- * Regression test for VPAAMP-1139: before the fix the early-return guard
- * checked only mIsIframeTrackPresent and always blocked trickplay on streams
- * without a dedicated iframe track, ignoring IsVODIframeSynthesisEnabled().
+ * @test SetRateInternal_RateAccepted_RateApplied
  */
-TEST_F(SetRateInternalIframeGuardTests,
-    SetRateInternal_NoIframeTrack_SynthesisEnabled_GuardAllowsTrickplay)
+TEST_F(SetRateInternalIframeGuardTests, SetRateInternal_RateAccepted_RateApplied)
 {
-    // Synthesis enabled: config flag set, stream is VOD (mIsLive=false,
-    // mLocalAAMPTsb=false) → IsVODIframeSynthesisEnabled() returns true.
-    ON_CALL(*g_mockAampConfig,
-            IsConfigSet(eAAMPConfig_SynthesizeIframeForVOD))
-        .WillByDefault(Return(true));
-
-    // No EXPECT_CALL on NotifySpeedChanged here.  Adding one would cause
-    // NiceMock to report a failure when the trickplay path calls
-    // NotifySpeedChanged(4.0, ...) and the matcher for 1.0 does not match.
-    // The aamp->rate oracle below is sufficient to prove the guard was
-    // bypassed without any EXPECT_CALL noise.
+    EXPECT_CALL(*g_mockPrivateInstanceAAMP, RejectUnsupportedTrickplayRate(4.0f))
+        .WillOnce(Return(false));
 
     mPlayer->SetRate_Internal(4.0f, 0);
 
-    // Primary oracle: guard bypassed → trickplay path ran → aamp->rate=4.0.
-    // If the guard had fired instead, aamp->rate would still be 1.0.
+    EXPECT_FLOAT_EQ(mPriv->rate, 4.0f);
+}
+
+/**
+ * @test SetRateAndSeek_RateRejected_RateNotApplied
+ */
+TEST_F(SetRateInternalIframeGuardTests, SetRateAndSeek_RateRejected_RateNotApplied)
+{
+    EXPECT_CALL(*g_mockPrivateInstanceAAMP, RejectUnsupportedTrickplayRate(4.0f))
+        .WillOnce(Return(true));
+
+    mPlayer->SetRateAndSeek(4, 10.0);
+
+    EXPECT_FLOAT_EQ(mPriv->rate, AAMP_NORMAL_PLAY_RATE);
+}
+
+/**
+ * @test SetRateAndSeek_RateAccepted_RateApplied
+ */
+TEST_F(SetRateInternalIframeGuardTests, SetRateAndSeek_RateAccepted_RateApplied)
+{
+    EXPECT_CALL(*g_mockPrivateInstanceAAMP, RejectUnsupportedTrickplayRate(4.0f))
+        .WillOnce(Return(false));
+
+    mPlayer->SetRateAndSeek(4, 10.0);
+
     EXPECT_FLOAT_EQ(mPriv->rate, 4.0f);
 }

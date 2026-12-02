@@ -7795,28 +7795,9 @@ void StreamAbstractionAAMP_MPD::StreamSelection( bool newTune, bool forceSpeedsC
 			AAMPLOG_MIL("StreamAbstractionAAMP_MPD: Media[%s] %s",
 				GetMediaTypeName(AampMediaType(i)), pMediaStreamContext->enabled?"enabled":"disabled");
 
-			if( aamp->IsLocalAAMPTsbFromConfig() && aamp->IsIframeExtractionEnabled())
+			if (i == eMEDIATYPE_VIDEO)
 			{
-				/** Fake the iframe track if AAMP TSB and i-frame extraction are enabled */
-				isIframeAdaptationAvailable = true;
-			}
-			else if (trickplayMode && aamp->IsVODIframeSynthesisEnabled() && pMediaStreamContext->enabled)
-			{
-				/** Fake iframe track availability when VOD synthesis is active.
-				    This sets mIsIframeTrackPresent = true and fires
-				    SendSupportedSpeedsChangedEvent so the player advertises trickplay speeds. */
-				isIframeAdaptationAvailable = true;
-			}
-
-			//Store the iframe track status in current period if there is any change
-			if (!ISCONFIGSET(eAAMPConfig_AudioOnlyPlayback) && (i == eMEDIATYPE_VIDEO) && (aamp->mIsIframeTrackPresent != isIframeAdaptationAvailable))
-			{
-				aamp->mIsIframeTrackPresent = isIframeAdaptationAvailable;
-				//Iframe tracks changed mid-stream, sent a playbackspeed changed event
-				if (!newTune || forceSpeedsChangedEvent)
-				{
-					aamp->SendSupportedSpeedsChangedEvent(aamp->mIsIframeTrackPresent);
-				}
+				UpdateTrickplaySupport(period, !newTune || forceSpeedsChangedEvent);
 			}
 		}
 
@@ -7884,6 +7865,71 @@ void StreamAbstractionAAMP_MPD::StreamSelection( bool newTune, bool forceSpeedsC
 		bitratelist.push_back(audioTrack.bandwidth);
 	}
 	aamp->mCMCDCollector->SetBitrates(eMEDIATYPE_AUDIO, std::move(bitratelist));
+}
+
+bool StreamAbstractionAAMP_MPD::HasVideoAdaptationSet(IPeriod *period) const
+{
+	bool found = false;
+	if (period && !ISCONFIGSET(eAAMPConfig_AudioOnlyPlayback))
+	{
+		for (IAdaptationSet *adaptationSet : period->GetAdaptationSets())
+		{
+			if (mMPDParseHelper->IsContentType(adaptationSet, eMEDIATYPE_VIDEO) &&
+				!IsIframeTrack(adaptationSet) &&
+				(GetDesiredVideoCodecIndex(adaptationSet) != -1))
+			{
+				found = true;
+				break;
+			}
+		}
+	}
+	return found;
+}
+
+bool StreamAbstractionAAMP_MPD::HasIframeAdaptationSet(IPeriod *period) const
+{
+	bool found = false;
+	if (period && !ISCONFIGSET(eAAMPConfig_AudioOnlyPlayback))
+	{
+		for (IAdaptationSet *adaptationSet : period->GetAdaptationSets())
+		{
+			if (mMPDParseHelper->IsContentType(adaptationSet, eMEDIATYPE_VIDEO) && IsIframeTrack(adaptationSet))
+			{
+				found = true;
+				break;
+			}
+		}
+	}
+	return found;
+}
+
+bool StreamAbstractionAAMP_MPD::IsTrickplaySupported(IPeriod *period) const
+{
+	bool supported = HasIframeAdaptationSet(period);
+	if (!supported)
+	{
+		// Local TSB extraction and VOD synthesis both derive iframes from the video track.
+		// Extraction needs an active local TSB, as in UseIframeTrack(). Keep the IsLocalAAMPTsb()
+		// check: a developer config (aamp.cfg) can force extraction on without TSB, and trick play
+		// would then be advertised but fail to select a track.
+		const bool derivesIframes = (aamp->IsLocalAAMPTsb() && aamp->IsIframeExtractionEnabled()) ||
+			aamp->IsVODIframeSynthesisEnabled();
+		supported = derivesIframes && HasVideoAdaptationSet(period);
+	}
+	return supported;
+}
+
+void StreamAbstractionAAMP_MPD::UpdateTrickplaySupport(IPeriod *period, bool notifyChange)
+{
+	const bool trickplaySupported = IsTrickplaySupported(period);
+	if (aamp->mIsIframeTrackPresent != trickplaySupported)
+	{
+		aamp->mIsIframeTrackPresent = trickplaySupported;
+		if (notifyChange)
+		{
+			aamp->SendSupportedSpeedsChangedEvent(aamp->mIsIframeTrackPresent);
+		}
+	}
 }
 
 
@@ -11162,24 +11208,60 @@ bool StreamAbstractionAAMP_MPD::AdvanceTsbFetch(int trackIdx, bool trickPlay, do
 			{
 				timeoutMs = MAX_WAIT_TIMEOUT_MS;
 			}
-			isAllowNextFrag = pMediaStreamContext->WaitForCachedFragmentInjected(timeoutMs);
+			isAllowNextFrag = pMediaStreamContext->WaitForCachedFragmentInjected(timeoutMs, &abortTsbReader);
 		}
 	}
 
 	if (isAllowNextFrag && tsbReader)
 	{
+			bool waitForInitFragmentSpace = false;
 			// profile not changed and not at EOS
 			if(!pMediaStreamContext->profileChanged && tsbReader->TrackEnabled() && !tsbReader->IsEos())
 			{
-				fragmentCached = tsbSessionManager->PushNextTsbFragment(pMediaStreamContext, activeCacheSize - pMediaStreamContext->numberOfFragmentsCached);
+				const int numFreeFragments = activeCacheSize - pMediaStreamContext->numberOfFragmentsCached;
+				fragmentCached = tsbSessionManager->PushNextTsbFragment(pMediaStreamContext, numFreeFragments);
 				AAMPLOG_TRACE("[%s] Fragment %s", GetMediaTypeName((AampMediaType)trackIdx), fragmentCached ? "cached" : "not cached");
+				// A fragment that brings a new init fragment needs more than one free slot. Wait for the injector to
+				// free one, rather than letting the TsbReader take the failure for the end of the TSB and wait for new content.
+				waitForInitFragmentSpace = !fragmentCached && (eMEDIATYPE_VIDEO == mediaType) &&
+					(numFreeFragments > 0) && (numFreeFragments < TSB_FRAGMENTS_NEEDED_WITH_INIT) &&
+					(activeCacheSize >= TSB_FRAGMENTS_NEEDED_WITH_INIT);
 			}
-			if(pMediaStreamContext->numberOfFragmentsCached != activeCacheSize && bCacheFullState)
+			if (waitForInitFragmentSpace)
+			{
+				AAMPLOG_TRACE("[%s] Waiting for cache space for init and media fragment", GetMediaTypeName(mediaType));
+				(void)pMediaStreamContext->WaitForCachedFragmentInjected(MAX_WAIT_TIMEOUT_MS, &abortTsbReader, TSB_FRAGMENTS_NEEDED_WITH_INIT);
+			}
+			else if(pMediaStreamContext->numberOfFragmentsCached != activeCacheSize && bCacheFullState)
 			{
 				bCacheFullState = false;
 			}
 	}
 	return fragmentCached;
+}
+
+/**
+ * @brief Sleep in the TsbReader, returning early when the reader is aborted
+ */
+void StreamAbstractionAAMP_MPD::TsbReaderSleep(int timeMs)
+{
+	if (aamp->DownloadsAreEnabled())
+	{
+		std::unique_lock<std::mutex> lock(mTsbReaderAbortMutex);
+		(void)mTsbReaderAbortCond.wait_for(lock, std::chrono::milliseconds(timeMs), [this] { return abortTsbReader.load(); });
+	}
+}
+
+/**
+ * @brief Ask the TsbReader to exit and wake it up if it is sleeping
+ */
+void StreamAbstractionAAMP_MPD::AbortTsbReader()
+{
+	{
+		std::lock_guard<std::mutex> lock(mTsbReaderAbortMutex);
+		abortTsbReader = true;
+	}
+	mTsbReaderAbortCond.notify_all();
 }
 
 /**
@@ -11195,6 +11277,8 @@ void StreamAbstractionAAMP_MPD::TsbReader()
 	//int direction = 1;
 	double delta = 0;
 	//bool adStateChanged = false;
+	// Read the first trickplay fragments back to back, so the sink has the frames it needs to start presenting sooner
+	int unpacedReads = trickPlay ? TSB_READER_TRICKPLAY_STARTUP_BURST : 0;
 
 	AAMPLOG_MIL("aamp: ready to read fragments");
 	/*
@@ -11210,6 +11294,12 @@ void StreamAbstractionAAMP_MPD::TsbReader()
 		{
 			while (!exitLoop)
 			{
+				if(abortTsbReader)
+				{
+					AAMPLOG_INFO("Exit TsbReader due to abort");
+					exitLoop = true;
+					break;
+				}
 				bool segmentFound {false};
 				for (const AampMediaType mediaType : mActiveTracks.Load().Reversed())
 				{
@@ -11254,19 +11344,26 @@ void StreamAbstractionAAMP_MPD::TsbReader()
 						break;
 					}
 					AAMPLOG_INFO("EOS detected (video=%d, audio=%d) - Wait for next fragment", vEOS, aEOS);
-					aamp->interruptibleMsSleep(500);
+					TsbReaderSleep(500);
 				}
 				if(cacheFullStatus[eMEDIATYPE_VIDEO] || (vEOS && !aEOS))
 				{
 					int trackIdx = (vEOS && !aEOS) ? eMEDIATYPE_AUDIO : eMEDIATYPE_VIDEO;
 					// play cache is full , wait until cache is available to inject next, max wait of MAX_WAIT_TIMEOUT_MS
-					(void)mMediaStreamContext[trackIdx]->WaitForCachedFragmentInjected(MAX_WAIT_TIMEOUT_MS);
+					(void)mMediaStreamContext[trackIdx]->WaitForCachedFragmentInjected(MAX_WAIT_TIMEOUT_MS, &abortTsbReader);
 				}
 				else
 				{
 					if (segmentFound)
 					{
-						aamp->interruptibleMsSleep(50);				//To Avoid tight loop adding a small delay
+						if (unpacedReads > 0)
+						{
+							unpacedReads--;
+						}
+						else
+						{
+							TsbReaderSleep(50);				//To Avoid tight loop adding a small delay
+						}
 					}
 					// AAMP could reach the end of the TSB only when doing FF (rate > AAMP_NORMAL_PLAY_RATE)
 					else if (aamp->rate > AAMP_NORMAL_PLAY_RATE)
@@ -11386,6 +11483,12 @@ AAMPStatusType StreamAbstractionAAMP_MPD::UpdateMPD(bool init)
 					AAMPLOG_INFO("Got Manifest Updated . Continue with Fetcherloop");
 					// mCurrentPeriodIdx, mNumberOfPeriods based on mBasePeriodId
 					ret = IndexNewMPDDocument();
+					// A live to static transition (e.g. a finished recording) can enable VOD iframe synthesis
+					// without a change of period or adaptation sets, so StreamSelection() is not rerun
+					if ((ret == AAMPStatusType::eAAMPSTATUS_OK) && mUpdateManifestState)
+					{
+						UpdateTrickplaySupport(mCurrentPeriod, true);
+					}
 				}
 			}
 		}
@@ -11692,9 +11795,12 @@ void StreamAbstractionAAMP_MPD::StartFromAampLocalTsb(void)
 	}
 	try
 	{
-		abortTsbReader = false;
 		if (!tsbReaderThreadID.joinable())
 		{
+			{
+				std::lock_guard<std::mutex> lock(mTsbReaderAbortMutex);
+				abortTsbReader = false;
+			}
 			tsbReaderThreadID = std::thread(&StreamAbstractionAAMP_MPD::TsbReader, this);
 			AAMPLOG_INFO("Thread created for TsbReader [%zx]", GetPrintableThreadID(tsbReaderThreadID));
 		}
@@ -11746,6 +11852,12 @@ void StreamAbstractionAAMP_MPD::Stop(bool clearChannelData)
 	// There is a chance fragment collector is processing StreamSelection() which can change mActiveTracks
 	// and Enabled() status of MediaTrack momentarily.
 	// Call AbortWaitForCachedAndFreeFragment() to unblock collector thread from WaitForFreeFragmentAvailable
+	if (tsbReaderThreadID.joinable())
+	{
+		// Before the track waits are aborted below: the TsbReader checks this flag together with its cache waits,
+		// so it exits instead of starting another wait that nothing would release
+		AbortTsbReader();
+	}
 	for (int iTrack = 0; iTrack < mMaxTracks; iTrack++)
 	{
 		MediaStreamContext *track = mMediaStreamContext[iTrack].get();
@@ -11787,7 +11899,6 @@ void StreamAbstractionAAMP_MPD::Stop(bool clearChannelData)
 	if(tsbReaderThreadID.joinable())
 	{
 		AAMPLOG_INFO("Abort TsbReader");
-		abortTsbReader = true;
 		// Unblock TsbReader if it is waiting for new video TSB content
 		if (AampTSBSessionManager *tsbMgr = aamp->GetTSBSessionManager())
 		{

@@ -797,10 +797,8 @@ void PlayerInstanceAAMP::SetRateInternal(float rate,int overshootcorrection)
 
 		if (aamp->mpStreamAbstractionAAMP && !(aamp->mbUsingExternalPlayer))
 		{
-			if ( AAMP_SLOWMOTION_RATE != rate && !aamp->mIsIframeTrackPresent && !aamp->IsVODIframeSynthesisEnabled() && rate != AAMP_NORMAL_PLAY_RATE && rate != 0 && aamp->mMediaFormat != eMEDIAFORMAT_PROGRESSIVE)
+			if (aamp->RejectUnsupportedTrickplayRate(rate))
 			{
-				AAMPLOG_WARN("Ignoring trickplay. No iframe tracks in stream");
-				aamp->NotifySpeedChanged(AAMP_NORMAL_PLAY_RATE); // Send speed change event to XRE to reset the speed to normal play since the trickplay ignored at player level.
 				return;
 			}
 			// Special case where playback has not started due to autoplay being false and
@@ -1634,10 +1632,8 @@ void PlayerInstanceAAMP::SetRateAndSeek(int rate, double secondsRelativeToTuneTi
 
 		if (aamp->mpStreamAbstractionAAMP)
 		{
-			if ((!aamp->mIsIframeTrackPresent && !aamp->IsVODIframeSynthesisEnabled() && rate != AAMP_NORMAL_PLAY_RATE && rate != 0))
+			if (aamp->RejectUnsupportedTrickplayRate(static_cast<float>(rate)))
 			{
-				AAMPLOG_WARN("Ignoring trickplay. No iframe tracks in stream");
-				aamp->NotifySpeedChanged(AAMP_NORMAL_PLAY_RATE); // Send speed change event to XRE to reset the speed to normal play since the trickplay ignored at player level.
 				return;
 			}
 			/* Clear setting playerrate flag */
