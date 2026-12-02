@@ -230,25 +230,6 @@ typedef enum
 } BitrateChangeReason;
 
 /**
- * @enum AudioType
- *
- * @brief Type of audio ES for MPD
- */
-enum AudioType
-{
-	eAUDIO_UNSUPPORTED,
-	eAUDIO_UNKNOWN,
-	eAUDIO_AAC,
-	eAUDIO_DDPLUS,
-	eAUDIO_ATMOS,
-	eAUDIO_DOLBYAC3,
-	eAUDIO_DOLBYAC4,
-	eAUDIO_VORBIS,
-	eAUDIO_OPUS
-};
-
-
-/**
  * @struct AsyncEventDescriptor
  * @brief Used in asynchronous event notification logic
  */
@@ -1025,7 +1006,7 @@ public:
 	bool mInitSuccess;				/**< TODO: Need to replace with player state */
 	StreamOutputFormat mVideoFormat;
 	StreamOutputFormat mAudioFormat;
-	StreamOutputFormat mPreviousAudioType; 		/**< Used to maintain previous audio type of HLS playback */
+	StreamOutputFormat mPreviousAudioType; 		/**< Previous selected audio output format */
 	StreamOutputFormat mSubtitleFormat{FORMAT_UNKNOWN};
 	std::condition_variable_any mDownloadsDisabled;
 	bool mDownloadsEnabled;
@@ -1034,7 +1015,6 @@ public:
 	ABRManager mhAbrManager;                 /**< Pointer to Hybrid abr manager*/
 	ProfileEventAAMP profiler;
 	bool licenceFromManifest;
-	AudioType previousAudioType; 			/**< Used to maintain previous audio type */
 
 	CURL *curl[eCURLINSTANCE_MAX];
 	eCurlHostMapStruct *curlhost[eCURLINSTANCE_MAX];
@@ -2905,7 +2885,7 @@ public:
 	 *   @param[in] status - Status of the watermark session
 	 *   @param[in] system - Watermarking protection provider
 	 */
-	void SendWatermarkSessionUpdateEvent(uint32_t sessionHandle, uint32_t status, const std::string &system);
+	void SendWatermarkSessionUpdateEvent(const std::string& sessionHandle, uint32_t status, const std::string &system);
 
 	/**
 	 *   @fn IsTuneCompleted
