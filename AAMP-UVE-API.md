@@ -2487,7 +2487,7 @@ player.registerVodAdBreak({
 
 #### cancelVodAdBreak( breakId )
 
-Cancel a registered VOD ad-break before `load()`.  Has no effect after the player has started.
+Cancel a registered VOD ad-break before `load()`.  Has no effect after the player has started.  Any alternate content already set for the break with `setAlternateContent` is discarded with it; no `adResolved` event is sent for those ads.
 
 | Name | Type | Description |
 | ---- | ---- | ----------- |
