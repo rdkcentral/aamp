@@ -4963,7 +4963,7 @@ bool PrivateInstanceAAMP::IsAsyncTuneAbortRequired(const char* manifestUrl, cons
  */
 void PrivateInstanceAAMP::StopStream(ContentType contentType, bool disableDownloads)
 {
-	auto streamStopStartTime = NOW_STEADY_TS_MS;
+	auto streamAbstractionStopStartMs  = NOW_STEADY_TS_MS;
 	{
 		std::lock_guard<std::recursive_mutex> streamLock(mStreamLock);
 		// The stream is looked up under the lock instead of being passed in, so a stop that was
@@ -4975,6 +4975,7 @@ void PrivateInstanceAAMP::StopStream(ContentType contentType, bool disableDownlo
 			return;
 		}
 		stream->Stop(disableDownloads);
+		AAMPLOG_MIL("StreamAbstraction stop took %lld ms", (long long)(NOW_STEADY_TS_MS - streamAbstractionStopStartMs));
 
 		if (contentType == ContentType_HDMIIN || contentType == ContentType_COMPOSITEIN || !IsLocalAAMPTsb())
 		{
@@ -4995,7 +4996,7 @@ void PrivateInstanceAAMP::StopStream(ContentType contentType, bool disableDownlo
 		}
 	}
 	AAMPLOG_WARN("TeardownStream: StreamAbstraction stop and cleanup took %u ms",
-		(unsigned int)(NOW_STEADY_TS_MS - streamStopStartTime));
+		(unsigned int)(NOW_STEADY_TS_MS - streamAbstractionStopStartMs));
 }
 
 /**
