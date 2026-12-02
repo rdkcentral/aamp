@@ -745,9 +745,11 @@ KeyState DrmSessionManager::getDrmSession(int &err, std::shared_ptr<DrmHelper> d
 
 	std::vector<uint8_t> keyIdArray;
 	std::map<int, std::vector<uint8_t>> keyIdArrays;
-	drmHelper->getKeys(keyIdArrays);
-
-	drmHelper->getKey(keyIdArray);
+	{
+		PI_PROFILE_SCOPE("DrmSessionManager::getDrmSession::key_id_extraction");
+		drmHelper->getKeys(keyIdArrays);
+		drmHelper->getKey(keyIdArray);
+	}
 
 	//Need to Check , Are all Drm Schemes/Helpers capable of providing a non zero keyId?
 	if (keyIdArray.empty())
@@ -770,9 +772,14 @@ KeyState DrmSessionManager::getDrmSession(int &err, std::shared_ptr<DrmHelper> d
 	*/
 	int sessionSlot = 0;
 
+	std::unique_lock<std::mutex> cacheGuard(cachedKeyMutex, std::defer_lock);
 	{
-		std::lock_guard<std::mutex> guard(cachedKeyMutex);
+		PI_PROFILE_SCOPE("DrmSessionManager::getDrmSession::cached_key_lock_wait");
+		cacheGuard.lock();
+	}
 
+	{
+		PI_PROFILE_SCOPE("DrmSessionManager::getDrmSession::key_slot_selection");
 		for (; sessionSlot < mMaxDRMSessions; sessionSlot++)
 		{
 			auto keyIDSlot = cachedKeyIDs[sessionSlot].data;
@@ -845,26 +852,35 @@ KeyState DrmSessionManager::getDrmSession(int &err, std::shared_ptr<DrmHelper> d
 			cachedKeyIDs[sessionSlot].isFailedKeyEntries = false;
 
 			std::vector<KeyIdEntry> data;
-			for(auto& keyId : keyIdArrays)
 			{
-				KeyIdEntry keyIdEntry;
-				keyIdEntry.keyId = keyId.second;
-				std::string debugStr = PlayerLogManager::getHexDebugStr(keyId.second);
-				MW_LOG_INFO("Insert[%d] - slot:%d keyID %s", keyId.first, sessionSlot, debugStr.c_str());
-				data.push_back(std::move(keyIdEntry));
-			}
+				PI_PROFILE_SCOPE("DrmSessionManager::getDrmSession::key_cache_update");
+				for(auto& keyId : keyIdArrays)
+				{
+					KeyIdEntry keyIdEntry;
+					keyIdEntry.keyId = keyId.second;
+					std::string debugStr = PlayerLogManager::getHexDebugStr(keyId.second);
+					MW_LOG_INFO("Insert[%d] - slot:%d keyID %s", keyId.first, sessionSlot, debugStr.c_str());
+					data.push_back(std::move(keyIdEntry));
+				}
 
-			cachedKeyIDs[sessionSlot].data = data;
+				cachedKeyIDs[sessionSlot].data = data;
+			}
 		}
 		cachedKeyIDs[sessionSlot].creationTime = GetCurrentTimeMS();
 		cachedKeyIDs[sessionSlot].isPrimaryKeyId = isPrimarySession;
 	}
+	cacheGuard.unlock();
 
 	selectedSlot = sessionSlot;
 	const std::string systemId = drmHelper->ocdmSystemId();
-	std::lock_guard<std::mutex> guard(drmSessionContexts[sessionSlot].sessionMutex);
+	std::unique_lock<std::mutex> sessionGuard(drmSessionContexts[sessionSlot].sessionMutex, std::defer_lock);
+	{
+		PI_PROFILE_SCOPE("DrmSessionManager::getDrmSession::session_lock_wait");
+		sessionGuard.lock();
+	}
 	if (drmSessionContexts[sessionSlot].drmSession != NULL)
 	{
+		PI_PROFILE_SCOPE("DrmSessionManager::getDrmSession::existing_session_check");
 		if (drmHelper->ocdmSystemId() != drmSessionContexts[sessionSlot].drmSession->getKeySystem())
 		{
 			MW_LOG_WARN("changing DRM session for %s to %s", drmSessionContexts[sessionSlot].drmSession->getKeySystem().c_str(), drmHelper->ocdmSystemId().c_str());
@@ -912,7 +928,12 @@ KeyState DrmSessionManager::getDrmSession(int &err, std::shared_ptr<DrmHelper> d
 				}
 				else if (existingState <= KEY_READY)
 				{
-					if (drmSessionContexts[sessionSlot].drmSession->waitForState(KEY_READY, drmHelper->keyProcessTimeout()))
+					bool isReady = false;
+					{
+						PI_PROFILE_SCOPE("DrmSessionManager::getDrmSession::existing_session_ready_wait");
+						isReady = drmSessionContexts[sessionSlot].drmSession->waitForState(KEY_READY, drmHelper->keyProcessTimeout());
+					}
+					if (isReady)
 					{
 						MW_LOG_WARN("Waited for drm session READY with same keyID %s - Reusing drm session", keyIdDebugStr.c_str());
 						return KEY_READY;
@@ -944,12 +965,18 @@ KeyState DrmSessionManager::getDrmSession(int &err, std::shared_ptr<DrmHelper> d
 		 * call already in flight against this session finishes, so the delete
 		 * below cannot race with OCDMSessionAdapter::verifyOutputProtection()/
 		 * decrypt() running on the old pipeline's multiqueue thread. */
-		drmSessionContexts[sessionSlot].drmSession->PrepareForDestruction();
+		{
+			PI_PROFILE_SCOPE("DrmSessionManager::getDrmSession::prepare_for_destruction");
+			drmSessionContexts[sessionSlot].drmSession->PrepareForDestruction();
+		}
 		MW_SAFE_DELETE(drmSessionContexts[sessionSlot].drmSession);
 	}
         this->ProfileUpdateCb();
 
-	drmSessionContexts[sessionSlot].drmSession = DrmSessionFactory::GetDrmSession(drmHelper, Instance);
+	{
+		PI_PROFILE_SCOPE("DrmSessionManager::getDrmSession::session_factory_create");
+		drmSessionContexts[sessionSlot].drmSession = DrmSessionFactory::GetDrmSession(drmHelper, Instance);
+	}
 	if (drmSessionContexts[sessionSlot].drmSession != NULL)
 	{
 		MW_LOG_INFO("Created new DrmSession for DrmSystemId %s", systemId.c_str());
