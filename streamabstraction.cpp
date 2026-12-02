@@ -696,7 +696,7 @@ bool MediaTrack::WaitForCachedFragmentAvailable()
 
 	if ((numberOfFragmentsCached == 0) && !(abort || abortInject))
 	{
-		AAMPLOG_DEBUG("## [%s] Waiting for CachedFragment to be available, eosReached=%d ##", name, eosReached);
+		AAMPLOG_DEBUG("## [%s] Waiting for CachedFragment to be available, eosReached=%d ##", name, eosReached.load());
 
 		if (!eosReached)
 		{

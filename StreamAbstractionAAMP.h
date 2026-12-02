@@ -794,7 +794,7 @@ private:
 	void ClearMediaHeaderDuration(CachedFragment* cachedFragment);
 
 public:
-	bool eosReached{false};             /**< set to true when a vod asset has been played to completion */
+	std::atomic<bool> eosReached{false}; /**< track has reached end of stream; written by the EOS job, read by the injector and EOS notification paths */
 	bool enabled{false};                /**< set to true if track is enabled */
 	int numberOfFragmentsCached{0};     /**< Number of fragments cached in this track*/
 	const char* name{nullptr};          /**< Track name used for debugging*/

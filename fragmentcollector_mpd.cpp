@@ -10064,6 +10064,33 @@ void StreamAbstractionAAMP_MPD::AdjustPtsOffsetAfterAdCancellation(void)
 	mNextPts += duration;
 }
 
+AampTrackSet StreamAbstractionAAMP_MPD::EosTracks() const
+{
+	return mActiveTracks.Load().Without(eMEDIATYPE_SUBTITLE);
+}
+
+void StreamAbstractionAAMP_MPD::MarkTrackEos(AampMediaType mediaType, bool viaWorker, const char *origin)
+{
+	if (!mMediaStreamContext[mediaType])
+	{
+		AAMPLOG_WARN("No media stream context for %s, EOS not marked, origin %s", GetMediaTypeName(mediaType), origin);
+		return;
+	}
+	auto dashWorkerJob = std::make_shared<AampDashWorkerJob>([this, mediaType, origin]() {
+		mMediaStreamContext[mediaType]->eosReached = true;
+		mMediaStreamContext[mediaType]->AbortWaitForCachedAndFreeFragment(false);
+		AAMPLOG_INFO("%s EOS Marked, origin %s", GetMediaTypeName(mediaType), origin);
+	});
+	if (viaWorker)
+	{
+		aamp->GetAampTrackWorkerManager()->SubmitJob(mediaType, dashWorkerJob);
+	}
+	else
+	{
+		dashWorkerJob->Execute();
+	}
+}
+
 /**
  * @fn CheckEndOfStream
  *
@@ -10077,22 +10104,15 @@ bool StreamAbstractionAAMP_MPD::CheckEndOfStream(bool waitForAdBreakCatchup)
 	{
 		// During rewind, due to miscalculations in fragmentTime, we could end up exiting collector loop without pushing EOS
 		// For the time being, will check additionally here to push EOS
-		if ((mPlayRate < AAMP_NORMAL_PLAY_RATE && mIterPeriodIndex < 0) &&
-			(!mMediaStreamContext[eMEDIATYPE_VIDEO]->eosReached))
+		if (mPlayRate < AAMP_NORMAL_PLAY_RATE && mIterPeriodIndex < 0)
 		{
-			AAMPLOG_INFO("EOS Reached. mPlayRate=%f mIterPeriodIndex=%d", mPlayRate, mIterPeriodIndex);
-			auto dashWorkerJob = std::make_shared<AampDashWorkerJob>([this]() {
-				mMediaStreamContext[eMEDIATYPE_VIDEO]->eosReached = true;
-				mMediaStreamContext[eMEDIATYPE_VIDEO]->AbortWaitForCachedAndFreeFragment(false);
-				AAMPLOG_INFO("Video EOS Marked after checking EOS on manifest");
-			});
-			if(ISCONFIGSET(eAAMPConfig_DashParallelFragDownload))
+			for (const AampMediaType mediaType : EosTracks())
 			{
-				aamp->GetAampTrackWorkerManager()->SubmitJob(eMEDIATYPE_VIDEO , dashWorkerJob);
-			}
-			else
-			{
-				dashWorkerJob->Execute();
+				if (!mMediaStreamContext[mediaType]->eosReached)
+				{
+					AAMPLOG_INFO("EOS Reached. mPlayRate=%f mIterPeriodIndex=%d", mPlayRate, mIterPeriodIndex);
+					MarkTrackEos(mediaType, ISCONFIGSET(eAAMPConfig_DashParallelFragDownload), "CheckEndOfStream");
+				}
 			}
 		}
 		ret = true;
@@ -10879,8 +10899,7 @@ void StreamAbstractionAAMP_MPD::FetcherLoop()
 			 */
 			double lastPrdOffset = mBasePeriodOffset;
 			// Track whether EOS jobs have been submitted for this period to avoid duplicate scheduling.
-			bool videoEosSubmitted{false};
-			bool audioEosSubmitted{false};
+			std::array<bool, AAMP_TRACK_COUNT> eosSubmitted{};
 			while (!exitFetchLoop)
 			{
 				if (mIsLiveStream && !mIsLiveManifest && playlistDownloaderContext->isPlaylistDownloaderThreadStarted())
@@ -10950,84 +10969,47 @@ void StreamAbstractionAAMP_MPD::FetcherLoop()
 				// While playing CDVR with EAC3 audio, durations don't match and only video downloads are seen leaving audio behind
 				// Audio cache is always full and need for data is not received for more fetch.
 				// So after video downloads loop was exiting without audio fetch causing audio drop .
-				// Now wait for both video and audio to reach EOS before moving to next period or exit.
+				// Leave the period only once every active audio/video track has reached EOS (audio can lag video, e.g. EAC3 CDVR).
 				if (eAAMPSTATUS_MANIFEST_CONTENT_ERROR == UpdateMPD())
 				{
 					aamp->DisableDownloads();
 					AAMPLOG_WARN("Exiting from fetcher loop due to manifest content error");
 					break;
 				}
-				bool vEos = mMediaStreamContext[eMEDIATYPE_VIDEO]->eos;
-				bool audioEnabled = (mMediaStreamContext[eMEDIATYPE_AUDIO] && mMediaStreamContext[eMEDIATYPE_AUDIO]->enabled);
-				bool aEos = (audioEnabled && mMediaStreamContext[eMEDIATYPE_AUDIO]->eos);
-				AAMPLOG_TRACE("vEos:%d aEos:%d audioEnabled:%d", vEos, aEos, audioEnabled);
-				if (vEos || aEos)
+				// The period is done once every active audio/video track has reached EOS
+				const AampTrackSet eosTracks = EosTracks();
+				bool anyEos = false;
+				bool allEos = !eosTracks.Empty();
+				for (const AampMediaType mediaType : eosTracks)
 				{
+					const bool trackEos = mMediaStreamContext[mediaType]->eos;
+					anyEos = anyEos || trackEos;
+					allEos = allEos && trackEos;
+				}
+				AAMPLOG_TRACE("anyEos:%d allEos:%d", anyEos, allEos);
+				if (anyEos)
+				{
+					// Time reference for ad playback: the first active audio/video track, which is video when present
+					const MediaStreamContext *referenceContext = mMediaStreamContext[*eosTracks.begin()].get();
 					bool eosOutSideAd = (AdState::IN_ADBREAK_AD_PLAYING != mCdaiObject->mAdState &&
 											((mPlayRate > AAMP_RATE_PAUSE && mCurrentPeriodIdx >= mMPDParseHelper->mUpperBoundaryPeriod) || (mPlayRate < AAMP_RATE_PAUSE && mMPDParseHelper->mLowerBoundaryPeriod == mCurrentPeriodIdx)));
 
 					bool eosAdPlayback = (AdState::IN_ADBREAK_AD_PLAYING == mCdaiObject->mAdState &&
-											((mPlayRate > AAMP_RATE_PAUSE && mMediaStreamContext[eMEDIATYPE_VIDEO]->fragmentTime >= aamp->mAbsoluteEndPosition) || (mPlayRate < AAMP_RATE_PAUSE && mMediaStreamContext[eMEDIATYPE_VIDEO]->fragmentTime <= aamp->culledSeconds && (mMPDParseHelper->mLowerBoundaryPeriod == mCurrentPeriodIdx)))); // For rewinding, EOS does not need to be set unless the current period is a lower period.
+											((mPlayRate > AAMP_RATE_PAUSE && referenceContext->fragmentTime >= aamp->mAbsoluteEndPosition) || (mPlayRate < AAMP_RATE_PAUSE && referenceContext->fragmentTime <= aamp->culledSeconds && (mMPDParseHelper->mLowerBoundaryPeriod == mCurrentPeriodIdx)))); // For rewinding, EOS does not need to be set unless the current period is a lower period.
 					if ((!mIsLiveManifest || (mPlayRate != AAMP_NORMAL_PLAY_RATE)) && (eosOutSideAd || eosAdPlayback))
 					{
 						// Stream has reached the true end of playback for this period.
 						// The EOS worker job sets eosReached on the track, which causes
 						// MediaTrack::SignalIfEOSReached() to call EndOfStreamReached() on the
-						// pipeline. Once both vEos and aEos are set the FetcherLoop exits below.
-						if (vEos)
+						// pipeline. Once every track in eosTracks is at EOS the FetcherLoop exits below.
+						for (const AampMediaType mediaType : eosTracks)
 						{
-							auto dashWorkerJob = std::make_shared<AampDashWorkerJob>([this]() {
-								mMediaStreamContext[eMEDIATYPE_VIDEO]->eosReached = true;
-								mMediaStreamContext[eMEDIATYPE_VIDEO]->AbortWaitForCachedAndFreeFragment(false);
-								AAMPLOG_INFO("Video EOS Marked");
-							});
-							if (!videoEosSubmitted)
+							if (mMediaStreamContext[mediaType]->eos && !eosSubmitted[mediaType])
 							{
-								if (ISCONFIGSET(eAAMPConfig_DashParallelFragDownload))
-								{
-									aamp->GetAampTrackWorkerManager()->SubmitJob(eMEDIATYPE_VIDEO, dashWorkerJob);
-								}
-								else
-								{
-									dashWorkerJob->Execute();
-								}
-								videoEosSubmitted = true;
+								MarkTrackEos(mediaType, ISCONFIGSET(eAAMPConfig_DashParallelFragDownload), "FetcherLoop");
+								eosSubmitted[mediaType] = true;
+								AAMPLOG_INFO("EOS Reached.eosOutSideAd:%d eosAdPlayback:%d", eosOutSideAd, eosAdPlayback);
 							}
-							AAMPLOG_INFO("EOS Reached.eosOutSideAd:%d eosAdPlayback:%d", eosOutSideAd, eosAdPlayback);
-						}
-						if (audioEnabled)
-						{
-							if (mMediaStreamContext[eMEDIATYPE_AUDIO]->eos)
-							{
-								auto dashWorkerJob = std::make_shared<AampDashWorkerJob>([this]() {
-									mMediaStreamContext[eMEDIATYPE_AUDIO]->eosReached = true;
-									mMediaStreamContext[eMEDIATYPE_AUDIO]->AbortWaitForCachedAndFreeFragment(false);
-									AAMPLOG_INFO("Audio EOS Marked");
-								});
-								if (!audioEosSubmitted)
-								{
-									if (ISCONFIGSET(eAAMPConfig_DashParallelFragDownload))
-									{
-										aamp->GetAampTrackWorkerManager()->SubmitJob(eMEDIATYPE_AUDIO, dashWorkerJob);
-									}
-									else
-									{
-										dashWorkerJob->Execute();
-									}
-									audioEosSubmitted = true;
-								}
-							}
-						}
-						else
-						{ // No Audio enabled , fake the flag to true
-							aEos = true;
-						}
-					}
-					else
-					{
-						if (!audioEnabled)
-						{
-							aEos = true;
 						}
 					}
 
@@ -11046,7 +11028,7 @@ void StreamAbstractionAAMP_MPD::FetcherLoop()
 					};
 
 					// Check for End Of Stream
-					if (vEos && aEos)
+					if (allEos)
 					{
 						AAMPLOG_DEBUG("EOS - Exit fetch loop");
 
@@ -11313,24 +11295,42 @@ void StreamAbstractionAAMP_MPD::TsbReader()
 					exitLoop = true;
 					break;
 				}
+				// Only the readers that Init() enabled gate EOS. The collector's active set
+				// is not used: at a trick rate it still holds the live selection.
+				AampTrackSet readerTracks;
+				AampTrackSet eosReaders;
 				tsbSessionManager->LockReadMutex();
-				bool vEOS = tsbSessionManager->GetTsbReader(eMEDIATYPE_VIDEO)->IsEos();
-				bool aEOS = tsbSessionManager->GetTsbReader(eMEDIATYPE_AUDIO)->IsEos();
+				for (const AampMediaType mediaType : {eMEDIATYPE_VIDEO, eMEDIATYPE_AUDIO})
+				{
+					const std::shared_ptr<AampTsbReader> reader = tsbSessionManager->GetTsbReader(mediaType);
+					if (reader && reader->IsEnabledByInit())
+					{
+						readerTracks = readerTracks.With(mediaType);
+						if (reader->IsEos())
+						{
+							eosReaders = eosReaders.With(mediaType);
+						}
+					}
+				}
 				tsbSessionManager->UnlockReadMutex();
-				if(vEOS || aEOS)
+				const bool anyEOS = !eosReaders.Empty();
+				const bool allEOS = !readerTracks.Empty() && (eosReaders == readerTracks);
+				if(anyEOS)
 				{
 					bool breakLoop = false;
 					// For Slow motion, its better to keep the playback in TSB mode, since chunk injection could get stalled
-					// Hence slow motion will never hit EOS, once TSB data shows up, vEOS will be cleared
-					if(AAMP_NORMAL_PLAY_RATE != aamp->rate && AAMP_SLOWMOTION_RATE != aamp->rate && vEOS)
+					// Hence slow motion will never hit EOS, once TSB data shows up, the reader EOS will be cleared
+					if(AAMP_NORMAL_PLAY_RATE != aamp->rate && AAMP_SLOWMOTION_RATE != aamp->rate)
 					{
 						// Mark trickplay EOS and inform injector to perform seek or seek to live
 						AAMPLOG_INFO("Reader at EOS while trickplay");
-						mMediaStreamContext[eMEDIATYPE_VIDEO]->eosReached = true;
-						mMediaStreamContext[eMEDIATYPE_VIDEO]->AbortWaitForCachedAndFreeFragment(false);
+						for (const AampMediaType mediaType : eosReaders)
+						{
+							MarkTrackEos(mediaType, false, "TsbReader");
+						}
 						breakLoop = true;
 					}
-					if((vEOS && aEOS && (eTUNETYPE_SEEKTOLIVE == mTuneType)) || breakLoop)
+					if((allEOS && (eTUNETYPE_SEEKTOLIVE == mTuneType)) || breakLoop)
 					{
 
 						// In the case of seeking to the Live edge, exit the reader and transfer control to the FetcherLoop.
@@ -11339,14 +11339,29 @@ void StreamAbstractionAAMP_MPD::TsbReader()
 						exitLoop = true;
 						break;
 					}
-					AAMPLOG_INFO("EOS detected (video=%d, audio=%d) - Wait for next fragment", vEOS, aEOS);
+					AAMPLOG_INFO("EOS detected (video=%d, audio=%d) - Wait for next fragment", eosReaders.Contains(eMEDIATYPE_VIDEO), eosReaders.Contains(eMEDIATYPE_AUDIO));
 					TsbReaderSleep(500);
 				}
-				if(cacheFullStatus[eMEDIATYPE_VIDEO] || (vEOS && !aEOS))
+				// Once the primary reader is at EOS, wait on the first reader still delivering
+				const AampMediaType primaryType = PrimaryMediaType();
+				AampMediaType waitType = primaryType;
+				bool waitOnOtherTrack = false;
+				if (eosReaders.Contains(primaryType))
 				{
-					int trackIdx = (vEOS && !aEOS) ? eMEDIATYPE_AUDIO : eMEDIATYPE_VIDEO;
+					for (const AampMediaType mediaType : readerTracks)
+					{
+						if (!eosReaders.Contains(mediaType))
+						{
+							waitType = mediaType;
+							waitOnOtherTrack = true;
+							break;
+						}
+					}
+				}
+				if(cacheFullStatus[primaryType] || waitOnOtherTrack)
+				{
 					// play cache is full , wait until cache is available to inject next, max wait of MAX_WAIT_TIMEOUT_MS
-					(void)mMediaStreamContext[trackIdx]->WaitForCachedFragmentInjected(MAX_WAIT_TIMEOUT_MS, &abortTsbReader);
+					(void)mMediaStreamContext[waitType]->WaitForCachedFragmentInjected(MAX_WAIT_TIMEOUT_MS, &abortTsbReader);
 				}
 				else
 				{

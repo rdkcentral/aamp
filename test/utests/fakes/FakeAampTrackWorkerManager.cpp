@@ -26,6 +26,11 @@
 // inspect it afterwards.
 int g_submitJobCallCount = 0;
 
+// Optional hook invoked with the media type each time SubmitJob is called,
+// after the job has run.  Tests that need to know which worker a job was
+// keyed on install it and must clear it before they finish.
+std::function<void(AampMediaType)> g_submitJobObserver{};
+
 std::shared_ptr<aamp::MockAampTrackWorkerManager> g_mockAampTrackWorkerManager{};
 
 namespace aamp
@@ -134,6 +139,10 @@ namespace aamp
 		if (job)
 		{
 			job->Run(); // Execute the job immediately for testing purposes
+			if (g_submitJobObserver)
+			{
+				g_submitJobObserver(mediaType);
+			}
 			return job->GetFuture();
 		}
 		else
