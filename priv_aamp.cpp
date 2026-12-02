@@ -3645,9 +3645,11 @@ void PrivateInstanceAAMP::ApplySpeedChangeEffects(float rate)
  */
 void PrivateInstanceAAMP::NotifySpeedChanged(float rate, bool changeState)
 {
-	// This speed change supersedes any event still held back for an earlier trickplay rate
-	mDeferredSpeedChange.CancelAndRun([this, rate, changeState] {
-		NotifySpeedChangedInternal(rate, changeState, true);
+	NotifySpeedChangedInternal(rate, changeState, [this, rate] {
+		// This speed change supersedes any event still held back for an earlier trickplay rate
+		mDeferredSpeedChange.CancelAndRun([this, rate] {
+			SendSpeedChangedEvent(rate);
+		});
 	});
 }
 
@@ -3656,12 +3658,17 @@ void PrivateInstanceAAMP::NotifySpeedChanged(float rate, bool changeState)
  */
 void PrivateInstanceAAMP::NotifySpeedChangedDeferred(float rate, bool changeState)
 {
-	mDeferredSpeedChange.DeferAndRun(rate, aamp_GetCurrentTimeMS(), [this, rate, changeState](bool sendNow) {
-		if (!sendNow)
-		{
-			AAMPLOG_MIL("Speed changed event for rate %.2f deferred until the first fragment is injected", rate);
-		}
-		NotifySpeedChangedInternal(rate, changeState, sendNow);
+	NotifySpeedChangedInternal(rate, changeState, [this, rate] {
+		mDeferredSpeedChange.DeferAndRun(rate, aamp_GetCurrentTimeMS(), [this, rate](bool sendNow) {
+			if (sendNow)
+			{
+				SendSpeedChangedEvent(rate);
+			}
+			else
+			{
+				AAMPLOG_MIL("Speed changed event for rate %.2f deferred until the first fragment is injected", rate);
+			}
+		});
 	});
 }
 
@@ -3714,7 +3721,7 @@ void PrivateInstanceAAMP::SendSpeedChangedEvent(float rate)
 /**
  * @brief Apply a speed change and optionally send the speed changed event
  */
-void PrivateInstanceAAMP::NotifySpeedChangedInternal(float rate, bool changeState, bool sendEvent)
+void PrivateInstanceAAMP::NotifySpeedChangedInternal(float rate, bool changeState, const std::function<void()> &sendEvent)
 {
 	if (changeState)
 	{
@@ -3740,10 +3747,7 @@ void PrivateInstanceAAMP::NotifySpeedChangedInternal(float rate, bool changeStat
 			PlayerCCManager::GetInstance()->SetTrickplayStatus(true);
 		}
 	}
-	if (sendEvent)
-	{
-		SendSpeedChangedEvent(rate);
-	}
+	sendEvent();
 	if(ISCONFIGSET_PRIV(eAAMPConfig_UseSecManager) || ISCONFIGSET_PRIV(eAAMPConfig_UseFireboltSDK))
 	{
 		mDRMLicenseManager->setPlaybackSpeedState(IsLive(), GetCurrentLatencyMs(), IsAtLivePoint(), GetLiveOffsetMs(),rate, GetStreamPositionMs());

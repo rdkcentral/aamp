@@ -610,6 +610,43 @@ TEST_F(PrivAampPrivTests, DeferredSpeedChanged_NewerSpeedChange_DropsPendingEven
 }
 
 /**
+ * @brief A state changed listener can call back into the player while a speed change is being notified.
+ *
+ * NotifySpeedChanged() changes the state, which delivers AAMP_EVENT_STATE_CHANGED synchronously on the
+ * caller's (main) thread. An application handling it may change the rate or stop playback, which arms or
+ * cancels the deferred speed changed event. That must not deadlock on the deferral's lock.
+ */
+TEST_F(PrivAampPrivTests, DeferredSpeedChanged_StateChangedListenerReentersPlayer_DoesNotDeadlock)
+{
+	EXPECT_CALL(*g_mockAampConfig, IsConfigSet(_)).WillRepeatedly(Return(false));
+	testp_aamp->SetState(eSTATE_PAUSED, false);
+
+	EXPECT_CALL(*g_mockAampEventManager, IsEventListenerAvailable(AAMP_EVENT_STATE_CHANGED)).WillRepeatedly(Return(true));
+	TestablePrivAamp *player = testp_aamp;
+	EXPECT_CALL(*g_mockAampEventManager, SendEvent(AnEventOfType(AAMP_EVENT_STATE_CHANGED), AAMP_EVENT_SYNC_MODE))
+		.WillOnce([player](const AAMPEventPtr &, AAMPEventMode) {
+			// What a rate change or stop requested from the listener does first
+			(void)player->ArmDeferredSpeedChangedEvent(false);
+		});
+	EXPECT_CALL(*g_mockAampEventManager, SendEvent(SpeedChanged(AAMP_NORMAL_PLAY_RATE), _)).Times(1);
+
+	auto done = std::make_shared<std::promise<void>>();
+	std::future<void> finished = done->get_future();
+	std::thread([player, done] {
+		player->NotifySpeedChanged(AAMP_NORMAL_PLAY_RATE, true);
+		done->set_value();
+	}).detach();
+
+	if (finished.wait_for(std::chrono::seconds(5)) != std::future_status::ready)
+	{
+		// The notifying thread is stuck holding the player; leak it rather than delete it under that thread
+		testp_aamp = nullptr;
+		FAIL() << "NotifySpeedChanged() deadlocked when the state changed listener re-entered the player";
+	}
+	EXPECT_EQ(testp_aamp->GetState(), eSTATE_PLAYING);
+}
+
+/**
  * @brief Change the language while playing live with AAMP TSB enabled.
  */
 TEST_F(PrivAampPrivTests, SetPreferredLanguagesPlayingLiveAampTsbTest)

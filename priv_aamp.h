@@ -45,6 +45,7 @@
 #include <array>
 #include <unordered_map>
 #include <map>
+#include <functional>
 #include <set>
 #include <list>
 #include <sstream>
@@ -4644,14 +4645,16 @@ protected:
 
 	/**
 	 * @fn NotifySpeedChangedInternal
-	 * @brief Apply a speed change (state, subtitles, CC, DRM) and optionally send the speed changed event
+	 * @brief Apply a speed change (state, subtitles, CC, DRM) and send or defer the speed changed event
 	 *
 	 * @param[in] rate - New speed
 	 * @param[in] changeState - true if state change to be done, false otherwise
-	 * @param[in] sendEvent - true to send AAMP_EVENT_SPEED_CHANGED now
+	 * @param[in] sendEvent - called where AAMP_EVENT_SPEED_CHANGED is due, to send or defer it. Only this
+	 *                        runs under the deferral lock: the state change delivers AAMP_EVENT_STATE_CHANGED
+	 *                        synchronously, and a listener may call back into the player.
 	 * @return void
 	 */
-	void NotifySpeedChangedInternal(float rate, bool changeState, bool sendEvent);
+	void NotifySpeedChangedInternal(float rate, bool changeState, const std::function<void()> &sendEvent);
 	std::map<guint, bool> mPendingAsyncEvents;
 	std::unordered_map<std::string, std::vector<std::string>> mCustomHeaders;
 	bool mIsFirstRequestToFOG;
