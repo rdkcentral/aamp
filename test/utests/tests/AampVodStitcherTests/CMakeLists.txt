@@ -54,6 +54,7 @@ set(DASH_PARSER_SOURCES
 
 set(TEST_SOURCES
     AampVodStitcherTrimPeriodTests.cpp
+    AampVodStitcherReservationTests.cpp
     AampVodStitcherTests.cpp)
 
 # admanager_mpd.cpp is linked only because BuildStitchedVodManifest (in the same

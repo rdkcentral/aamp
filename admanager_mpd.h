@@ -412,8 +412,8 @@ struct VodAdBreakInfo {
 struct VodAdEventEntry {
 	std::string breakId;              /**< Reservation ID — maps to VodAdBreakInfo::breakId */
 	std::string adId;                 /**< Ad identifier — maps to VodAdBreakInfo::adId */
-	double      breakStartSec;        /**< Absolute stitched-timeline start of the reservation */
-	double      breakDurationSec;     /**< Total duration of the insertion (sum of all ad periods) */
+	double      breakStartSec;        /**< Absolute stitched-timeline start of the reservation (first ad of this breakId) */
+	double      breakDurationSec;     /**< Duration of the reservation (the ads of this breakId, not every ad chained at the splice point) */
 	double      adStartSec;           /**< Absolute stitched-timeline start of this specific ad */
 	double      adDurationSec;        /**< Duration of this specific ad period */
 	bool        reservationStartFired;/**< true once AD_RESERVATION_START has been sent */

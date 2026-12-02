@@ -555,3 +555,60 @@ TEST_F(VodStitchedAdEventsTests, PlacementEnd_NotFiredWithoutStart)
     EXPECT_TRUE(mCdai->mVodAdEventTracker[0].placementStartFired);
     EXPECT_TRUE(mCdai->mVodAdEventTracker[0].placementEndFired);
 }
+
+// ===========================================================================
+// 13. Pod registered as one breakId per ad (as PPJS does), with each breakId's
+//     reservation window spanning only its own ad (as the stitcher records it).
+//     Ad events are queued and delivered strictly in order once the playhead
+//     reaches each event's target, so every event must already be due when it
+//     is sent: one that is not holds back every event queued after it.
+// ===========================================================================
+TEST_F(VodStitchedAdEventsTests, ChainedBreakIdPod_EveryEventDueWhenSent)
+{
+    struct Ad { const char *breakId; const char *adId; double startSec; double durSec; };
+    const std::vector<Ad> pod{
+        { "mid#0", "mid#0:a", 100.0,  30.0 },
+        { "mid#1", "mid#1:b", 130.0,  15.0 },
+        { "mid#2", "mid#2:c", 145.0,  30.04 },
+        { "mid#3", "mid#3:d", 175.04, 19.995 }
+    };
+    for (const Ad &ad : pod)
+        AddEntry(ad.breakId, ad.adId, ad.startSec, ad.durSec, ad.startSec, ad.durSec);
+
+    struct Sent { AAMPEventType type; std::string id; uint64_t targetMs; double positionMs; };
+    std::vector<Sent> sent;
+    double positionMs = 0.0;
+
+    EXPECT_CALL(*g_mockPrivateInstanceAAMP, SendAdReservationEvent(_, _, _, _, false, _))
+        .WillRepeatedly([&](AAMPEventType type, const std::string &id, uint64_t, uint64_t targetMs,
+                            bool, const std::string &) {
+            sent.push_back({type, id, targetMs, positionMs});
+        });
+    EXPECT_CALL(*g_mockPrivateInstanceAAMP, SendAdPlacementEvent(_, _, _, _, _, _, false, _))
+        .WillRepeatedly([&](AAMPEventType type, const std::string &id, uint32_t, uint64_t targetMs,
+                            uint32_t, uint32_t, bool, long) {
+            sent.push_back({type, id, targetMs, positionMs});
+        });
+
+    // 250 ms progress ticks across the whole pod
+    for (positionMs = 99000.0; positionMs <= 200000.0; positionMs += 250.0)
+        mCdai->CheckVodStitchedAdEvents(positionMs);
+
+    ASSERT_EQ(sent.size(), pod.size() * 4);
+    for (size_t i = 0; i < sent.size(); i++)
+    {
+        SCOPED_TRACE(i);
+        const Sent &s = sent[i];
+        const Ad &ad = pod[i / 4];
+        EXPECT_LE(static_cast<double>(s.targetMs), s.positionMs);
+        // Sent on the first tick at or after its target
+        EXPECT_LT(s.positionMs - static_cast<double>(s.targetMs), 250.0 + 1.0);
+        static const AAMPEventType kOrder[] = {
+            AAMP_EVENT_AD_RESERVATION_START, AAMP_EVENT_AD_PLACEMENT_START,
+            AAMP_EVENT_AD_PLACEMENT_END, AAMP_EVENT_AD_RESERVATION_END };
+        EXPECT_EQ(s.type, kOrder[i % 4]);
+        const bool isReservation = (s.type == AAMP_EVENT_AD_RESERVATION_START ||
+                                    s.type == AAMP_EVENT_AD_RESERVATION_END);
+        EXPECT_EQ(s.id, isReservation ? ad.breakId : ad.adId);
+    }
+}

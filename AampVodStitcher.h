@@ -31,9 +31,11 @@
 #pragma once
 
 #include <string>
+#include <vector>
 
 class PrivateInstanceAAMP;
 class PrivateCDAIObjectMPD;
+struct VodAdEventEntry;
 
 /**
  * @brief Build a stitched VOD MPD from main content + resolved ad breaks.
@@ -68,6 +70,18 @@ std::string BuildStitchedVodManifest(
  *        Never throws.  Exposed for L1 unit tests.
  */
 bool CanStitchVodMpd(const std::string &mpdText);
+
+/**
+ * @brief Set the reservation window (breakStartSec/breakDurationSec) of the ad
+ *        event entries recorded for one splice point.  Each breakId's window spans
+ *        only the ads registered under that breakId (from the start of its first ad
+ *        to the end of its last), not every ad chained at the splice point, so its
+ *        RESERVATION_END is due when its own last ad ends.
+ *        Exposed for L1 unit tests.
+ *
+ * @param entries Entries for one splice point, with adStartSec/adDurationSec set.
+ */
+void SetVodReservationWindows(std::vector<VodAdEventEntry> &entries);
 
 /**
  * @brief Snap a period-relative splice time to a segment boundary of the
