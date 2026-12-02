@@ -11743,9 +11743,12 @@ void StreamAbstractionAAMP_MPD::StartFromAampLocalTsb(void)
 	}
 	try
 	{
-		abortTsbReader = false;
 		if (!tsbReaderThreadID.joinable())
 		{
+			{
+				std::lock_guard<std::mutex> lock(mTsbReaderAbortMutex);
+				abortTsbReader = false;
+			}
 			tsbReaderThreadID = std::thread(&StreamAbstractionAAMP_MPD::TsbReader, this);
 			AAMPLOG_INFO("Thread created for TsbReader [%zx]", GetPrintableThreadID(tsbReaderThreadID));
 		}

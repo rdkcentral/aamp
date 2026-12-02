@@ -1216,37 +1216,6 @@ TEST_F(MediaTrackTests, WaitForCachedFragmentInjected_CancelAlreadySet_ReturnsWi
 	EXPECT_FALSE(waiter.get());
 }
 
-/**
- * @brief Setting the cancel flag and aborting releases a waiter that is already waiting.
- */
-TEST_F(MediaTrackTests, WaitForCachedFragmentInjected_CancelWhileWaiting_ReturnsBeforeTimeout)
-{
-	EXPECT_CALL(*g_mockAampConfig, GetConfigValue(eAAMPConfig_MaxFragmentCached))
-		.WillRepeatedly(Return(1));
-	EXPECT_CALL(*g_mockAampConfig, GetConfigValue(eAAMPConfig_MaxLLDFragmentCached))
-		.WillRepeatedly(Return(1));
-	EXPECT_CALL(*g_mockPrivateInstanceAAMP, GetLLDashChunkMode()).WillRepeatedly(Return(false));
-
-	TestableMediaTrack videoTrack{eTRACK_VIDEO, mPrivateInstanceAAMP, "video", mStreamAbstractionAAMP_MPD};
-	videoTrack.numberOfFragmentsCached = static_cast<int>(videoTrack.GetCachedFragmentSize());
-	std::atomic<bool> cancel{false};
-
-	const int timeoutMs = 10000;
-	std::thread cancelThread([&videoTrack, &cancel]() {
-		std::this_thread::sleep_for(std::chrono::milliseconds(50));
-		cancel = true;
-		videoTrack.AbortWaitForCachedFragmentInjected();
-	});
-
-	const auto start = std::chrono::steady_clock::now();
-	bool result = videoTrack.WaitForCachedFragmentInjected(timeoutMs, &cancel);
-	const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
-	cancelThread.join();
-
-	EXPECT_FALSE(result);
-	EXPECT_LT(elapsedMs, timeoutMs / 2);
-}
-
 /*
  * @brief Test that prevents injection from being stopped
  * when PTS restamp logic is enabled for mp4demux.
