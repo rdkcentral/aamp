@@ -39,6 +39,7 @@ PrivateInstanceAAMP::PrivateInstanceAAMP(AampConfig *config) :
 	mLiveOffset(AAMP_LIVE_OFFSET),
 	seek_pos_seconds(-1),
 	rate(0),
+	mSinkPaused(false),
 	subtitles_muted(true),
 	subscribedTags(),
 	httpHeaderResponses(),
@@ -117,6 +118,7 @@ PrivateInstanceAAMP::PrivateInstanceAAMP(AampConfig *config) :
 	mIsInbandCC(true),
 	bitrateList(),
 	userProfileStatus(false),
+	mAudioOnlyPb(false),
 	mCurrentAudioTrackIndex(-1),
 	mCurrentTextTrackIndex(-1),
 	mEncryptedPeriodFound(false),
@@ -739,7 +741,7 @@ bool PrivateInstanceAAMP::IsTuneCompleted()
 	return false;
 }
 
-void PrivateInstanceAAMP::SendWatermarkSessionUpdateEvent(uint32_t sessionHandle, uint32_t status, const std::string &system)
+void PrivateInstanceAAMP::SendWatermarkSessionUpdateEvent(const std::string& sessionHandle, uint32_t status, const std::string &system)
 {
 	return;
 }

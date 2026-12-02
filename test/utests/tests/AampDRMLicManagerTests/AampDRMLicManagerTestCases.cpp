@@ -265,6 +265,51 @@ TEST_F(AampDRMLicManagerTests, ConstructorForwardsNullCreatorByDefault)
 }
 
 /**
+ * @brief Invokes a middleware watermark callback with the handle form that middleware reports.
+ *
+ * Current middleware reports UUID strings; older middleware reports numeric handles.
+ * @return the handle AAMP is expected to forward
+ */
+template <typename Callback>
+static std::string InvokeWatermarkCallback(const Callback &callback, uint32_t status, const std::string &system)
+{
+	if constexpr (kMpiSessionIdIsString)
+	{
+		const std::string uuid = "4d1cb20e-48f0-4b81-9dd9-7d82ab9ba12f";
+		callback(uuid, status, system);
+		return uuid;
+	}
+	else
+	{
+		callback(123u, status, system);
+		return "123";
+	}
+}
+
+/**
+ * @brief Verify the watermark callback registered with the middleware forwards the
+ * session handle to AAMP as a string, along with the status and system.
+ *
+ * With current middleware the UUID must pass through unchanged; with older middleware
+ * the numeric handle must arrive as its decimal string.
+ */
+TEST_F(AampDRMLicManagerTests, WatermarkCallbackForwardsSessionHandleAsString)
+{
+	MpiWatermarkSessionCallback callback;
+	EXPECT_CALL(*g_mockDRMSessionManager, CaptureWatermarkSessionCallback(_))
+		.WillOnce(testing::SaveArg<0>(&callback));
+	AampDRMLicenseManager licenseManager(5, mPrivateInstanceAAMP.get());
+	ASSERT_TRUE(callback);
+
+	std::string forwardedHandle;
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, SendWatermarkSessionUpdateEvent(_, 200u, "SystemString"))
+		.WillOnce(testing::SaveArg<0>(&forwardedHandle));
+
+	const std::string expectedHandle = InvokeWatermarkCallback(callback, 200, "SystemString");
+	EXPECT_EQ(forwardedHandle, expectedHandle);
+}
+
+/**
  * @brief Test OCDM session construction failure error mapping
  * 
  * Validates that MW_DRM_SESSION_CREATE_FAILED from middleware layer

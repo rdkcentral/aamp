@@ -34,6 +34,7 @@
 #include <vector>
 #include <array>
 #include <condition_variable>
+#include <atomic>
 
 #include <glib.h>
 #include "subtitleParser.h"
@@ -504,6 +505,12 @@ public:
 	bool isFragmentInjectorThreadStarted();
 	bool isPlaylistDownloaderThreadStarted();
 	void MonitorBufferHealth();
+
+	/**
+	 * @brief Stop and join the buffer monitor thread
+	 *
+	 */
+	void StopBufferMonitor();
 	/**
 	 * @brief Signal the clock to subtitle module
 	 */
@@ -593,6 +600,13 @@ public:
 	void FlushFragments();
 
 	/**
+	 * @fn FlushFragmentsLocked
+	 * @brief Same as FlushFragments(), but the caller must already hold the track mutex
+	 * @return void
+	 */
+	void FlushFragmentsLocked();
+
+	/**
 	 * @brief API to wait thread until the fragment cached after audio reconfiguration
 	 */
 	void WaitForCachedAudioFragmentAvailable(void);
@@ -669,7 +683,7 @@ public:
 	virtual void ResetTrickModePtsRestamping(void);
 
 	/**
-	 * @fn GetTimeBasedBufferManager 
+	 * @fn GetTimeBasedBufferManager
 	 *
 	 * @brief Get the time based buffer manager for this track
 	 *
@@ -720,7 +734,7 @@ protected:
 	double GetLastInjectedFragmentPosition() { return lastInjectedPosition; }
 
 private:
-	
+
 	/**
 	 * @fn GetBufferHealthStatusString
 	 *
@@ -826,6 +840,7 @@ private:
 	std::thread fragmentInjectorThreadID;  	/**< Fragment injector thread id*/
 	std::condition_variable fragmentInjected;	/**< Signaled after a fragment is injected*/
 	std::thread bufferMonitorThreadID;    	/**< Buffer Monitor thread id */
+	std::atomic_bool bufferMonitorStop{false};	/**< Set to request the Buffer Monitor thread to exit */
 	std::thread subtitleClockThreadID;    	/**< subtitle clock synchronisation thread id */
 	int totalFragmentsDownloaded{0};       	/**< Total fragments downloaded since start by track*/
 	bool UpdateSubtitleClockTaskStarted{false}; /**< Subtitle clock synchronization thread started, or not */
@@ -993,6 +1008,19 @@ public:
 	{
 		(void)type;
 		return nullptr;
+	}
+
+	/**
+	 *   @brief Track whose timeline is the reference for position, first PTS and manifest updates
+	 *
+	 *   ABR selects this track's profiles. Only the DASH collector overrides it; the other collectors keep video.
+	 *   Code that pairs audio against video (A/V alignment, EOS, muxed checks) reads the video slot directly.
+	 *
+	 *   @return Track type; video unless a derived class reports otherwise
+	 */
+	virtual TrackType GetPrimaryTrackType() const
+	{
+		return eTRACK_VIDEO;
 	}
 
 	/**
@@ -1665,7 +1693,7 @@ public:
 	 *   @return duration of currently buffered video in seconds
 	 */
 	double GetBufferedVideoDurationSec();
-	
+
 	/**
 	 * @fn StartUnderflowMonitor
 	 * @brief Start UnderflowMonitor Thread.
@@ -2024,7 +2052,7 @@ public:
 	 *   @fn ReinitializeInjection
 	 *   @brief Re-Initialize the injection logic
 	 *   @param[in] rate - play rate
-	 */	
+	 */
 	void ReinitializeInjection(double rate);
 
 protected:
