@@ -3809,9 +3809,11 @@ bool PrivateInstanceAAMP::ProcessPendingDiscontinuity()
 
 			StreamOutputFormat videoFormat = FORMAT_INVALID;
 			StreamOutputFormat audioFormat = FORMAT_INVALID;
-			GetStreamFormat(videoFormat, audioFormat, mSubtitleFormat);
+			StreamOutputFormat subtitleFormat = mSubtitleFormat.load();
+			GetStreamFormat(videoFormat, audioFormat, subtitleFormat);
 			mVideoFormat = videoFormat;
 			mAudioFormat = audioFormat;
+			mSubtitleFormat = subtitleFormat;
 
 			StreamSink *sink = AampStreamSinkManager::GetInstance().GetStreamSink(this);
 			if (sink)
@@ -6547,10 +6549,12 @@ void PrivateInstanceAAMP::TuneHelper(TuneType tuneType, bool seekWhilePaused)
 
 		StreamOutputFormat videoFormat = FORMAT_INVALID;
 		StreamOutputFormat audioFormat = FORMAT_INVALID;
-		GetStreamFormat(videoFormat, audioFormat, mSubtitleFormat);
+		StreamOutputFormat subtitleFormat = mSubtitleFormat.load();
+		GetStreamFormat(videoFormat, audioFormat, subtitleFormat);
 		mVideoFormat = videoFormat;
 		mAudioFormat = audioFormat;
-		AAMPLOG_INFO("TuneHelper : mVideoFormat %d, mAudioFormat %d mSubtitleFormat %d", videoFormat, audioFormat, mSubtitleFormat);
+		mSubtitleFormat = subtitleFormat;
+		AAMPLOG_INFO("TuneHelper : mVideoFormat %d, mAudioFormat %d mSubtitleFormat %d", videoFormat, audioFormat, subtitleFormat);
 
 		//Identify if HLS with mp4 fragments, to change media format
 		if (mVideoFormat == FORMAT_ISO_BMFF && mMediaFormat == eMEDIAFORMAT_HLS)
@@ -15568,7 +15572,7 @@ MediaCodecInfo PrivateInstanceAAMP::GetMediaCodecInfo(AampMediaType type)
 				codecInfo.mCodecFormat = static_cast<GstStreamOutputFormat>(mAudioFormat.load());
 				break;
 			case eMEDIATYPE_SUBTITLE:
-				codecInfo.mCodecFormat = static_cast<GstStreamOutputFormat>(mSubtitleFormat);
+				codecInfo.mCodecFormat = static_cast<GstStreamOutputFormat>(mSubtitleFormat.load());
 				break;
 			default:
 				AAMPLOG_WARN("Invalid mediaType %d, returning default codec info", type);

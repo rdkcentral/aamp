@@ -1006,7 +1006,7 @@ public:
 	std::atomic<StreamOutputFormat> mVideoFormat;
 	std::atomic<StreamOutputFormat> mAudioFormat;
 	StreamOutputFormat mPreviousAudioType; 		/**< Used to maintain previous audio type of HLS playback */
-	StreamOutputFormat mSubtitleFormat{FORMAT_UNKNOWN};
+	std::atomic<StreamOutputFormat> mSubtitleFormat{FORMAT_UNKNOWN};
 	std::condition_variable_any mDownloadsDisabled;
 	bool mDownloadsEnabled;
 	std::map<AampMediaType, bool> mMediaDownloadsEnabled; /* Used to enable/Disable individual mediaType downloads */
