@@ -113,6 +113,7 @@ public:
 
 	// Promote protected members so tests can set them directly.
 	using MediaTrack::fragmentIdxToFetch;
+	using MediaTrack::UpdateTSAfterInject;
 
 protected:
 	// Must return something non-null to avoid a crash
@@ -1214,6 +1215,40 @@ TEST_F(MediaTrackTests, WaitForCachedFragmentInjected_CancelAlreadySet_ReturnsWi
 	}
 	ASSERT_EQ(status, std::future_status::ready);
 	EXPECT_FALSE(waiter.get());
+}
+
+/**
+ * @brief With minFreeFragments, the wait lasts until that many cache slots are free, not just one.
+ *
+ * The TsbReader needs two free slots to push a fragment that brings a new init fragment. With one slot
+ * free the wait must time out, and an injection that frees a second slot must release it.
+ */
+TEST_F(MediaTrackTests, WaitForCachedFragmentInjected_MinFreeFragments_WaitsForEnoughFreeSlots)
+{
+	EXPECT_CALL(*g_mockAampConfig, GetConfigValue(eAAMPConfig_MaxFragmentCached))
+		.WillRepeatedly(Return(4));
+	EXPECT_CALL(*g_mockAampConfig, GetConfigValue(eAAMPConfig_MaxLLDFragmentCached))
+		.WillRepeatedly(Return(4));
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, GetLLDashChunkMode()).WillRepeatedly(Return(false));
+
+	TestableMediaTrack videoTrack{eTRACK_VIDEO, mPrivateInstanceAAMP, "video", mStreamAbstractionAAMP_MPD};
+	const int cacheSize = static_cast<int>(videoTrack.GetCachedFragmentSize());
+	ASSERT_EQ(cacheSize, 4);
+	videoTrack.numberOfFragmentsCached = cacheSize - 1;
+
+	// One slot is free: enough for one fragment, not for an init fragment and a fragment
+	EXPECT_TRUE(videoTrack.WaitForCachedFragmentInjected(0));
+	EXPECT_FALSE(videoTrack.WaitForCachedFragmentInjected(50 /*ms*/, nullptr, 2));
+
+	std::thread injectThread([&videoTrack]() {
+		std::this_thread::sleep_for(std::chrono::milliseconds(50));
+		videoTrack.UpdateTSAfterInject();
+	});
+	const bool result = videoTrack.WaitForCachedFragmentInjected(5000 /*ms*/, nullptr, 2);
+	injectThread.join();
+
+	EXPECT_TRUE(result);
+	EXPECT_EQ(videoTrack.numberOfFragmentsCached, cacheSize - 2);
 }
 
 /*
