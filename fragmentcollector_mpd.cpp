@@ -640,6 +640,7 @@ bool StreamAbstractionAAMP_MPD::FetchFragment(MediaStreamContext *pMediaStreamCo
 	}
 
 	double scaledPts = static_cast<double>(pMediaStreamContext->fragmentDescriptor.Time) / static_cast<double>(pMediaStreamContext->fragmentDescriptor.TimeScale);
+	bool codecChanged = pMediaStreamContext->mediaType == eMEDIATYPE_AUDIO && ClaimCodecChangedStatus();
 	DownloadInfoPtr downloadInfo = std::make_shared<DownloadInfo>(
 		static_cast<AampMediaType>(pMediaStreamContext->type),
 		static_cast<AampCurlInstance>(curlInstance),
@@ -657,7 +658,8 @@ bool StreamAbstractionAAMP_MPD::FetchFragment(MediaStreamContext *pMediaStreamCo
 		pMediaStreamContext->fragmentDescriptor.TimeScale,
 		pMediaStreamContext->fragmentDescriptor.Bandwidth,
 		mPTSOffset,
-		uriList);
+		uriList,
+		codecChanged);
 
 	// Wrap the lambda in a JobWrapper
 	auto downloadJob = std::make_shared<aamp::MediaSegmentDownloadJob>(downloadInfo, [this, pMediaStreamContext, downloadInfo]() {
@@ -7097,8 +7099,10 @@ void StreamAbstractionAAMP_MPD::SelectAudioTrack(std::vector<AudioTrackInfo> &aT
 	if (aamp->mPreviousAudioType != selectedCodecType)
 	{
 		AAMPLOG_MIL("StreamAbstractionAAMP_MPD: AudioType Changed %d -> %d", aamp->mPreviousAudioType, selectedCodecType);
-		aamp->mPreviousAudioType = selectedCodecType;
-		SetESChangeStatus();
+		if(aamp->mPreviousAudioType != FORMAT_UNKNOWN)
+		{
+			SetCodecChangedStatus();
+		}
 	}
 }
 
@@ -10528,7 +10532,7 @@ void StreamAbstractionAAMP_MPD::DetectDiscontinuityAndFetchInit(bool periodChang
 				* 1. If the next segment time is not matching with the next period segment start time.
 				* 2. To reconfigure the pipeline, if there is a change in the Audio Codec even if there is no change in segment start time in multi period content.
 				*/
-				if ((segmentTemplates.GetSegmentTimeline() != NULL && nextSegmentTime != segmentStartTime) || GetESChangeStatus() || ISCONFIGSET(eAAMPConfig_ForceMultiPeriodDiscontinuity))
+				if ((segmentTemplates.GetSegmentTimeline() != NULL && nextSegmentTime != segmentStartTime) || GetCodecChangedStatus() || ISCONFIGSET(eAAMPConfig_ForceMultiPeriodDiscontinuity))
 				{
 					AAMPLOG_WARN("StreamAbstractionAAMP_MPD: discontinuity detected nextSegmentTime %" PRIu64 " FirstSegmentStartTime %" PRIu64 " ", nextSegmentTime, segmentStartTime);
 					discontinuity = true;

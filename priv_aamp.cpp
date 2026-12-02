@@ -477,6 +477,20 @@ static MediaTypeTelemetry aamp_GetMediaTypeForTelemetry(AampMediaType type)
 	return ret;
 }
 
+static void UpdateLastConfiguredAudioFormat(PrivateInstanceAAMP *aamp)
+{
+	AudioTrackInfo audioTrack;
+	if (aamp->mpStreamAbstractionAAMP &&
+		aamp->mpStreamAbstractionAAMP->GetCurrentAudioTrack(audioTrack))
+	{
+		const FormatMap *format = GetAudioFormatForCodec(audioTrack.codec.c_str());
+		if (format)
+		{
+			aamp->mPreviousAudioType = format->format;
+		}
+	}
+}
+
 double PrivateInstanceAAMP::RecalculatePTS(AampMediaType mediaType, const void *ptr, size_t len )
 {
 	double ret = 0;
@@ -3933,6 +3947,7 @@ bool PrivateInstanceAAMP::ProcessPendingDiscontinuity()
 					GetStreamCodecInfo(),
 					mpStreamAbstractionAAMP->GetESChangeStatus(),
 					mIsTrackIdMismatch /*setReadyAfterPipelineCreation*/);
+				UpdateLastConfiguredAudioFormat(this);
 
 				/*
 				*  Truth table for Flush call as per previous impl for reference
@@ -6762,6 +6777,7 @@ void PrivateInstanceAAMP::TuneHelper(TuneType tuneType, bool seekWhilePaused)
 				{
 					sink->Configure(GetStreamCodecInfo(),
 						mpStreamAbstractionAAMP->GetESChangeStatus());
+					UpdateLastConfiguredAudioFormat(this);
 				}
 			}
 			else
@@ -12887,6 +12903,7 @@ void PrivateInstanceAAMP::SetStreamFormat(StreamOutputFormat videoFormat, Stream
 		{
 			sink->Configure(GetStreamCodecInfo(),
 				false);
+			UpdateLastConfiguredAudioFormat(this);
 		}
 	}
 }
