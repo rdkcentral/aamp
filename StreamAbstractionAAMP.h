@@ -380,9 +380,10 @@ public:
 	 * @param cancel - optional flag, checked under the track lock before and on each wake-up. Setting it does not
 	 *                 wake a waiter by itself: set it, then call AbortWaitForCachedFragmentInjected(). The wait
 	 *                 then ends whether it started before or after the abort.
-	 * @retval true if fragment injected, false on abort.
+	 * @param minFreeFragments - number of free cache slots to wait for
+	 * @retval true if at least minFreeFragments slots are free, false on abort or timeout.
 	 */
-	bool WaitForCachedFragmentInjected(int timeoutMs = -1, const std::atomic<bool> *cancel = nullptr);
+	bool WaitForCachedFragmentInjected(int timeoutMs = -1, const std::atomic<bool> *cancel = nullptr, uint32_t minFreeFragments = 1);
 
 	/**
 	 * @fn AbortWaitForCachedAndFreeFragment
