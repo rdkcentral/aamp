@@ -1206,7 +1206,13 @@ TEST_F(MediaTrackTests, WaitForCachedFragmentInjected_CancelAlreadySet_ReturnsWi
 		return timeoutWait || infiniteWait;
 	});
 
-	ASSERT_EQ(waiter.wait_for(std::chrono::seconds(5)), std::future_status::ready);
+	const auto status{waiter.wait_for(std::chrono::seconds(5))};
+	if (status != std::future_status::ready)
+	{
+		videoTrack.AbortWaitForCachedAndFreeFragment(true);
+		waiter.wait();
+	}
+	ASSERT_EQ(status, std::future_status::ready);
 	EXPECT_FALSE(waiter.get());
 }
 
