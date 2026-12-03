@@ -84,13 +84,17 @@ bool getContentProtectionAsVerboseErrorCode(int32_t httpCode, int32_t &secManage
 	return false;
 }
 
-ContentProtectionFirebolt::ContentProtectionFirebolt() : mInitialized(false), mSpeedStateMutex(), mContentProtectionMutex(), mFireboltInitMutex()
+ContentProtectionFirebolt::ContentProtectionFirebolt() : mFireboltInitMutex(), mContentProtectionMutex(), mSpeedStateMutex(),
+	mInitialized(false), m_pFireboltInterface(), mDeferredSessionCloseMutex(), mDeferredSessionCloseCondition(),
+	mPendingDeferredSessionCloses(0), mAcceptDeferredSessionCloses(true)
 {
+	StartScheduler();
 	Initialize();	
 }
 ContentProtectionFirebolt::~ContentProtectionFirebolt()
 {
 	DeInitialize();
+	StopScheduler();
 }
 
 // TODO- Yet to test Watermark Events as ContentProtection Thunder Plugin have issues.
@@ -155,6 +159,10 @@ void ContentProtectionFirebolt::Initialize()
 {
 	MW_LOG_INFO("ContentProtectionFirebolt Initialize ");
 	m_pFireboltInterface = FireboltInterface::GetInstance();
+	{
+		std::lock_guard<std::mutex> lock(mDeferredSessionCloseMutex);
+		mAcceptDeferredSessionCloses = true;
+	}
 	mInitialized = true;
 	/* hide watermarking at startup */
 	int64_t sessionId = 0;
@@ -166,6 +174,11 @@ void ContentProtectionFirebolt::Initialize()
 
 void ContentProtectionFirebolt::DeInitialize()
 {
+	{
+		std::lock_guard<std::mutex> lock(mDeferredSessionCloseMutex);
+		mAcceptDeferredSessionCloses = false;
+	}
+	WaitForDeferredSessionCloses();
 	/* SessionID is not used internally in CP Thunder Plugin for ShowWatermark.
 	   However Native SDK requires it to be sent. Keeping it dummy*/
 	ShowWatermark(false, 0);
@@ -459,6 +472,55 @@ bool ContentProtectionFirebolt::AcquireLicenseOpenOrUpdate( std::string clientId
 
 void ContentProtectionFirebolt::CloseDrmSession(int64_t sessionId)
 {
+	if (!IsActive())
+	{
+		MW_LOG_ERR("Firebolt is not active (or) channel couldn't be opened");
+		return;
+	}
+
+	bool deferClose = false;
+	{
+		std::lock_guard<std::mutex> lock(mDeferredSessionCloseMutex);
+		if (mAcceptDeferredSessionCloses)
+		{
+			++mPendingDeferredSessionCloses;
+			deferClose = true;
+		}
+	}
+	if (!deferClose)
+	{
+		MW_LOG_INFO("Deferred DRM close is shutting down; closing sessionId: %" PRId64 " synchronously", sessionId);
+		CloseDrmSessionNow(sessionId);
+		return;
+	}
+
+	const auto enqueueTime = std::chrono::steady_clock::now();
+	const int taskId = ScheduleTask(PlayerAsyncTaskObj(
+		[this, sessionId, enqueueTime](void *)
+		{
+			const auto queueWaitMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+				std::chrono::steady_clock::now() - enqueueTime).count();
+			MW_LOG_INFO("Executing deferred DRM session close for sessionId: %" PRId64 ", queue wait: %lld ms",
+				sessionId, static_cast<long long>(queueWaitMs));
+			CloseDrmSessionNow(sessionId);
+			CompleteDeferredSessionClose();
+		},
+		nullptr,
+		"drm_session_close"));
+
+	if (taskId == PLAYER_TASK_ID_INVALID)
+	{
+		MW_LOG_WARN("Unable to queue DRM session close for sessionId: %" PRId64 "; closing synchronously", sessionId);
+		CloseDrmSessionNow(sessionId);
+		CompleteDeferredSessionClose();
+		return;
+	}
+
+	MW_LOG_INFO("Queued deferred DRM session close for sessionId: %" PRId64 ", taskId: %d", sessionId, taskId);
+}
+
+void ContentProtectionFirebolt::CloseDrmSessionNow(int64_t sessionId)
+{
 	// Check if Firebolt is active before proceeding
 	if (!IsActive())
 	{
@@ -479,6 +541,31 @@ void ContentProtectionFirebolt::CloseDrmSession(int64_t sessionId)
 		// An error occurred, log the error
 		MW_LOG_ERR("CloseDrmSession: failed for sessionID: %" PRId64 " Firebolt Error: \"%d\"", sessionId, static_cast<int>(result.error()));
 	}
+}
+
+void ContentProtectionFirebolt::WaitForDeferredSessionCloses()
+{
+	std::unique_lock<std::mutex> lock(mDeferredSessionCloseMutex);
+	if (mPendingDeferredSessionCloses > 0)
+	{
+		MW_LOG_INFO("Waiting for %zu deferred DRM session close task(s)", mPendingDeferredSessionCloses);
+	}
+	mDeferredSessionCloseCondition.wait(lock, [this]()
+	{
+		return mPendingDeferredSessionCloses == 0;
+	});
+}
+
+void ContentProtectionFirebolt::CompleteDeferredSessionClose()
+{
+	{
+		std::lock_guard<std::mutex> lock(mDeferredSessionCloseMutex);
+		if (mPendingDeferredSessionCloses > 0)
+		{
+			--mPendingDeferredSessionCloses;
+		}
+	}
+	mDeferredSessionCloseCondition.notify_all();
 }
 bool ContentProtectionFirebolt::SetDrmSessionState(int64_t sessionId, bool active)
 {

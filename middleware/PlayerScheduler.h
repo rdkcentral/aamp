@@ -30,6 +30,7 @@
 #include <condition_variable>
 #include <deque>
 #include <thread>
+#include <atomic>
 #include <utility>
 #include <glib.h>
 #include <string>
@@ -156,7 +157,7 @@ protected:
 	std::deque<PlayerAsyncTaskObj> mTaskQueue;	/**< Queue for storing scheduled tasks */
 	std::mutex mQMutex;			/**< Mutex for accessing mTaskQueue */
 	std::condition_variable mQCond;		/**< To notify when a task is queued in mTaskQueue */
-	bool mSchedulerRunning;			/**< Flag denotes if scheduler thread is running */
+	std::atomic<bool> mSchedulerRunning;	/**< Flag denotes if scheduler thread is running */
 	std::thread mSchedulerThread;		/**< Scheduler thread */
 	std::mutex mExMutex;			/**< Execution mutex for synchronization */
 	std::unique_lock<std::mutex> mExLock;	/**< Lock to be used by SuspendScheduler and ResumeScheduler */
