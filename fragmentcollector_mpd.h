@@ -879,6 +879,36 @@ protected:
 	 */
 	void StreamSelection(bool newTune = false, bool forceSpeedsChangedEvent = false);
 	/**
+	 * @fn HasVideoAdaptationSet
+	 * @brief Whether the period offers a playable, non-iframe video adaptation set that playback may select.
+	 * @param period Period to inspect
+	 * @retval false if there is none or audio-only playback is configured
+	 */
+	bool HasVideoAdaptationSet(IPeriod *period) const;
+	/**
+	 * @fn HasIframeAdaptationSet
+	 * @brief Whether the period offers an iframe (trick mode) video adaptation set that playback may select.
+	 * @param period Period to inspect
+	 * @retval false if there is none or audio-only playback is configured
+	 */
+	bool HasIframeAdaptationSet(IPeriod *period) const;
+	/**
+	 * @fn IsTrickplaySupported
+	 * @brief Whether trick play is supported for the period: it has an iframe adaptation set, or it has a
+	 *        video adaptation set from which local TSB extraction or VOD synthesis derives iframes.
+	 *        Trick play is video-only, so content without video never supports it.
+	 * @param period Period to inspect
+	 */
+	bool IsTrickplaySupported(IPeriod *period) const;
+	/**
+	 * @fn UpdateTrickplaySupport
+	 * @brief Stores IsTrickplaySupported() for the period in mIsIframeTrackPresent, which decides the
+	 *        advertised speeds and whether SetRate accepts a trick rate.
+	 * @param period Period to inspect
+	 * @param notifyChange true to send a supported speeds changed event if the support changed
+	 */
+	void UpdateTrickplaySupport(IPeriod *period, bool notifyChange);
+	/**
 	 * @fn CheckForInitalClearPeriod
 	 */
 	bool CheckForInitalClearPeriod();
@@ -981,7 +1011,7 @@ protected:
 	 * @param ac4Tracks parsed track from preselection node
 	 * @param audioTrackIndex selected audio track index
 	 */
-	int GetBestAudioTrackByLanguage(int &desiredRepIdx,AudioType &selectedCodecType, std::vector<AudioTrackInfo> &ac4Tracks, std::string &audioTrackIndex);
+	int GetBestAudioTrackByLanguage(int &desiredRepIdx,StreamOutputFormat &selectedCodecType, std::vector<AudioTrackInfo> &ac4Tracks, std::string &audioTrackIndex);
 	int GetPreferredAudioTrackByLanguage();
 	/**
 	 * @fn CheckProducerReferenceTimeUTCTimeMatch
@@ -1050,7 +1080,7 @@ protected:
 	 * @param disableEC3 whether EC3 disabled by config
 	 * @param disableATMOS whether ATMOS audio disabled by config
 	  */
-	bool GetPreferredCodecIndex(IAdaptationSet *adaptationSet, int &selectedRepIdx, AudioType &selectedCodecType,
+	bool GetPreferredCodecIndex(IAdaptationSet *adaptationSet, int &selectedRepIdx, StreamOutputFormat &selectedCodecType,
 	uint32_t &selectedRepBandwidth, long &bestScore, bool disableEC3, bool disableATMOS, bool disableAC4, bool disableAC3, bool &disabled);
 
 	/**
@@ -1189,7 +1219,21 @@ protected:
 	void SendMediaHeaders(void);
 
 	std::mutex mStreamLock;
-	bool abortTsbReader;
+	std::atomic<bool> abortTsbReader;
+	std::mutex mTsbReaderAbortMutex;				/**< Protects the abortTsbReader update for TsbReaderSleep() */
+	std::condition_variable mTsbReaderAbortCond;	/**< Signaled by AbortTsbReader() */
+
+	/**
+	 * @brief Sleep in the TsbReader; returns early when AbortTsbReader() is called
+	 * @param[in] timeMs maximum time to sleep
+	 */
+	void TsbReaderSleep(int timeMs);
+
+	/**
+	 * @brief Ask the TsbReader to exit, waking it up if it is sleeping in TsbReaderSleep()
+	 */
+	void AbortTsbReader();
+
 	std::set<std::string> mLangList;
 	double seekPosition;    // Seek offset from or position at time of tuning, in seconds.
 							// The same variable is used for offset (e.g. for HLS) and position (e.g. most of the time for DASH).
@@ -1226,7 +1270,7 @@ protected:
 	double mStartTimeOfFirstPTS;
 	double mVideoPosRemainder;
 	double mFirstVideoFragPTS;
-	AudioType mAudioType;
+	StreamOutputFormat mAudioType;
 	int mPrevAdaptationSetCount;
 	std::vector<BitsPerSecond> mBitrateIndexVector;
 	double mLivePeriodCulledSeconds;

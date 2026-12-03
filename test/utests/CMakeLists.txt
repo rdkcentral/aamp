@@ -106,6 +106,12 @@ if(NOT CMAKE_SYSTEM_NAME MATCHES "Linux")
 	add_compile_options(-fsanitize=address)
 	add_link_options(-fsanitize=address)
 endif()
+if(CMAKE_SYSTEM_NAME STREQUAL Darwin)
+	# Must match the libc++ settings scripts/install_libdash.sh builds libdash with.
+	# libdash shares inline std::vector code with the tests, so mismatched container
+	# overflow annotations make ASAN report false container-overflow errors.
+	add_compile_definitions(_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_DEBUG __SANITIZER_DISABLE_CONTAINER_OVERFLOW__)
+endif()
 STRING(REPLACE " -Werror=effc++" "" CMAKE_CXX_FLAGS ${CMAKE_CXX_FLAGS}) #disabling effc++ compiler warnings for utest directory
 #if (CMAKE_PLATFORM_UBUNTU )
 #set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS}  -Wsuggest-override")
