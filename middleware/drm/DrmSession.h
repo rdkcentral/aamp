@@ -115,7 +115,10 @@ public:
 	 */
 	void PrepareForDestruction(uint32_t timeoutMs = 3000);
 
+protected:
+	virtual void abortKeyWait() {}
 
+public:
 	/**
 	 * @brief Create drm session with given init data
 	 * @param f_pbInitData : pointer to initdata

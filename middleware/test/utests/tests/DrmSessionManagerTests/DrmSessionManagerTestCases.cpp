@@ -19,6 +19,11 @@
 
 #include <gtest/gtest.h>
 #include <gmock/gmock.h>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <mutex>
+#include <thread>
 #include <vector>
 #include <memory>
 #include "DrmSessionManager.h"
@@ -1245,5 +1250,106 @@ TEST_F(DrmSessionManagerComplexTests, ValidateMultiKeySlot_RealWidevinePssh_Part
 	EXPECT_FALSE(result);
 	
 	free(psshDataPtr);
+}
+
+namespace
+{
+struct SessionWaitState
+{
+	std::mutex mutex;
+	std::condition_variable cv;
+	bool enteredWait = false;
+	bool waiting = false;
+	bool aborted = false;
+	bool destroyed = false;
+	bool destroyedDuringWait = false;
+};
+
+class SessionWaitDrmSession : public DrmSession
+{
+public:
+	explicit SessionWaitDrmSession(SessionWaitState &state)
+		: DrmSession(WIDEVINE_KEY_SYSTEM_STRING), mState(state)
+	{
+	}
+
+	~SessionWaitDrmSession() override
+	{
+		std::lock_guard<std::mutex> lock(mState.mutex);
+		mState.destroyed = true;
+		mState.destroyedDuringWait = mState.waiting;
+	}
+
+	void generateDRMSession(const uint8_t *, uint32_t, std::string &) override {}
+	DrmData *generateKeyRequest(std::string &, uint32_t) override { return nullptr; }
+	int processDRMKey(DrmData *, uint32_t timeout) override
+	{
+		std::unique_lock<std::mutex> lock(mState.mutex);
+		mState.waiting = true;
+		mState.enteredWait = true;
+		mState.cv.notify_all();
+		mState.cv.wait_for(lock, std::chrono::milliseconds(timeout), [this] { return mState.aborted; });
+		mState.waiting = false;
+		return mState.aborted ? -1 : 0;
+	}
+	KeyState getState() override { return KEY_PENDING; }
+	void clearDecryptContext() override {}
+
+protected:
+	void abortKeyWait() override
+	{
+		{
+			std::lock_guard<std::mutex> lock(mState.mutex);
+			mState.aborted = true;
+		}
+		mState.cv.notify_all();
+	}
+
+private:
+	SessionWaitState &mState;
+};
+}
+
+TEST_F(DrmSessionManagerComplexTests, ClearSessionDataAbortsActiveKeyWaitBeforeDeletingSession)
+{
+	SessionWaitState state;
+	auto *session = new SessionWaitDrmSession(state);
+	mDrmSessionManager->drmSessionContexts[0].drmSession = session;
+	ASSERT_TRUE(session->AcquireForUse());
+
+	std::atomic<int> result{1};
+	std::thread license([&]
+	{
+		result = session->processDRMKey(nullptr, 5000);
+		session->ReleaseAfterUse();
+	});
+
+	bool enteredWait = false;
+	{
+		std::unique_lock<std::mutex> lock(state.mutex);
+		enteredWait = state.cv.wait_for(lock, std::chrono::seconds(2), [&state] { return state.enteredWait; });
+		if (!enteredWait)
+		{
+			state.aborted = true;
+			state.cv.notify_all();
+		}
+	}
+	if (!enteredWait)
+	{
+		license.join();
+		mDrmSessionManager->clearSessionData();
+		FAIL() << "processDRMKey did not enter its key wait";
+	}
+
+	auto start = std::chrono::steady_clock::now();
+	mDrmSessionManager->clearSessionData();
+	auto elapsed = std::chrono::steady_clock::now() - start;
+	license.join();
+
+	EXPECT_LT(elapsed, std::chrono::milliseconds(1000));
+	EXPECT_EQ(result.load(), -1);
+	EXPECT_TRUE(state.destroyed);
+	EXPECT_FALSE(state.destroyedDuringWait);
+	EXPECT_EQ(mDrmSessionManager->drmSessionContexts[0].drmSession, nullptr);
 }
 

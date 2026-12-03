@@ -159,9 +159,12 @@ private:
 	SessionMgrState sessionMgrState;
 	std::mutex accessTokenMutex;
 	std::mutex mDrmSessionLock;
+	std::atomic<int> mSessionTeardownCount;
 	bool mEnableAccessAttributes;
 	int mMaxDRMSessions;
 	std::function<void(uint32_t, uint32_t, const std::string&)> mPlayerSendWatermarkSessionUpdateEventCB;
+	bool waitForKeyReady(DrmSession *session, uint32_t timeoutMs, bool &aborted);
+	DrmSession* getSlotSession(int sessionSlot);
 	/**     
 	 * @brief Copy constructor disabled
 	 *
