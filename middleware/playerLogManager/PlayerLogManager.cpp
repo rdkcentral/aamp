@@ -35,6 +35,7 @@
 #include <map>
 #include <mutex>
 #include <algorithm>
+#include <set>
 #include "PlayerLogManager.h"
 #include "PlayerUtils.h"
 
@@ -109,6 +110,8 @@ namespace
 	constexpr char kPathSeparator = '\x1f';
 	constexpr size_t kMaxIntervals = 50000;
 	constexpr size_t kMaxReportRows = 250;
+	constexpr size_t kNoCalloutIndex = static_cast<size_t>(-1);
+	std::atomic<unsigned long long> gNextApiCallId{1};
 
 	long long NowNs()
 	{
@@ -142,10 +145,30 @@ namespace
 
 	using Intervals = std::vector<std::pair<long long, long long>>;
 
+	struct ApiInterval
+	{
+		unsigned long long callId;
+		std::string name;
+		size_t threadId;
+		long long startNs;
+		long long endNs;
+		bool clippedAtTuneEnd;
+	};
+
+	struct ActiveApiCall
+	{
+		std::string name;
+		size_t threadId;
+		long long startNs;
+		Intervals callouts;
+	};
+
 	struct StackEntry
 	{
 		const char* name;
 		bool callout;
+		unsigned long long apiCallId;
+		size_t calloutIndex;
 	};
 
 	struct TuneProfileData
@@ -159,6 +182,8 @@ namespace
 		std::map<std::string, ScopeStat> paths;
 		Intervals intervals;
 		Intervals calloutIntervals;
+		std::vector<ApiInterval> apiIntervals;
+		std::map<unsigned long long, ActiveApiCall> activeApiCalls;
 		std::map<size_t, ThreadStat> threads;
 		bool intervalsTruncated = false;
 	};
@@ -180,6 +205,45 @@ namespace
 		{
 			d.intervalsTruncated = true;
 		}
+	}
+
+	void AppendApiInterval(TuneProfileData& d, unsigned long long callId, const std::string& name,
+		size_t threadId, long long startNs, long long endNs, bool clippedAtTuneEnd = false)
+	{
+		if (d.apiIntervals.size() < kMaxIntervals)
+		{
+			d.apiIntervals.push_back({callId, name, threadId, startNs, endNs, clippedAtTuneEnd});
+		}
+		else
+		{
+			d.intervalsTruncated = true;
+		}
+	}
+
+	Intervals SubtractIntervals(long long startNs, long long endNs, Intervals excluded)
+	{
+		Intervals segments;
+		std::sort(excluded.begin(), excluded.end());
+		long long cursor = startNs;
+		for (const auto& interval : excluded)
+		{
+			const long long excludedStart = std::max(startNs, interval.first);
+			const long long excludedEnd = std::min(endNs, interval.second);
+			if (excludedEnd <= cursor)
+			{
+				continue;
+			}
+			if (excludedStart > cursor)
+			{
+				segments.emplace_back(cursor, excludedStart);
+			}
+			cursor = std::max(cursor, excludedEnd);
+		}
+		if (endNs > cursor)
+		{
+			segments.emplace_back(cursor, endNs);
+		}
+		return segments;
 	}
 
 	std::vector<StackEntry>& ThreadScopeStack()
@@ -309,6 +373,8 @@ namespace
 		d.paths.clear();
 		d.intervals.clear();
 		d.calloutIntervals.clear();
+		d.apiIntervals.clear();
+		d.activeApiCalls.clear();
 		d.threads.clear();
 		d.intervalsTruncated = false;
 		d.label = label ? label : "";
@@ -322,21 +388,64 @@ namespace
 	{
 		std::map<std::string, ScopeStat> paths;
 		Intervals intervals, calloutIntervals;
+		std::vector<ApiInterval> apiIntervals;
+		std::map<unsigned long long, ActiveApiCall> activeApiCalls;
 		std::map<size_t, ThreadStat> threads;
 		std::string label, result;
-		long long windowNs;
+		long long windowNs, windowStartNs, windowEndNs;
 		bool truncated;
 		{
 			std::lock_guard<std::mutex> lock(d.mutex);
 			d.epoch.fetch_add(1, std::memory_order_acq_rel);
-			windowNs = NowNs() - d.windowStartNs;
+			windowEndNs = NowNs();
+			windowStartNs = d.windowStartNs;
+			windowNs = windowEndNs - d.windowStartNs;
 			paths.swap(d.paths);
 			intervals.swap(d.intervals);
 			calloutIntervals.swap(d.calloutIntervals);
+			apiIntervals.swap(d.apiIntervals);
+			activeApiCalls.swap(d.activeApiCalls);
 			threads.swap(d.threads);
 			label = d.label;
 			result = d.result;
 			truncated = d.intervalsTruncated;
+		}
+		for (const auto& active : activeApiCalls)
+		{
+			const ActiveApiCall& api = active.second;
+			const long long clippedEndNs = windowEndNs;
+			const Intervals segments = SubtractIntervals(api.startNs, clippedEndNs, api.callouts);
+			paths[api.name].Add(clippedEndNs - api.startNs);
+			ThreadStat& thread = threads[api.threadId];
+			thread.calls++;
+			for (const auto& segment : segments)
+			{
+				thread.busyNs += segment.second - segment.first;
+				if (intervals.size() < kMaxIntervals)
+				{
+					intervals.push_back(segment);
+				}
+				else
+				{
+					truncated = true;
+				}
+				if (apiIntervals.size() < kMaxIntervals)
+				{
+					apiIntervals.push_back({active.first, api.name, api.threadId, segment.first, segment.second, true});
+				}
+				else
+				{
+					truncated = true;
+				}
+			}
+			for (const auto& callout : api.callouts)
+			{
+				const long long calloutEndNs = std::min(windowEndNs, callout.second);
+				if (callout.first < calloutEndNs)
+				{
+					calloutIntervals.push_back({callout.first, calloutEndNs});
+				}
+			}
 		}
 		if (paths.empty())
 		{
@@ -347,6 +456,123 @@ namespace
 		const Intervals entryUnion = MergeIntervals(intervals);
 		const long long calloutInsideNs = TotalNs(MergeIntervals(calloutIntervals));
 		const long long busyWallNs = TotalNs(entryUnion);
+
+		struct ApiCallSummary
+		{
+			std::string name;
+			size_t threadId = 0;
+			long long startNs = LLONG_MAX;
+			long long endNs = 0;
+			long long activeNs = 0;
+			long long sequentialNs = 0;
+			long long overlappingNs = 0;
+			bool clippedAtTuneEnd = false;
+			std::map<std::string, long long> overlapPartners;
+		};
+		struct ApiEvent
+		{
+			long long timeNs;
+			unsigned long long callId;
+			bool begin;
+		};
+		std::map<unsigned long long, ApiCallSummary> apiCallsById;
+		std::vector<ApiEvent> apiEvents;
+		for (const auto& interval : apiIntervals)
+		{
+			ApiCallSummary& call = apiCallsById[interval.callId];
+			call.name = interval.name;
+			call.threadId = interval.threadId;
+			call.startNs = std::min(call.startNs, interval.startNs);
+			call.endNs = std::max(call.endNs, interval.endNs);
+			call.activeNs += interval.endNs - interval.startNs;
+			call.clippedAtTuneEnd = call.clippedAtTuneEnd || interval.clippedAtTuneEnd;
+			apiEvents.push_back({interval.startNs, interval.callId, true});
+			apiEvents.push_back({interval.endNs, interval.callId, false});
+		}
+		std::sort(apiEvents.begin(), apiEvents.end(), [](const ApiEvent& a, const ApiEvent& b)
+		{
+			if (a.timeNs != b.timeNs)
+			{
+				return a.timeNs < b.timeNs;
+			}
+			return a.begin < b.begin;
+		});
+
+		long long sequentialWallNs = 0;
+		long long overlapWallNs = 0;
+		std::map<std::pair<std::string, std::string>, long long> apiPairOverlapNs;
+		std::set<unsigned long long> activeApiCallIds;
+		long long lastEventNs = apiEvents.empty() ? 0 : apiEvents.front().timeNs;
+		for (size_t i = 0; i < apiEvents.size(); )
+		{
+			const long long eventNs = apiEvents[i].timeNs;
+			const long long deltaNs = eventNs - lastEventNs;
+			if (deltaNs > 0 && activeApiCallIds.size() == 1)
+			{
+				sequentialWallNs += deltaNs;
+				apiCallsById[*activeApiCallIds.begin()].sequentialNs += deltaNs;
+			}
+			else if (deltaNs > 0 && activeApiCallIds.size() > 1)
+			{
+				overlapWallNs += deltaNs;
+				for (auto a = activeApiCallIds.begin(); a != activeApiCallIds.end(); ++a)
+				{
+					ApiCallSummary& callA = apiCallsById[*a];
+					callA.overlappingNs += deltaNs;
+					auto b = a;
+					for (++b; b != activeApiCallIds.end(); ++b)
+					{
+						ApiCallSummary& callB = apiCallsById[*b];
+						const auto pair = std::minmax(callA.name, callB.name);
+						apiPairOverlapNs[{pair.first, pair.second}] += deltaNs;
+						callA.overlapPartners[callB.name] += deltaNs;
+						callB.overlapPartners[callA.name] += deltaNs;
+					}
+				}
+			}
+
+			while (i < apiEvents.size() && apiEvents[i].timeNs == eventNs && !apiEvents[i].begin)
+			{
+				activeApiCallIds.erase(apiEvents[i].callId);
+				++i;
+			}
+			while (i < apiEvents.size() && apiEvents[i].timeNs == eventNs)
+			{
+				if (apiEvents[i].begin)
+				{
+					activeApiCallIds.insert(apiEvents[i].callId);
+				}
+				++i;
+			}
+			lastEventNs = eventNs;
+		}
+
+		struct ApiAggregate
+		{
+			unsigned long long calls = 0;
+			long long activeNs = 0;
+			long long sequentialNs = 0;
+			long long overlappingNs = 0;
+			long long maxCallNs = 0;
+			std::map<std::string, long long> overlapPartners;
+		};
+		std::map<std::string, ApiAggregate> apiTotals;
+		long long apiThreadSumNs = 0;
+		for (const auto& item : apiCallsById)
+		{
+			const ApiCallSummary& call = item.second;
+			ApiAggregate& total = apiTotals[call.name];
+			total.calls++;
+			total.activeNs += call.activeNs;
+			total.sequentialNs += call.sequentialNs;
+			total.overlappingNs += call.overlappingNs;
+			total.maxCallNs = std::max(total.maxCallNs, call.activeNs);
+			for (const auto& partner : call.overlapPartners)
+			{
+				total.overlapPartners[partner.first] += partner.second;
+			}
+			apiThreadSumNs += call.activeNs;
+		}
 
 		TreeNode root;
 		for (const auto& p : paths)
@@ -378,6 +604,74 @@ namespace
 		MW_LOG_MIL("PI_PERF client_callbacks_ms=%.2f (application code called back from middleware, excluded from middleware_total)", ToMs(calloutInsideNs));
 		MW_LOG_MIL("PI_PERF middleware_entry_apis=%zu entry_calls=%llu distinct_scopes=%zu%s", apiCount, apiCalls, flat.size(),
 			truncated ? " (interval list truncated, total is a lower bound)" : "");
+
+		const double outsideMiddlewareMs = ToMs(std::max(0LL, windowNs - busyWallNs));
+		MW_LOG_MIL("PI_PERF API_TIMELINE tune_ms=%.2f middleware_ms=%.2f sequential_wall_ms=%.2f overlap_wall_ms=%.2f api_thread_sum_ms=%.2f overlap_thread_excess_ms=%.2f outside_middleware_ms=%.2f api_calls=%llu interval_api_calls=%zu",
+			ToMs(windowNs), ToMs(busyWallNs), ToMs(sequentialWallNs), ToMs(overlapWallNs), ToMs(apiThreadSumNs),
+			ToMs(std::max(0LL, apiThreadSumNs - busyWallNs)), outsideMiddlewareMs, apiCalls, apiCallsById.size());
+		MW_LOG_MIL("PI_PERF API_TIMELINE_NOTE sequential_wall_ms + overlap_wall_ms = middleware_ms; per-API sequential/overlap values are thread-time and sum to api_thread_sum_ms");
+
+		std::vector<const std::pair<const std::string, ApiAggregate>*> sortedApiTotals;
+		for (const auto& total : apiTotals)
+		{
+			sortedApiTotals.push_back(&total);
+		}
+		std::sort(sortedApiTotals.begin(), sortedApiTotals.end(), [](const auto* a, const auto* b)
+		{
+			return a->second.activeNs > b->second.activeNs;
+		});
+		MW_LOG_MIL("PI_PERF ---- entry API timeline totals (exclusive vs overlapping portions) ----");
+		for (const auto* item : sortedApiTotals)
+		{
+			const ApiAggregate& total = item->second;
+			std::string partners;
+			for (const auto& partner : total.overlapPartners)
+			{
+				if (!partners.empty())
+				{
+					partners += ";";
+				}
+				partners += partner.first + ":" + std::to_string(ToMs(partner.second));
+			}
+			MW_LOG_MIL("PI_PERF API_TIME api=\"%s\" calls=%llu api_thread_ms=%.2f sequential_ms=%.2f overlapping_ms=%.2f avg_call_ms=%.2f max_call_ms=%.2f overlap_partners_ms=\"%s\"",
+				item->first.c_str(), total.calls, ToMs(total.activeNs), ToMs(total.sequentialNs), ToMs(total.overlappingNs),
+				total.calls ? ToMs(total.activeNs) / total.calls : 0.0, ToMs(total.maxCallNs), partners.c_str());
+		}
+
+		MW_LOG_MIL("PI_PERF ---- entry API pair overlaps (pairwise; triple-overlap time appears in each pair) ----");
+		for (const auto& pair : apiPairOverlapNs)
+		{
+			MW_LOG_MIL("PI_PERF API_PAIR_OVERLAP api_a=\"%s\" api_b=\"%s\" pair_overlap_ms=%.2f",
+				pair.first.first.c_str(), pair.first.second.c_str(), ToMs(pair.second));
+		}
+
+		std::vector<const std::pair<const unsigned long long, ApiCallSummary>*> sortedApiCalls;
+		for (const auto& call : apiCallsById)
+		{
+			sortedApiCalls.push_back(&call);
+		}
+		std::sort(sortedApiCalls.begin(), sortedApiCalls.end(), [](const auto* a, const auto* b)
+		{
+			return a->second.startNs < b->second.startNs;
+		});
+		MW_LOG_MIL("PI_PERF ---- entry API calls in tune-relative order ----");
+		for (const auto* item : sortedApiCalls)
+		{
+			const ApiCallSummary& call = item->second;
+			std::string partners;
+			for (const auto& partner : call.overlapPartners)
+			{
+				if (!partners.empty())
+				{
+					partners += ";";
+				}
+				partners += partner.first + ":" + std::to_string(ToMs(partner.second));
+			}
+			MW_LOG_MIL("PI_PERF API_INTERVAL call_id=%llu api=\"%s\" thread=%zx start_ms=%.2f end_ms=%.2f api_ms=%.2f sequential_ms=%.2f overlapping_ms=%.2f clipped_at_tune_end=%d overlap_partners_ms=\"%s\"",
+				item->first, call.name.c_str(), call.threadId, ToMs(call.startNs - windowStartNs),
+				ToMs(call.endNs - windowStartNs), ToMs(call.activeNs), ToMs(call.sequentialNs),
+				ToMs(call.overlappingNs), call.clippedAtTuneEnd, partners.c_str());
+		}
 
 		MW_LOG_MIL("PI_PERF ---- per thread (entry-point time) ----");
 		for (const auto& t : threads)
@@ -427,7 +721,31 @@ PIScopeToken PIProfileScopeEnter(const char* name, bool callout)
 		token.tracked = true;
 		token.callout = callout;
 		token.startNs = NowNs();
-		ThreadScopeStack().push_back({name, callout});
+		std::vector<StackEntry>& stack = ThreadScopeStack();
+		const bool isRoot = stack.empty();
+		const unsigned long long apiCallId = isRoot && !callout
+			? gNextApiCallId.fetch_add(1, std::memory_order_relaxed)
+			: (stack.empty() ? 0 : stack.front().apiCallId);
+		size_t calloutIndex = kNoCalloutIndex;
+		if (isRoot && !callout)
+		{
+			std::lock_guard<std::mutex> lock(d.mutex);
+			if (token.epoch == d.epoch.load(std::memory_order_acquire))
+			{
+				d.activeApiCalls.emplace(apiCallId, ActiveApiCall{name, GetPlayerPrintableThreadID(), token.startNs, {}});
+			}
+		}
+		else if (callout && apiCallId != 0)
+		{
+			std::lock_guard<std::mutex> lock(d.mutex);
+			auto active = d.activeApiCalls.find(apiCallId);
+			if (token.epoch == d.epoch.load(std::memory_order_acquire) && active != d.activeApiCalls.end())
+			{
+				calloutIndex = active->second.callouts.size();
+				active->second.callouts.emplace_back(token.startNs, LLONG_MAX);
+			}
+		}
+		stack.push_back({name, callout, apiCallId, calloutIndex});
 	}
 	return token;
 }
@@ -441,6 +759,7 @@ void PIProfileScopeExit(const PIScopeToken& token)
 	const long long endNs = NowNs();
 	const long long durNs = endNs - token.startNs;
 	std::vector<StackEntry>& stack = ThreadScopeStack();
+	const StackEntry frame = stack.back();
 	std::string path;
 	bool insideCallout = false;
 	for (size_t i = 0; i < stack.size(); i++)
@@ -460,11 +779,18 @@ void PIProfileScopeExit(const PIScopeToken& token)
 	const bool rootIsEntryPoint = !stack.front().callout;
 	stack.pop_back();
 
-	/* Time spent in client callbacks nested under an entry point is not middleware time:
-	 * the entry point is recorded as the segments around its callbacks. */
 	static thread_local Intervals tlCallouts;
 	Intervals segments;
 	const bool isNestedCallout = token.callout && !isRoot && rootIsEntryPoint && !insideCallout;
+	TuneProfileData& d = Data();
+	std::lock_guard<std::mutex> lock(d.mutex);
+	if (token.epoch != d.epoch.load(std::memory_order_acquire))
+	{
+		return;
+	}
+
+	/* Time spent in client callbacks nested under an entry point is not middleware time:
+	 * the entry point is recorded as the segments around its callbacks. */
 	if (isNestedCallout)
 	{
 		tlCallouts.emplace_back(token.startNs, endNs);
@@ -487,11 +813,13 @@ void PIProfileScopeExit(const PIScopeToken& token)
 		tlCallouts.clear();
 	}
 
-	TuneProfileData& d = Data();
-	std::lock_guard<std::mutex> lock(d.mutex);
-	if (token.epoch != d.epoch.load(std::memory_order_acquire))
+	if (token.callout && frame.apiCallId != 0 && frame.calloutIndex != kNoCalloutIndex)
 	{
-		return;
+		auto active = d.activeApiCalls.find(frame.apiCallId);
+		if (active != d.activeApiCalls.end() && frame.calloutIndex < active->second.callouts.size())
+		{
+			active->second.callouts[frame.calloutIndex].second = endNs;
+		}
 	}
 	d.paths[path].Add(durNs);
 	if (isNestedCallout)
@@ -506,7 +834,9 @@ void PIProfileScopeExit(const PIScopeToken& token)
 		{
 			t.busyNs += s.second - s.first;
 			AppendInterval(d, d.intervals, s.first, s.second);
+			AppendApiInterval(d, frame.apiCallId, frame.name, GetPlayerPrintableThreadID(), s.first, s.second);
 		}
+		d.activeApiCalls.erase(frame.apiCallId);
 	}
 }
 
