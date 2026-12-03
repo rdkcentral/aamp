@@ -302,7 +302,7 @@ static gboolean PrivateInstanceAAMP_Resume(gpointer ptr)
 		{
 			retValue = sink->Pause(false, false);
 		}
-		aamp->pipeline_paused = false;
+		aamp->mSinkPaused = false;
 	}
 	else
 	{
@@ -312,7 +312,7 @@ static gboolean PrivateInstanceAAMP_Resume(gpointer ptr)
 			tuneType = eTUNETYPE_SEEKTOLIVE;
 		}
 		aamp->rate = AAMP_NORMAL_PLAY_RATE;
-		aamp->pipeline_paused = false;
+		aamp->mSinkPaused = false;
 		aamp->mSeekFromPausedState = false;
 		aamp->AcquireStreamLock();
 		aamp->TuneHelper(tuneType);
@@ -385,9 +385,9 @@ static gboolean PrivateInstanceAAMP_Retune(gpointer ptr)
 	}
 	else
 	{
-		if (aamp->pipeline_paused)
+		if (aamp->mSinkPaused.load())
 		{
-			aamp->pipeline_paused = false;
+			aamp->mSinkPaused = false;
 		}
 
 		aamp->mIsRetuneInProgress = true;
@@ -689,7 +689,7 @@ size_t PrivateInstanceAAMP::HandleSSLWriteCallback ( char *ptr, size_t size, siz
 							   context->aamp->GetLLDashChunkMode() &&
 							   !mCtx->IsLocalTSBInjection();
 			// Prevent injection if the user paused the playback, but not if the playback was paused due to underflow
-			bool injectionPaused = (IsLocalAAMPTsb() && pipeline_paused && !context->aamp->GetBufUnderFlowStatus());
+			bool injectionPaused = (IsLocalAAMPTsb() && mSinkPaused.load() && !context->aamp->GetBufUnderFlowStatus());
 
 			if (ischunkMode && ptr && (numBytesForBlock > 0) && !injectionPaused &&
 				(context->mediaType == eMEDIATYPE_VIDEO ||
@@ -1104,7 +1104,7 @@ PrivateInstanceAAMP::PrivateInstanceAAMP(AampConfig *config) : mReportProgressPo
 	mpStreamAbstractionAAMP(NULL), mInitSuccess(false), mVideoFormat(FORMAT_INVALID), mAudioFormat(FORMAT_INVALID), mDownloadsDisabled(),
 	mDownloadsEnabled(true), profiler(), licenceFromManifest(false), previousAudioType(eAUDIO_UNKNOWN),isPreferredDRMConfigured(false),
 	mbDownloadsBlocked(false), streamerIsActive(false), mFogTSBEnabled(false), mIscDVR(false), mLiveOffset(AAMP_LIVE_OFFSET),
-	seek_pos_seconds(-1), rate(0), pipeline_paused(false), mMaxLanguageCount(0), zoom_mode(VIDEO_ZOOM_NONE),
+	seek_pos_seconds(-1), rate(0), mSinkPaused(false), mMaxLanguageCount(0), zoom_mode(VIDEO_ZOOM_NONE),
 	video_muted(false), subtitles_muted(true), audio_volume(100), subscribedTags(), manifestHeadersNeeded(), httpHeaderResponses(), timedMetadata(), timedMetadataNew(), IsTuneTypeNew(false), trickStartUTCMS(-1), durationSeconds(0.0), culledSeconds(0.0), culledOffset(0.0), maxRefreshPlaylistIntervalSecs(DEFAULT_INTERVAL_BETWEEN_PLAYLIST_UPDATES_MS/1000),
 	mEventListener(NULL), mNewSeekInfo(), discardEnteringLiveEvt(false),
 	mIsRetuneInProgress(false), mCondDiscontinuity(), mDiscontinuityTuneOperationId(0), mIsVSS(false),
@@ -1487,7 +1487,7 @@ static gboolean PrivateInstanceAAMP_PausePosition(gpointer ptr)
 			}
 		}
 
-		aamp->pipeline_paused = true;
+		aamp->mSinkPaused = true;
 
 		aamp->StopDownloads();
 
@@ -1555,7 +1555,7 @@ void PrivateInstanceAAMP::RunPausePositionMonitoring(void)
 		long long trickplayTargetPosMs = localPauseAtMilliseconds;
 		bool forcePause = false;
 
-		if ((rate == AAMP_RATE_PAUSE) || pipeline_paused)
+		if ((rate == AAMP_RATE_PAUSE) || mSinkPaused.load())
 		{
 			// Shouldn't get here if already paused
 			AAMPLOG_WARN("Already paused, exiting loop");
@@ -1791,7 +1791,7 @@ void PrivateInstanceAAMP::NotifyPauseOnStartPlayback(void)
 		AAMPLOG_INFO("Live latency correction is disabled after Pause");
 		mDisableRateCorrection = true;
 
-		pipeline_paused = true;
+		mSinkPaused = true;
 	}
 }
 
@@ -2105,7 +2105,7 @@ void PrivateInstanceAAMP::MonitorProgress(bool sync, bool beginningOfStream)
 		// set position to 0 if the rewind operation has reached Beginning Of Stream
 		double position = 0.0;
 		double duration = durationSeconds * 1000.0;
-		float speed = pipeline_paused ? 0 : rate;
+		float speed = mSinkPaused.load() ? 0 : rate;
 		double start = -1;
 		double end = -1;
 		long long videoPTS = -1;
@@ -2181,7 +2181,7 @@ void PrivateInstanceAAMP::MonitorProgress(bool sync, bool beginningOfStream)
 				}
 
 			}
-			if ((mReportProgressPosn == position) && !pipeline_paused && beginningOfStream != true)
+			if ((mReportProgressPosn == position) && !mSinkPaused.load() && beginningOfStream != true)
 			{
 				// Avoid sending the progress event, if the previous position and the current position is same when pipeline is in playing state.
 				// Added exception if it's beginning of stream to prevent JSPP not loading previous AD while rewind
@@ -2243,7 +2243,7 @@ void PrivateInstanceAAMP::MonitorProgress(bool sync, bool beginningOfStream)
 			}
 
 			currentRate;
-			if(pipeline_paused)
+			if(mSinkPaused.load())
 			{
 				currentRate = 0;
 			}
@@ -2379,7 +2379,7 @@ void PrivateInstanceAAMP::ReportAdProgress(double positionMs)
 		{
 			curPosition = static_cast<double>(NOW_STEADY_TS_MS);
 		}
-		if (!pipeline_paused)
+		if (!mSinkPaused.load())
 		{
 			//Update the percentage only if the pipeline is in playing.
 			pct = ((curPosition - static_cast<double>(mAdAbsoluteStartTime)) / static_cast<double>(mAdDuration)) * 100;
@@ -2477,7 +2477,7 @@ void PrivateInstanceAAMP::UpdateCullingState(double culledSecs)
 	// Fix checks if the player is put into paused state with lighting mode(by checking last stored rate).
   	// In this state player will not come out of Paused state, even if the culled position reaches paused position.
 	// The rate check is a special case for a specific player, if this is contradicting to other players, we will have to add a config to enable/disable
-	if( pipeline_paused && mpStreamAbstractionAAMP )
+	if( mSinkPaused.load() && mpStreamAbstractionAAMP )
 	{
 		double position = GetPositionSeconds();
 		double minPlaylistPositionToResume = (position < maxRefreshPlaylistIntervalSecs) ? position : (position - maxRefreshPlaylistIntervalSecs);
@@ -2835,7 +2835,7 @@ bool PrivateInstanceAAMP::PausePipeline(bool pause, bool forceStopGstreamerPreBu
 		}
 		else
 		{
-			pipeline_paused = pause;
+			mSinkPaused = pause;
 		}
 	}
 	return ret_val;
@@ -5392,7 +5392,7 @@ void PrivateInstanceAAMP::TuneHelper(TuneType tuneType, bool seekWhilePaused)
 	{
 		// Send new SEGMENT event only on all trickplay and trickplay -> play, not on pause -> play / seek while paused
 		// this shouldn't impact seekplay or ADs
-		if (tuneType == eTUNETYPE_SEEK && !(mbSeeked == true || rate == 0 || (rate == 1 && pipeline_paused == true)))
+		if (tuneType == eTUNETYPE_SEEK && !(mbSeeked == true || rate == 0 || (rate == 1 && mSinkPaused.load() == true)))
 			for (int i = 0; i < AAMP_TRACK_COUNT; i++) mbNewSegmentEvtSent[i] = false;
 	}
 	ui32CurlTrace=0;
@@ -5873,7 +5873,7 @@ void PrivateInstanceAAMP::TuneHelper(TuneType tuneType, bool seekWhilePaused)
 	{
 		mSeekOperationInProgress = false;
 		// Pipeline is not configured if mbPlayEnabled is false, so not required
-		if (mbPlayEnabled && seekWhilePaused == false && pipeline_paused == true)
+		if (mbPlayEnabled && seekWhilePaused == false && mSinkPaused.load() == true)
 		{
 			StreamSink *sink = AampStreamSinkManager::GetInstance().GetStreamSink(this);
 			if (sink)
@@ -6209,7 +6209,7 @@ void PrivateInstanceAAMP::Tune(const char *mainManifestUrl,
 
 	if (!autoPlay)
 	{
-		pipeline_paused = true;
+		mSinkPaused = true;
 		AAMPLOG_WARN("AutoPlay disabled; Just caching the stream now.");
 	}
 
@@ -6950,7 +6950,7 @@ void PrivateInstanceAAMP::detach()
 	AcquireStreamLock();
 	if(mpStreamAbstractionAAMP && mbPlayEnabled) //Player is running
 	{
-		pipeline_paused = true;
+		mSinkPaused = true;
 		seek_pos_seconds  = GetPositionSeconds();
 		AAMPLOG_WARN("Player %s=>%s and soft release.Detach at position %f", STRFGPLAYER, STRBGPLAYER,seek_pos_seconds );
 		DisableDownloads(); //disable download
@@ -8014,9 +8014,9 @@ void PrivateInstanceAAMP::Stop( bool isDestructing )
 		mAampCacheHandler->StopPlaylistCache();
 	}
 
-	if (pipeline_paused)
+	if (mSinkPaused.load())
 	{
-		pipeline_paused = false;
+		mSinkPaused = false;
 	}
 	if (mDRMLicenseManager)
 	{
@@ -8487,7 +8487,7 @@ void PrivateInstanceAAMP::ScheduleRetune(PlaybackErrorType errorType, AampMediaT
 		)
 		{
 			SendBufferChangeEvent(true);  // Buffer state changed, buffer Under flow started
-			if (!pipeline_paused &&  !PausePipeline(true, true))
+			if (!mSinkPaused.load() &&  !PausePipeline(true, true))
 			{
 					AAMPLOG_ERR("Failed to pause the Pipeline");
 			}
@@ -8632,35 +8632,32 @@ void PrivateInstanceAAMP::SetState(AAMPPlayerState state)
 		mSetRateActive = false; // make sure MonitorProgress() is not blocked after state change (flush has been done)
 	}
 
-	if (mState == state)
+	AAMPPlayerState oldState = mState.exchange(state);
+	if (oldState == state)
 	{ // noop
 		return;
 	}
-	AAMPLOG_MIL("Player state changed: %s -> %s", AAMPPlayerStateName(mState), AAMPPlayerStateName(state));
+	AAMPLOG_MIL("Player state changed: %s -> %s", AAMPPlayerStateName(oldState), AAMPPlayerStateName(state));
 
 	// Handle SEEKED event based on the actual previous state
 	// Only the thread that performed this specific transition will send the event
 	if ((state == eSTATE_PLAYING || state == eSTATE_BUFFERING || state == eSTATE_PAUSED)
-		&& mState == eSTATE_SEEKING && (mEventManager->IsEventListenerAvailable(AAMP_EVENT_SEEKED)))
+		&& oldState == eSTATE_SEEKING && (mEventManager->IsEventListenerAvailable(AAMP_EVENT_SEEKED)))
 	{
 		SeekedEventPtr event = std::make_shared<SeekedEvent>(GetPositionMilliseconds(), GetSessionId());
 		mEventManager->SendEvent(event,AAMP_EVENT_SYNC_MODE);
 	}
-	{
-		std::lock_guard<std::recursive_mutex> guard(mLock);
-		mState = state;
-	}
 
-	mScheduler->SetState(mState);
+	mScheduler->SetState(state);
 	if (mEventManager->IsEventListenerAvailable(AAMP_EVENT_STATE_CHANGED))
 	{
-		if (mState == eSTATE_PREPARING)
+		if (state == eSTATE_PREPARING)
 		{
 			StateChangedEventPtr eventData = std::make_shared<StateChangedEvent>(eSTATE_INITIALIZED, GetSessionId());
 			mEventManager->SendEvent(eventData,AAMP_EVENT_SYNC_MODE);
 		}
 
-		StateChangedEventPtr eventData = std::make_shared<StateChangedEvent>(mState, GetSessionId());
+		StateChangedEventPtr eventData = std::make_shared<StateChangedEvent>(state, GetSessionId());
 		mEventManager->SendEvent(eventData,AAMP_EVENT_SYNC_MODE);
 	}
 }
@@ -8670,8 +8667,8 @@ void PrivateInstanceAAMP::SetState(AAMPPlayerState state)
  */
 AAMPPlayerState PrivateInstanceAAMP::GetState(void)
 {
-	std::lock_guard<std::recursive_mutex> guard(mLock);
-	return mState;
+	// No lock needed - mState is atomic
+	return mState.load();
 }
 
 /**
@@ -14106,7 +14103,7 @@ bool PrivateInstanceAAMP::SignalSubtitleClock( void )
 {
 	bool success = false;
 	// Sent clock only if subtitle track injection is unblocked. otherwise this instance might be detached/flushed
-	if (!mTrackInjectionBlocked[eTRACK_SUBTITLE] && !pipeline_paused)
+	if (!mTrackInjectionBlocked[eTRACK_SUBTITLE] && !mSinkPaused.load())
 	{
 		if (IsGstreamerSubsEnabled())
 		{
@@ -14127,7 +14124,7 @@ bool PrivateInstanceAAMP::SignalSubtitleClock( void )
 	}
 	else
 	{
-		AAMPLOG_TRACE("Skipped - mTrackInjectionBlocked=%d, pipeline_paused=%d", mTrackInjectionBlocked[eTRACK_SUBTITLE], pipeline_paused);
+		AAMPLOG_TRACE("Skipped - mTrackInjectionBlocked=%d, mSinkPaused=%d", mTrackInjectionBlocked[eTRACK_SUBTITLE], mSinkPaused.load());
 	}
 	return success;
 }
