@@ -52,6 +52,8 @@ function install_build_libdash_fn()
         patch -p1 < meta-rdk-ext/recipes-multimedia/libdash/libdash/0010-RDKAAMP-121-Failover-Tag-on-SegmentTemplate.patch
         patch -p1 < meta-rdk-ext/recipes-multimedia/libdash/libdash/0011-RDKAAMP-61-AAMP-low-latency-dash-stream-evaluation.patch	
         patch -p1 < meta-rdk-ext/recipes-multimedia/libdash/libdash/0012-To-retrieves-the-text-content-of-CDATA-section.patch
+        patch -p1 < ${AAMP_DIR}/OSX/patches/0002-libdash-enable-xcode-asan.patch
+        patch -p1 < ${AAMP_DIR}/OSX/patches/0003-libdash-avoid-node-vector-copy.patch
         mkdir -p build
         cd build
         cmake .. -DCMAKE_INSTALL_PREFIX=${LOCAL_DEPS_BUILD_DIR} -DCMAKE_MACOSX_RPATH=TRUE
