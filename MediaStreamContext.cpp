@@ -1229,12 +1229,15 @@ bool MediaStreamContext::DownloadFragment(DownloadInfoPtr dlInfo)
 			// fragmentDurationSeconds is also overwritten by init segments (duration 0)
 			mMediaFragmentDuration = dlInfo->fragmentDurationSec;
 		}
-		if (!IsFragmentCacheFull())
+		bool cacheFull = IsFragmentCacheFull();
+		if (!cacheFull && ResumeLiveInjectionIfDrained())
 		{
-			ResumeLiveInjectionIfDrained();
+			// The replayed init segment may have taken the last free slot.
+			cacheFull = IsFragmentCacheFull();
 		}
-		else if (!aamp->IsLocalAAMPTsbInjection() &&
-				 !aamp->IsLocalAAMPTsbPausedWithoutUnderflow())
+		if (cacheFull &&
+			!aamp->IsLocalAAMPTsbInjection() &&
+			!aamp->IsLocalAAMPTsbPausedWithoutUnderflow())
 		{
 			if (aamp->IsLocalAAMPTsb())
 			{
@@ -1343,7 +1346,7 @@ void MediaStreamContext::WaitForInjectionCacheWithTsb(const std::function<bool()
 /**
  * @fn ResumeLiveInjectionIfDrained
  */
-void MediaStreamContext::ResumeLiveInjectionIfDrained()
+bool MediaStreamContext::ResumeLiveInjectionIfDrained()
 {
 	// Nothing is cached while stalled, so a non-full cache means the injector is
 	// consuming again. Resume live injection rather than starve it, accepting a
@@ -1351,7 +1354,7 @@ void MediaStreamContext::ResumeLiveInjectionIfDrained()
 	// when a restart of injection already cleared the latch.
 	if (!mLiveInjectionStalled.load())
 	{
-		return;
+		return false;
 	}
 	// Replay the init segment skipped while stalled, ahead of any media that is
 	// cached once the latch is cleared.
@@ -1360,15 +1363,19 @@ void MediaStreamContext::ResumeLiveInjectionIfDrained()
 		std::lock_guard<std::mutex> lock(mSkippedInitMutex);
 		skippedInit = std::move(mSkippedInitFragment);
 	}
+	bool replayedInit = false;
 	if (skippedInit && !IsLocalTSBInjection())
 	{
 		AAMPLOG_MIL("[%s] replaying init segment skipped while injection was stalled", name);
 		CacheTsbFragment(std::move(skippedInit));
+		replayedInit = true;
 	}
 	if (mLiveInjectionStalled.exchange(false))
 	{
 		AAMPLOG_MIL("[%s] injection cache draining again, resuming live injection", name);
+		CancelStalledInjectionRetune();
 	}
+	return replayedInit;
 }
 
 /**
@@ -1386,6 +1393,7 @@ void MediaStreamContext::HoldSkippedInitFragment(std::shared_ptr<CachedFragment>
 void MediaStreamContext::ClearLiveInjectionStalled()
 {
 	mLiveInjectionStalled.store(false);
+	CancelStalledInjectionRetune();
 	std::lock_guard<std::mutex> lock(mSkippedInitMutex);
 	mSkippedInitFragment.reset();
 }
@@ -1415,11 +1423,28 @@ bool MediaStreamContext::ScheduleStalledInjectionRetune()
 	// Asynchronous: ScheduleRetune() takes locks a tune may hold while it joins
 	// this download thread. The task argument is the player instance, so a task
 	// discarded by the scheduler leaks nothing.
-	const bool scheduled = (aamp->ScheduleAsyncTask(GetStalledInjectionRetuneTask(mediaType), aamp,
-			"LiveInjectionStalledRetune") != AAMP_TASK_ID_INVALID);
+	// Keep at most one retune queued, so that recovery can cancel it.
+	CancelStalledInjectionRetune();
+	const int taskId = aamp->ScheduleAsyncTask(GetStalledInjectionRetuneTask(mediaType), aamp,
+			"LiveInjectionStalledRetune");
+	mStalledRetuneTaskId.store(taskId);
+	const bool scheduled = (taskId != AAMP_TASK_ID_INVALID);
 	if (!scheduled)
 	{
 		AAMPLOG_ERR("[%s] failed to schedule retune for stalled live injection", name);
 	}
 	return scheduled;
+}
+
+/**
+ * @fn CancelStalledInjectionRetune
+ */
+void MediaStreamContext::CancelStalledInjectionRetune()
+{
+	const int taskId = mStalledRetuneTaskId.exchange(AAMP_TASK_ID_INVALID);
+	// Fails harmlessly if the task has already started or completed.
+	if ((taskId != AAMP_TASK_ID_INVALID) && aamp->RemoveAsyncTask(taskId))
+	{
+		AAMPLOG_MIL("[%s] cancelled pending retune for stalled live injection", name);
+	}
 }

@@ -402,8 +402,10 @@ private:
 	 * @brief Clear mLiveInjectionStalled once the injection cache is no
 	 *        longer full (fallback when the stall latch was not cleared by
 	 *        a restart of injection).
+	 * @retval true if an init segment skipped while stalled was replayed
+	 *         into the injection cache, using a free slot
 	 */
-	void ResumeLiveInjectionIfDrained();
+	bool ResumeLiveInjectionIfDrained();
 
 	/**
 	 * @fn HoldSkippedInitFragment
@@ -421,8 +423,16 @@ private:
 	 */
 	bool ScheduleStalledInjectionRetune();
 
+	/**
+	 * @fn CancelStalledInjectionRetune
+	 * @brief Remove the stalled-injection retune task if it is still queued,
+	 *        so that a recovered injection is not interrupted.
+	 */
+	void CancelStalledInjectionRetune();
+
 	AampTime mMediaFragmentDuration{0.0};	/**< Duration of the latest media (non-init) fragment requested; floors the stall timeout */
 	std::atomic<long long> mLiveInjectionStalledSinceMs{0};	/**< Time of the last (re)scheduled stall retune */
+	std::atomic<int> mStalledRetuneTaskId{AAMP_TASK_ID_INVALID};	/**< Latest stalled-injection retune task; see CancelStalledInjectionRetune() */
 	std::mutex mSkippedInitMutex;	/**< Protects mSkippedInitFragment */
 	std::shared_ptr<CachedFragment> mSkippedInitFragment;	/**< Latest init segment skipped while stalled */
 	std::atomic_bool mLiveInjectionStalled{false};	/**< Live injection stalled with AAMP TSB enabled; see IsLiveInjectionStalled() */
