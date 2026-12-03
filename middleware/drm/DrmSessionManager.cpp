@@ -133,37 +133,37 @@ void DrmSessionManager::clearSessionData()
 				cachedKeyIDs[i] = KeyIdEntries();
 			}
 		}
-		mSessionTeardownCount--;
 	}
+	mSessionTeardownCount--;
+}
 
-	bool DrmSessionManager::waitForKeyReady(DrmSession *session, uint32_t timeoutMs, bool &aborted)
+bool DrmSessionManager::waitForKeyReady(DrmSession *session, uint32_t timeoutMs, bool &aborted)
+{
+	aborted = false;
+	uint32_t remainingMs = timeoutMs;
+	do
 	{
-		aborted = false;
-		uint32_t remainingMs = timeoutMs;
-		do
+		if (mSessionTeardownCount.load() > 0)
 		{
-			if (mSessionTeardownCount.load() > 0)
-			{
-				MW_LOG_WARN("DRM key wait aborted: session data is being cleared");
-				aborted = true;
-				return false;
-			}
-			const uint32_t sliceMs = std::min(remainingMs, DRM_KEY_WAIT_SLICE_MS);
-			if (session->waitForState(KEY_READY, sliceMs))
-			{
-				return true;
-			}
-			remainingMs -= sliceMs;
-		} while ((remainingMs > 0) && (session->getState() <= KEY_READY));
-		aborted = (mSessionTeardownCount.load() > 0);
-		return false;
-	}
+			MW_LOG_WARN("DRM key wait aborted: session data is being cleared");
+			aborted = true;
+			return false;
+		}
+		const uint32_t sliceMs = std::min(remainingMs, DRM_KEY_WAIT_SLICE_MS);
+		if (session->waitForState(KEY_READY, sliceMs))
+		{
+			return true;
+		}
+		remainingMs -= sliceMs;
+	} while ((remainingMs > 0) && (session->getState() <= KEY_READY));
+	aborted = (mSessionTeardownCount.load() > 0);
+	return false;
+}
 
-	DrmSession* DrmSessionManager::getSlotSession(int sessionSlot)
-	{
-		std::lock_guard<std::mutex> guard(drmSessionContexts[sessionSlot].sessionMutex);
-		return drmSessionContexts[sessionSlot].drmSession;
-	}
+DrmSession* DrmSessionManager::getSlotSession(int sessionSlot)
+{
+	std::lock_guard<std::mutex> guard(drmSessionContexts[sessionSlot].sessionMutex);
+	return drmSessionContexts[sessionSlot].drmSession;
 }
 
 /**
@@ -253,10 +253,10 @@ void DrmSessionManager::clearDrmSession(bool forceClearSession)
 				MW_SAFE_DELETE(drmSessionContexts[i].drmSession);
 			}
 		}
-		if (forceClearSession)
-		{
-			mSessionTeardownCount--;
-		}
+	}
+	if (forceClearSession)
+	{
+		mSessionTeardownCount--;
 	}
 }
 
