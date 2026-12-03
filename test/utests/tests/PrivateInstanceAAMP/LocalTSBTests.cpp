@@ -415,6 +415,7 @@ protected:
 		mPrivateInstanceAAMP->SetScheduler(&mScheduler);
 
 		mStream = new NiceMock<MockStreamAbstractionAAMP>(mPrivateInstanceAAMP);
+		mStream->mIsPlaybackStalled = false;
 		g_mockStreamAbstractionAAMP = mStream;
 		mPrivateInstanceAAMP->mpStreamAbstractionAAMP = mStream;
 
@@ -459,14 +460,28 @@ protected:
  */
 TEST_F(UnderflowRetuneTests, UnderflowQueuesSingleBufferingTask)
 {
-	mPrivateInstanceAAMP->AcquireStreamLock(); // would deadlock the caller if ScheduleRetune() waited for it
+	std::mutex completionMutex;
+	std::condition_variable completion;
+	bool completed = false;
+	mPrivateInstanceAAMP->AcquireStreamLock();
 
-	std::thread caller([this] {
+	std::thread caller([&] {
 		mPrivateInstanceAAMP->ScheduleRetune(eGST_ERROR_UNDERFLOW, eMEDIATYPE_VIDEO);
 		mPrivateInstanceAAMP->ScheduleRetune(eGST_ERROR_UNDERFLOW, eMEDIATYPE_VIDEO);
+		{
+			std::lock_guard<std::mutex> lock(completionMutex);
+			completed = true;
+		}
+		completion.notify_one();
 	});
-	caller.join();
+	bool completedWhileLocked;
+	{
+		std::unique_lock<std::mutex> lock(completionMutex);
+		completedWhileLocked = completion.wait_for(lock, std::chrono::seconds(2), [&] { return completed; });
+	}
 	mPrivateInstanceAAMP->ReleaseStreamLock();
+	caller.join();
+	ASSERT_TRUE(completedWhileLocked) << "ScheduleRetune did not finish while mStreamLock was held";
 
 	EXPECT_EQ(mTasks.size(), 1u);
 	EXPECT_EQ(CountTasks("PrivateInstanceAAMP_UnderflowBuffering"), 1u);
