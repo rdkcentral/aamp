@@ -31,6 +31,7 @@
 #include <mutex>
 #include <optional>
 #include <cassert>
+#include <condition_variable>
 #include <string>
 #include <memory>
 
@@ -196,12 +197,19 @@ private:
 	 * @return true if stub accepted
 	 */
 	void UnSubscribeEvents();
+	void CloseDrmSessionNow(int64_t sessionId);
+	void WaitForDeferredSessionCloses();
+	void CompleteDeferredSessionClose();
 	std::mutex mFireboltInitMutex;
 	std::mutex mContentProtectionMutex;
 	std::mutex mSpeedStateMutex;
 	bool mInitialized;
 	static uint64_t mSubscriptionId;
 	std::shared_ptr<FireboltInterface> m_pFireboltInterface;
+	std::mutex mDeferredSessionCloseMutex;
+	std::condition_variable mDeferredSessionCloseCondition;
+	std::size_t mPendingDeferredSessionCloses;
+	bool mAcceptDeferredSessionCloses;
 };
 
 #endif /* CONTENT_PROTECTION_FIREBOLT_H */

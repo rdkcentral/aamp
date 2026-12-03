@@ -60,8 +60,8 @@ void PlayerScheduler::StartScheduler()
 {
 	//Turn on thread for processing async operations
 	std::lock_guard<std::mutex>lock(mQMutex);
-	mSchedulerThread = std::thread(std::bind(&PlayerScheduler::ExecuteAsyncTask, this));
 	mSchedulerRunning = true;
+	mSchedulerThread = std::thread(std::bind(&PlayerScheduler::ExecuteAsyncTask, this));
 	MW_LOG_INFO("Thread created Async Worker [%zx]", GetPlayerThreadID(mSchedulerThread));
 }
 
