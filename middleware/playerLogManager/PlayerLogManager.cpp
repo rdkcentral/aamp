@@ -112,6 +112,7 @@ namespace
 	constexpr size_t kMaxReportRows = 250;
 	constexpr size_t kNoCalloutIndex = static_cast<size_t>(-1);
 	std::atomic<unsigned long long> gNextApiCallId{1};
+	std::atomic<unsigned long long> gNextGstApiCallId{1};
 
 	long long NowNs()
 	{
@@ -155,6 +156,28 @@ namespace
 		bool clippedAtTuneEnd;
 	};
 
+	struct GstApiInterval
+	{
+		unsigned long long middlewareCallId;
+		std::string middlewareApi;
+		std::string parentScope;
+		std::string gstApi;
+		size_t threadId;
+		long long startNs;
+		long long endNs;
+		bool clippedAtTuneEnd;
+	};
+
+	struct ActiveGstApiCall
+	{
+		unsigned long long middlewareCallId;
+		std::string middlewareApi;
+		std::string parentScope;
+		std::string gstApi;
+		size_t threadId;
+		long long startNs;
+	};
+
 	struct ActiveApiCall
 	{
 		std::string name;
@@ -169,6 +192,7 @@ namespace
 		bool callout;
 		unsigned long long apiCallId;
 		size_t calloutIndex;
+		unsigned long long gstApiCallId;
 	};
 
 	struct TuneProfileData
@@ -183,6 +207,8 @@ namespace
 		Intervals intervals;
 		Intervals calloutIntervals;
 		std::vector<ApiInterval> apiIntervals;
+		std::vector<GstApiInterval> gstApiIntervals;
+		std::map<unsigned long long, ActiveGstApiCall> activeGstApiCalls;
 		std::map<unsigned long long, ActiveApiCall> activeApiCalls;
 		std::map<size_t, ThreadStat> threads;
 		bool intervalsTruncated = false;
@@ -374,6 +400,8 @@ namespace
 		d.intervals.clear();
 		d.calloutIntervals.clear();
 		d.apiIntervals.clear();
+		d.gstApiIntervals.clear();
+		d.activeGstApiCalls.clear();
 		d.activeApiCalls.clear();
 		d.threads.clear();
 		d.intervalsTruncated = false;
@@ -389,6 +417,8 @@ namespace
 		std::map<std::string, ScopeStat> paths;
 		Intervals intervals, calloutIntervals;
 		std::vector<ApiInterval> apiIntervals;
+		std::vector<GstApiInterval> gstApiIntervals;
+		std::map<unsigned long long, ActiveGstApiCall> activeGstApiCalls;
 		std::map<unsigned long long, ActiveApiCall> activeApiCalls;
 		std::map<size_t, ThreadStat> threads;
 		std::string label, result;
@@ -404,11 +434,26 @@ namespace
 			intervals.swap(d.intervals);
 			calloutIntervals.swap(d.calloutIntervals);
 			apiIntervals.swap(d.apiIntervals);
+			gstApiIntervals.swap(d.gstApiIntervals);
+			activeGstApiCalls.swap(d.activeGstApiCalls);
 			activeApiCalls.swap(d.activeApiCalls);
 			threads.swap(d.threads);
 			label = d.label;
 			result = d.result;
 			truncated = d.intervalsTruncated;
+		}
+		for (const auto& activeGstApi : activeGstApiCalls)
+		{
+			const ActiveGstApiCall& call = activeGstApi.second;
+			if (gstApiIntervals.size() < kMaxIntervals)
+			{
+				gstApiIntervals.push_back({call.middlewareCallId, call.middlewareApi, call.parentScope,
+					call.gstApi, call.threadId, call.startNs, windowEndNs, true});
+			}
+			else
+			{
+				truncated = true;
+			}
 		}
 		for (const auto& active : activeApiCalls)
 		{
@@ -606,10 +651,58 @@ namespace
 			truncated ? " (interval list truncated, total is a lower bound)" : "");
 
 		const double outsideMiddlewareMs = ToMs(std::max(0LL, windowNs - busyWallNs));
-		MW_LOG_MIL("PI_PERF API_TIMELINE tune_ms=%.2f middleware_ms=%.2f sequential_wall_ms=%.2f overlap_wall_ms=%.2f api_thread_sum_ms=%.2f overlap_thread_excess_ms=%.2f outside_middleware_ms=%.2f api_calls=%llu interval_api_calls=%zu",
+		MW_LOG_MIL("PI_PERF API_TIMELINE tune_ms=%.2f middleware_ms=%.2f sequential_wall_ms=%.2f overlap_wall_ms=%.2f api_thread_sum_ms=%.2f overlap_thread_excess_ms=%.2f outside_middleware_ms=%.2f api_calls=%llu interval_api_calls=%zu gst_api_calls=%zu",
 			ToMs(windowNs), ToMs(busyWallNs), ToMs(sequentialWallNs), ToMs(overlapWallNs), ToMs(apiThreadSumNs),
-			ToMs(std::max(0LL, apiThreadSumNs - busyWallNs)), outsideMiddlewareMs, apiCalls, apiCallsById.size());
+			ToMs(std::max(0LL, apiThreadSumNs - busyWallNs)), outsideMiddlewareMs, apiCalls, apiCallsById.size(), gstApiIntervals.size());
 		MW_LOG_MIL("PI_PERF API_TIMELINE_NOTE sequential_wall_ms + overlap_wall_ms = middleware_ms; per-API sequential/overlap values are thread-time and sum to api_thread_sum_ms");
+
+		struct GstApiTotal
+		{
+			unsigned long long calls = 0;
+			long long totalNs = 0;
+			long long maxNs = 0;
+		};
+		std::map<std::pair<std::string, std::string>, GstApiTotal> gstApiTotals;
+		for (const GstApiInterval& interval : gstApiIntervals)
+		{
+			GstApiTotal& total = gstApiTotals[{interval.middlewareApi, interval.gstApi}];
+			const long long durationNs = interval.endNs - interval.startNs;
+			total.calls++;
+			total.totalNs += durationNs;
+			total.maxNs = std::max(total.maxNs, durationNs);
+		}
+		std::vector<const std::pair<const std::pair<std::string, std::string>, GstApiTotal>*> sortedGstApiTotals;
+		for (const auto& total : gstApiTotals)
+		{
+			sortedGstApiTotals.push_back(&total);
+		}
+		std::sort(sortedGstApiTotals.begin(), sortedGstApiTotals.end(), [](const auto* a, const auto* b)
+		{
+			return a->second.totalNs > b->second.totalNs;
+		});
+		MW_LOG_MIL("PI_PERF ---- GStreamer API totals by middleware entry API (elapsed wall-time) ----");
+		for (const auto* item : sortedGstApiTotals)
+		{
+			MW_LOG_MIL("PI_PERF GST_API_TOTAL middleware_api=\"%s\" gst_api=\"%s\" calls=%llu elapsed_sum_ms=%.2f avg_ms=%.2f max_ms=%.2f",
+				item->first.first.c_str(), item->first.second.c_str(), item->second.calls,
+				ToMs(item->second.totalNs), ToMs(item->second.totalNs) / item->second.calls,
+				ToMs(item->second.maxNs));
+		}
+		std::sort(gstApiIntervals.begin(), gstApiIntervals.end(), [](const GstApiInterval& a, const GstApiInterval& b)
+		{
+			return a.startNs < b.startNs;
+		});
+		MW_LOG_MIL("PI_PERF ---- GStreamer API calls in tune-relative order; elapsed is synchronous API-call wall-time ----");
+		for (size_t i = 0; i < gstApiIntervals.size(); ++i)
+		{
+			const GstApiInterval& interval = gstApiIntervals[i];
+			MW_LOG_MIL("PI_PERF GST_API_CALL seq=%zu middleware_api=\"%s\" middleware_call_id=%llu parent_scope=\"%s\" gst_api=\"%s\" thread=%zx start_ms=%.2f end_ms=%.2f elapsed_ms=%.2f clipped_at_tune_end=%d",
+				i + 1, interval.middlewareApi.c_str(), interval.middlewareCallId, interval.parentScope.c_str(),
+				interval.gstApi.c_str(), interval.threadId, ToMs(interval.startNs - windowStartNs),
+				ToMs(interval.endNs - windowStartNs), ToMs(interval.endNs - interval.startNs), interval.clippedAtTuneEnd);
+		}
+		MW_LOG_MIL("PI_PERF GST_API_NOTE elapsed_ms measures time spent in the synchronous GStreamer API call; asynchronous downstream work is not included");
+		MW_LOG_MIL("PI_PERF GST_API_TOTAL_NOTE elapsed_sum_ms adds individual calls; overlapping calls across threads are counted separately");
 
 		std::vector<const std::pair<const std::string, ApiAggregate>*> sortedApiTotals;
 		for (const auto& total : apiTotals)
@@ -745,7 +838,32 @@ PIScopeToken PIProfileScopeEnter(const char* name, bool callout)
 				active->second.callouts.emplace_back(token.startNs, LLONG_MAX);
 			}
 		}
-		stack.push_back({name, callout, apiCallId, calloutIndex});
+		unsigned long long gstApiCallId = 0;
+		if (name && std::strncmp(name, "gst_api::", 9) == 0)
+		{
+			gstApiCallId = gNextGstApiCallId.fetch_add(1, std::memory_order_relaxed);
+			std::string parentScope;
+			for (const StackEntry& parent : stack)
+			{
+				if (!parentScope.empty())
+				{
+					parentScope += " > ";
+				}
+				if (parent.callout)
+				{
+					parentScope += "(client) ";
+				}
+				parentScope += parent.name;
+			}
+			std::lock_guard<std::mutex> lock(d.mutex);
+			if (token.epoch == d.epoch.load(std::memory_order_acquire))
+			{
+				d.activeGstApiCalls.emplace(gstApiCallId, ActiveGstApiCall{
+					apiCallId, stack.empty() ? name : stack.front().name, parentScope,
+					name + 9, GetPlayerPrintableThreadID(), token.startNs});
+			}
+		}
+		stack.push_back({name, callout, apiCallId, calloutIndex, gstApiCallId});
 	}
 	return token;
 }
@@ -760,6 +878,7 @@ void PIProfileScopeExit(const PIScopeToken& token)
 	const long long durNs = endNs - token.startNs;
 	std::vector<StackEntry>& stack = ThreadScopeStack();
 	const StackEntry frame = stack.back();
+	const bool isGstApiScope = frame.name && std::strncmp(frame.name, "gst_api::", 9) == 0;
 	std::string path;
 	bool insideCallout = false;
 	for (size_t i = 0; i < stack.size(); i++)
@@ -787,6 +906,25 @@ void PIProfileScopeExit(const PIScopeToken& token)
 	if (token.epoch != d.epoch.load(std::memory_order_acquire))
 	{
 		return;
+	}
+
+	if (isGstApiScope)
+	{
+		auto activeGstApi = d.activeGstApiCalls.find(frame.gstApiCallId);
+		if (activeGstApi != d.activeGstApiCalls.end())
+		{
+			if (d.gstApiIntervals.size() < kMaxIntervals)
+			{
+				const ActiveGstApiCall& call = activeGstApi->second;
+				d.gstApiIntervals.push_back({call.middlewareCallId, call.middlewareApi, call.parentScope,
+					call.gstApi, call.threadId, call.startNs, endNs, false});
+			}
+			else
+			{
+				d.intervalsTruncated = true;
+			}
+			d.activeGstApiCalls.erase(activeGstApi);
+		}
 	}
 
 	/* Time spent in client callbacks nested under an entry point is not middleware time:

@@ -111,11 +111,15 @@ private:
 #define PI_PROFILE_CONCAT(a, b) PI_PROFILE_CONCAT_(a, b)
 #define PI_PROFILE_SCOPE(name) PIProfileScope PI_PROFILE_CONCAT(piProfileScope, __LINE__)(name)
 #define PI_PROFILE_SCOPE_IF(name, active) PIProfileScope PI_PROFILE_CONCAT(piProfileScope, __LINE__)((name), (active))
+#define PI_PROFILE_GST_CALL(name, ...) ([&]() { PIProfileScope PI_PROFILE_CONCAT(piProfileGstCall, __LINE__)("gst_api::" name); return __VA_ARGS__; }())
+#define PI_PROFILE_GST_CALL_IF(name, active, ...) ([&]() { PIProfileScope PI_PROFILE_CONCAT(piProfileGstCall, __LINE__)("gst_api::" name, (active)); return __VA_ARGS__; }())
 /* Application code called back from middleware: reported, but not counted as middleware time. */
 #define PI_PROFILE_CALLOUT(name) PIProfileScope PI_PROFILE_CONCAT(piProfileScope, __LINE__)((name), PIIsTuneProfileActive(), true)
 #else
 #define PI_PROFILE_SCOPE(name) do {} while (0)
 #define PI_PROFILE_SCOPE_IF(name, active) do {} while (0)
+#define PI_PROFILE_GST_CALL(name, ...) (__VA_ARGS__)
+#define PI_PROFILE_GST_CALL_IF(name, active, ...) (__VA_ARGS__)
 #define PI_PROFILE_CALLOUT(name) do {} while (0)
 #endif
 

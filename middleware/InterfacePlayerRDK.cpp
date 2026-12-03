@@ -1313,10 +1313,8 @@ static GstStateChangeReturn SetStateWithWarnings(GstElement *element, GstState t
 		GstState pending;																	/* Pending state, used in printing the pending state of the element */
 
 		GstStateChangeReturn stateChangeReturn;
-		{
-			PI_PROFILE_SCOPE_IF("gst_element_get_state", profileActive);
-			stateChangeReturn = gst_element_get_state(element, &current, &pending, 0);		/* Get the current playing state of the element with no blocking timeout,  this function is MT-safe */
-		}
+		stateChangeReturn = PI_PROFILE_GST_CALL_IF("gst_element_get_state", profileActive,
+			gst_element_get_state(element, &current, &pending, 0));		/* Get the current playing state of the element with no blocking timeout,  this function is MT-safe */
 		switch(stateChangeReturn)
 		{
 			case GST_STATE_CHANGE_FAILURE:
@@ -1346,10 +1344,8 @@ static GstStateChangeReturn SetStateWithWarnings(GstElement *element, GstState t
 		{
 			MW_LOG_DEBUG("InterfacePlayerRDK: Attempting to set %s state to %s", SafeName(element).c_str(), gst_element_state_get_name(targetState));
 		}
-		{
-			PI_PROFILE_SCOPE_IF("gst_element_set_state", profileActive);
-			rc = gst_element_set_state(element, targetState);					/* Set the state of the element to the targetState, this function is MT-safe*/
-		}
+		rc = PI_PROFILE_GST_CALL_IF("gst_element_set_state", profileActive,
+			gst_element_set_state(element, targetState));					/* Set the state of the element to the targetState, this function is MT-safe*/
 		if(syncOnlyTransition)
 		{
 			MW_LOG_MIL("InterfacePlayerRDK: %s state set to %s",  SafeName(element).c_str(), gst_element_state_get_name(targetState));
@@ -1785,10 +1781,8 @@ bool InterfacePlayerRDK::Flush(double position, int rate, bool shouldTearDown, b
 		}
 	}
 	GstStateChangeReturn ret;
-	{
-		PI_PLAYER_PROFILE_SCOPE("gst_pipeline_get_state_for_flush");
-		ret = gst_element_get_state(interfacePlayerPriv->gstPrivateContext->pipeline, &current, &pending, 100 * GST_MSECOND);
-	}
+	ret = PI_PROFILE_GST_CALL("gst_element_get_state",
+		gst_element_get_state(interfacePlayerPriv->gstPrivateContext->pipeline, &current, &pending, 100 * GST_MSECOND));
 	if ((current != GST_STATE_PLAYING && current != GST_STATE_PAUSED) || ret == GST_STATE_CHANGE_FAILURE)
 	{
 		MW_LOG_WARN("InterfacePlayerRDK: Pipeline state %s, ret %u", gst_element_state_get_name(current), ret);
@@ -1815,10 +1809,8 @@ bool InterfacePlayerRDK::Flush(double position, int rate, bool shouldTearDown, b
 		/* pipeline may enter paused state even when audio decoder is not ready, check again */
 		if (interfacePlayerPriv->gstPrivateContext->audio_dec)
 		{
-			{
-				PI_PLAYER_PROFILE_SCOPE("gst_audio_decoder_get_state_for_flush");
-				ret = gst_element_get_state(interfacePlayerPriv->gstPrivateContext->audio_dec, &aud_current, &aud_pending, 0);
-			}
+			ret = PI_PROFILE_GST_CALL("gst_element_get_state",
+				gst_element_get_state(interfacePlayerPriv->gstPrivateContext->audio_dec, &aud_current, &aud_pending, 0));
 			if ((aud_current != GST_STATE_PLAYING && aud_current != GST_STATE_PAUSED) || ret == GST_STATE_CHANGE_FAILURE)
 			{
 				if (shouldTearDown)
@@ -1853,12 +1845,10 @@ bool InterfacePlayerRDK::Flush(double position, int rate, bool shouldTearDown, b
 			position = 0;
 		}
 	}
-	{
-		PI_PLAYER_PROFILE_SCOPE("gst_element_seek_for_flush");
-		pipelineSeekRan = true;
-		seekSucceeded = gst_element_seek(interfacePlayerPriv->gstPrivateContext->pipeline, playRate, GST_FORMAT_TIME, GST_SEEK_FLAG_FLUSH, GST_SEEK_TYPE_SET,
-										 position * GST_SECOND, GST_SEEK_TYPE_NONE, GST_CLOCK_TIME_NONE);
-	}
+	pipelineSeekRan = true;
+	seekSucceeded = PI_PROFILE_GST_CALL("gst_element_seek",
+		gst_element_seek(interfacePlayerPriv->gstPrivateContext->pipeline, playRate, GST_FORMAT_TIME, GST_SEEK_FLAG_FLUSH, GST_SEEK_TYPE_SET,
+						 position * GST_SECOND, GST_SEEK_TYPE_NONE, GST_CLOCK_TIME_NONE));
 	if (!seekSucceeded)
 	{
 		MW_LOG_ERR("Seek failed");
@@ -2012,7 +2002,7 @@ void InterfacePlayerRDK::InitializeSourceForPlayer(void *PlayerInstance, void * 
 	privatePlayer->SignalConnect(source, "need-data", G_CALLBACK(gst_need_data), _this);
 	privatePlayer->SignalConnect(source, "enough-data", G_CALLBACK(gst_enough_data), _this);	/* Sets up the call back function for enough data event */
 	privatePlayer->SignalConnect(source, "seek-data", G_CALLBACK(gstappsrc_seek), _this);		/* Sets up the call back function for seek data event */
-	gst_app_src_set_stream_type(GST_APP_SRC(source), GST_APP_STREAM_TYPE_SEEKABLE);
+	PI_PROFILE_GST_CALL("gst_app_src_set_stream_type", gst_app_src_set_stream_type(GST_APP_SRC(source), GST_APP_STREAM_TYPE_SEEKABLE));
 	if (eGST_MEDIATYPE_VIDEO == mediaType )
 	{
 		int MaxGstVideoBufBytes = m_gstConfigParam->videoBufBytes;
@@ -2055,7 +2045,7 @@ void InterfacePlayerRDK::InitializeSourceForPlayer(void *PlayerInstance, void * 
 
 	if (caps != NULL)
 	{
-		gst_app_src_set_caps(GST_APP_SRC(source), caps);
+		PI_PROFILE_GST_CALL("gst_app_src_set_caps", gst_app_src_set_caps(GST_APP_SRC(source), caps));
 		gst_caps_unref(caps);
 	}
 	else
@@ -2305,7 +2295,7 @@ static void httpsoup_source_setup (GstElement * element, GstElement * source, gp
 static GstElement* InterfacePlayerRDK_GetAppSrc(void *_this, GstMediaType mediaType)
 {
 	GstElement *source;
-	source = gst_element_factory_make("appsrc", NULL);
+	source = PI_PROFILE_GST_CALL("gst_element_factory_make", gst_element_factory_make("appsrc", NULL));
 	if (NULL == source)
 	{
 		MW_LOG_WARN("InterfacePlayerRDK_GetAppSrc Cannot create source");
@@ -2426,11 +2416,11 @@ void InterfacePlayerRDK::SetupClosedCaptionControlStream()
 	{
 		MW_LOG_ERR("Failed to create subtitle appsrc");
 	}
-	else if (!(textsink = gst_element_factory_make("rialtomsesubtitlesink", NULL)))
+	else if (!(textsink = PI_PROFILE_GST_CALL("gst_element_factory_make", gst_element_factory_make("rialtomsesubtitlesink", NULL))))
 	{
 		MW_LOG_ERR("Failed to create subtitle sink");
 	}
-	else if (!(subtitlebin = gst_bin_new("subtitlebin")))
+	else if (!(subtitlebin = PI_PROFILE_GST_CALL("gst_bin_new", gst_bin_new("subtitlebin"))))
 	{
 		MW_LOG_ERR("Failed to create subtitle bin");
 	}
@@ -2438,12 +2428,12 @@ void InterfacePlayerRDK::SetupClosedCaptionControlStream()
 	{
 		// Add created elements to bin and link, then add to pipeline
 		// Note: appsrc caps are set in InitializeSourceForPlayer()
-		gst_bin_add_many(GST_BIN(subtitlebin), appsrc, textsink, NULL);
-		if (!gst_element_link(appsrc, textsink))
+		PI_PROFILE_GST_CALL("gst_bin_add_many", gst_bin_add_many(GST_BIN(subtitlebin), appsrc, textsink, NULL));
+		if (!PI_PROFILE_GST_CALL("gst_element_link", gst_element_link(appsrc, textsink)))
 		{
 			MW_LOG_ERR("Failed to link subtitle elements");
 		}
-		else if (!gst_bin_add(GST_BIN(privatePlayer->gstPrivateContext->pipeline), subtitlebin))
+		else if (!PI_PROFILE_GST_CALL("gst_bin_add", gst_bin_add(GST_BIN(privatePlayer->gstPrivateContext->pipeline), subtitlebin)))
 		{
 			MW_LOG_ERR("Failed to add subtitle bin to pipeline");
 		}
@@ -2459,7 +2449,7 @@ void InterfacePlayerRDK::SetupClosedCaptionControlStream()
 						privatePlayer->gstPrivateContext->subtitle_sink);
 
 			privatePlayer->SignalConnect(stream->sinkbin, "deep-notify::source", G_CALLBACK(gst_found_source), this);
-			if (!gst_element_sync_state_with_parent(stream->sinkbin))
+			if (!PI_PROFILE_GST_CALL("gst_element_sync_state_with_parent", gst_element_sync_state_with_parent(stream->sinkbin)))
 			{
 				MW_LOG_ERR("Failed to sync subtitle bin to parent");
 			}
@@ -2490,7 +2480,7 @@ int InterfacePlayerRDK::SetupStream(int streamId,  void *playerInstance, std::st
 		{
 			if (interfacePlayerPriv->gstPrivateContext->usingRialtoSink)
 			{MW_LOG_INFO("subs using rialto subtitle sink (direct link)");
-                GstElement* textsink = gst_element_factory_make("rialtomsesubtitlesink", NULL);
+                GstElement* textsink = PI_PROFILE_GST_CALL("gst_element_factory_make", gst_element_factory_make("rialtomsesubtitlesink", NULL));
                 if (!textsink)
                 {
                     MW_LOG_WARN("Failed to create rialtomsesubtitlesink");
@@ -2498,7 +2488,7 @@ int InterfacePlayerRDK::SetupStream(int streamId,  void *playerInstance, std::st
                 }
                 MW_LOG_INFO("Created rialtomsesubtitlesink: %s", GST_ELEMENT_NAME(textsink));
 
-                GstElement* vipertransform = gst_element_factory_make("vipertransform", NULL);
+                GstElement* vipertransform = PI_PROFILE_GST_CALL("gst_element_factory_make", gst_element_factory_make("vipertransform", NULL));
                 if (!vipertransform)
                 {
                     MW_LOG_WARN("Failed to create vipertransform");
@@ -2506,7 +2496,7 @@ int InterfacePlayerRDK::SetupStream(int streamId,  void *playerInstance, std::st
                     return -1;
                 }
 
-                GstElement* subtitlebin = gst_bin_new("subtitlebin");
+                GstElement* subtitlebin = PI_PROFILE_GST_CALL("gst_bin_new", gst_bin_new("subtitlebin"));
                 if (!subtitlebin)
                 {
                     MW_LOG_WARN("Failed to create subtitlebin");
@@ -2518,7 +2508,7 @@ int InterfacePlayerRDK::SetupStream(int streamId,  void *playerInstance, std::st
 
                 if (stream->format == GST_FORMAT_SUBTITLE_MP4)
                 {
-                    mp4transform = gst_element_factory_make("subtecmp4transform", NULL);
+                    mp4transform = PI_PROFILE_GST_CALL("gst_element_factory_make", gst_element_factory_make("subtecmp4transform", NULL));
                     if (!mp4transform)
                     {
                         MW_LOG_WARN("Failed to create subtecmp4transform");
@@ -2527,34 +2517,34 @@ int InterfacePlayerRDK::SetupStream(int streamId,  void *playerInstance, std::st
                         gst_object_unref(subtitlebin);
                         return -1;
                     }
-                    gst_bin_add_many(GST_BIN(subtitlebin), mp4transform, vipertransform, textsink, NULL);
-                    gst_element_link_many(mp4transform, vipertransform, textsink, NULL);
+                    PI_PROFILE_GST_CALL("gst_bin_add_many", gst_bin_add_many(GST_BIN(subtitlebin), mp4transform, vipertransform, textsink, NULL));
+                    PI_PROFILE_GST_CALL("gst_element_link_many", gst_element_link_many(mp4transform, vipertransform, textsink, NULL));
                 }
                 else
                 {
-                    gst_bin_add_many(GST_BIN(subtitlebin), vipertransform, textsink, NULL);
-                    gst_element_link(vipertransform, textsink);
+                    PI_PROFILE_GST_CALL("gst_bin_add_many", gst_bin_add_many(GST_BIN(subtitlebin), vipertransform, textsink, NULL));
+                    PI_PROFILE_GST_CALL("gst_element_link", gst_element_link(vipertransform, textsink));
                 }
 
                 /* Ghost pad exposes the first element's sink as the bin's sink */
                 GstElement* firstElement = mp4transform ? mp4transform : vipertransform;
                 GstPad* targetPad = gst_element_get_static_pad(firstElement, "sink");
-                gst_element_add_pad(subtitlebin, gst_ghost_pad_new("sink", targetPad));
+                PI_PROFILE_GST_CALL("gst_element_add_pad", gst_element_add_pad(subtitlebin, gst_ghost_pad_new("sink", targetPad)));
                 gst_object_unref(targetPad);
 
                 stream->sinkbin = GST_ELEMENT(gst_object_ref_sink(subtitlebin));
                 stream->source = GST_ELEMENT(gst_object_ref_sink(InterfacePlayerRDK_GetAppSrc(pInterfacePlayerRDK, eGST_MEDIATYPE_SUBTITLE)));
 
-                gst_bin_add_many(GST_BIN(interfacePlayerPriv->gstPrivateContext->pipeline), stream->source, stream->sinkbin, NULL);
+                PI_PROFILE_GST_CALL("gst_bin_add_many", gst_bin_add_many(GST_BIN(interfacePlayerPriv->gstPrivateContext->pipeline), stream->source, stream->sinkbin, NULL));
 
-                if (!gst_element_link(stream->source, stream->sinkbin))
+                if (!PI_PROFILE_GST_CALL("gst_element_link", gst_element_link(stream->source, stream->sinkbin)))
                 {
                     MW_LOG_ERR("Failed to link rialto subtitle elements");
                     return -1;
                 }
 
-                gst_element_sync_state_with_parent(stream->source);
-                gst_element_sync_state_with_parent(stream->sinkbin);
+                PI_PROFILE_GST_CALL("gst_element_sync_state_with_parent", gst_element_sync_state_with_parent(stream->source));
+                PI_PROFILE_GST_CALL("gst_element_sync_state_with_parent", gst_element_sync_state_with_parent(stream->sinkbin));
 
                 interfacePlayerPriv->gstPrivateContext->subtitle_sink = GST_ELEMENT(gst_object_ref_sink(textsink));
                 MW_LOG_MIL("using rialtomsesubtitlesink muted=%d sink=%p", interfacePlayerPriv->gstPrivateContext->subtitleMuted, interfacePlayerPriv->gstPrivateContext->subtitle_sink);
@@ -2564,7 +2554,7 @@ int InterfacePlayerRDK::SetupStream(int streamId,  void *playerInstance, std::st
 			else
 			{
 				MW_LOG_INFO("subs using subtecbin");
-				stream->sinkbin = gst_element_factory_make("subtecbin", NULL);			/* Creates a new element of "subtecbin" type and returns a new GstElement */
+				stream->sinkbin = PI_PROFILE_GST_CALL("gst_element_factory_make", gst_element_factory_make("subtecbin", NULL));			/* Creates a new element of "subtecbin" type and returns a new GstElement */
 				if (!stream->sinkbin)													/* When a new element can not be created a NULL is returned */
 				{
 					MW_LOG_WARN("Cannot set up subtitle subtecbin");
@@ -2574,16 +2564,16 @@ int InterfacePlayerRDK::SetupStream(int streamId,  void *playerInstance, std::st
 				g_object_set(G_OBJECT(stream->sinkbin), "sync", FALSE, NULL);
 
 				stream->source = GST_ELEMENT(gst_object_ref_sink(InterfacePlayerRDK_GetAppSrc(pInterfacePlayerRDK, eGST_MEDIATYPE_SUBTITLE)));
-				gst_bin_add_many(GST_BIN(interfacePlayerPriv->gstPrivateContext->pipeline), stream->source, stream->sinkbin, NULL);		/* Add source and sink to the current pipeline */
+				PI_PROFILE_GST_CALL("gst_bin_add_many", gst_bin_add_many(GST_BIN(interfacePlayerPriv->gstPrivateContext->pipeline), stream->source, stream->sinkbin, NULL));		/* Add source and sink to the current pipeline */
 
-				if (!gst_element_link_many(stream->source, stream->sinkbin, NULL))			/* forms a GstElement link chain; linking stream->source to stream->sinkbin */
+				if (!PI_PROFILE_GST_CALL("gst_element_link_many", gst_element_link_many(stream->source, stream->sinkbin, NULL)))			/* forms a GstElement link chain; linking stream->source to stream->sinkbin */
 				{
 					MW_LOG_ERR("Failed to link subtitle elements");
 					return -1;
 				}
 
-				gst_element_sync_state_with_parent(stream->source);
-				gst_element_sync_state_with_parent(stream->sinkbin);
+				PI_PROFILE_GST_CALL("gst_element_sync_state_with_parent", gst_element_sync_state_with_parent(stream->source));
+				PI_PROFILE_GST_CALL("gst_element_sync_state_with_parent", gst_element_sync_state_with_parent(stream->sinkbin));
 				interfacePlayerPriv->gstPrivateContext->subtitle_sink = GST_ELEMENT(gst_object_ref(stream->sinkbin));
 				g_object_set(stream->sinkbin, "mute", interfacePlayerPriv->gstPrivateContext->subtitleMuted ? TRUE : FALSE, NULL);
 				return 0;
@@ -2593,7 +2583,7 @@ int InterfacePlayerRDK::SetupStream(int streamId,  void *playerInstance, std::st
 	else
 	{
 		MW_LOG_INFO("using playbin");						/* Media is not subtitle, use the generic playbin */
-		GstElement *playbin = gst_element_factory_make("playbin", NULL);
+		GstElement *playbin = PI_PROFILE_GST_CALL("gst_element_factory_make", gst_element_factory_make("playbin", NULL));
 		if (!playbin)
 		{
 			MW_LOG_ERR("Failed to create playbin for track[%d]", streamId);
@@ -2604,7 +2594,7 @@ int InterfacePlayerRDK::SetupStream(int streamId,  void *playerInstance, std::st
 		if (m_gstConfigParam->tcpServerSink)
 		{
 			MW_LOG_INFO("using tcpserversink");
-			GstElement* sink = gst_element_factory_make("tcpserversink", NULL);
+			GstElement* sink = PI_PROFILE_GST_CALL("gst_element_factory_make", gst_element_factory_make("tcpserversink", NULL));
 			int tcp_port = m_gstConfigParam->tcpPort;
 			// TCPServerSinkPort of 0 is treated specially and should not be incremented for audio
 			if (eGST_MEDIATYPE_VIDEO == streamId)
@@ -2621,7 +2611,7 @@ int InterfacePlayerRDK::SetupStream(int streamId,  void *playerInstance, std::st
 		else if (interfacePlayerPriv->gstPrivateContext->usingRialtoSink && eGST_MEDIATYPE_VIDEO == streamId)
 		{
 			MW_LOG_INFO("using rialtomsevideosink");
-			GstElement* vidsink = gst_element_factory_make("rialtomsevideosink", NULL);
+			GstElement* vidsink = PI_PROFILE_GST_CALL("gst_element_factory_make", gst_element_factory_make("rialtomsevideosink", NULL));
 			if (vidsink)
 			{
 				MW_LOG_INFO("Created rialtomsevideosink: %s", GST_ELEMENT_NAME(vidsink));
@@ -2659,7 +2649,7 @@ int InterfacePlayerRDK::SetupStream(int streamId,  void *playerInstance, std::st
 		else if (interfacePlayerPriv->gstPrivateContext->usingRialtoSink && eGST_MEDIATYPE_AUDIO == streamId)
 		{
 			MW_LOG_INFO("using rialtomseaudiosink");
-			GstElement* audSink = gst_element_factory_make("rialtomseaudiosink",NULL);
+			GstElement* audSink = PI_PROFILE_GST_CALL("gst_element_factory_make", gst_element_factory_make("rialtomseaudiosink",NULL));
 			if(audSink)
 			{
 				MW_LOG_INFO("Created rialtomseaudiosink : %s",GST_ELEMENT_NAME(audSink));
@@ -2685,7 +2675,7 @@ int InterfacePlayerRDK::SetupStream(int streamId,  void *playerInstance, std::st
 			if (eGST_MEDIATYPE_VIDEO == streamId)
 			{
 				MW_LOG_MIL("using appsink");
-				GstElement* appsink = gst_element_factory_make("appsink", NULL);
+				GstElement* appsink = PI_PROFILE_GST_CALL("gst_element_factory_make", gst_element_factory_make("appsink", NULL));
 				assert(appsink);
 				GstCaps *caps = gst_caps_new_simple("video/x-raw", "format", G_TYPE_STRING, "I420", NULL);
 				gst_app_sink_set_caps (GST_APP_SINK(appsink), caps);
@@ -2702,7 +2692,7 @@ int InterfacePlayerRDK::SetupStream(int streamId,  void *playerInstance, std::st
 		if (eGST_MEDIATYPE_AUX_AUDIO == streamId)
 		{
 			// We need to route audio through audsrvsink
-			GstElement *audiosink = gst_element_factory_make("audsrvsink", NULL); /* Creates a new element of "audsrvsink" type and returns a new GstElement */
+			GstElement *audiosink = PI_PROFILE_GST_CALL("gst_element_factory_make", gst_element_factory_make("audsrvsink", NULL)); /* Creates a new element of "audsrvsink" type and returns a new GstElement */
 			g_object_set(audiosink, "session-type", 2, NULL);
 			g_object_set(audiosink, "session-name", "btSAP", NULL);
 			g_object_set(audiosink, "session-private", TRUE, NULL);
@@ -2716,7 +2706,7 @@ int InterfacePlayerRDK::SetupStream(int streamId,  void *playerInstance, std::st
 			MW_LOG_MIL("using audsrvsink");
 		}
 	}
-	if (!gst_bin_add(GST_BIN(interfacePlayerPriv->gstPrivateContext->pipeline), stream->sinkbin))
+	if (!PI_PROFILE_GST_CALL("gst_bin_add", gst_bin_add(GST_BIN(interfacePlayerPriv->gstPrivateContext->pipeline), stream->sinkbin)))
 	{
 		MW_LOG_ERR("Failed to add playbin for track[%d] to pipeline", streamId);
 		g_clear_object(&stream->sinkbin);
@@ -2774,10 +2764,10 @@ int InterfacePlayerRDK::SetupStream(int streamId,  void *playerInstance, std::st
 	{
 		privatePlayer->socInterface->ConfigurePluginPriority();
 	}
-	if (!gst_element_sync_state_with_parent(stream->sinkbin))
+	if (!PI_PROFILE_GST_CALL("gst_element_sync_state_with_parent", gst_element_sync_state_with_parent(stream->sinkbin)))
 	{
 		MW_LOG_ERR("Failed to activate playbin for track[%d]", streamId);
-		gst_bin_remove(GST_BIN(interfacePlayerPriv->gstPrivateContext->pipeline), stream->sinkbin);
+		PI_PROFILE_GST_CALL("gst_bin_remove", gst_bin_remove(GST_BIN(interfacePlayerPriv->gstPrivateContext->pipeline), stream->sinkbin));
 		g_clear_object(&stream->sinkbin);
 		return -1;
 	}
@@ -2803,8 +2793,9 @@ void InterfacePlayerPriv::SendGstEvents(int mediaType, GstClockTime pts, int ena
 			MW_LOG_MIL("gst_element_seek_simple! mediaType:%d pts:%" GST_TIME_FORMAT " seekPosition:%" GST_TIME_FORMAT,
 				mediaType, GST_TIME_ARGS(pts), GST_TIME_ARGS(gstPrivateContext->seekPosition * GST_SECOND));
 			pendingSeekRan = true;
-			pendingSeekSucceeded = gst_element_seek_simple(GST_ELEMENT(stream->source), GST_FORMAT_TIME, GST_SEEK_FLAG_FLUSH,
-														   (gstPrivateContext->seekPosition * GST_SECOND));
+			pendingSeekSucceeded = PI_PROFILE_GST_CALL("gst_element_seek_simple",
+				gst_element_seek_simple(GST_ELEMENT(stream->source), GST_FORMAT_TIME, GST_SEEK_FLAG_FLUSH,
+										(gstPrivateContext->seekPosition * GST_SECOND)));
 			if(!pendingSeekSucceeded)
 			{
 				MW_LOG_ERR("Seek failed");
@@ -3339,7 +3330,7 @@ void InterfacePlayerPriv::ForwardBuffersToAuxPipeline(GstBuffer *buffer, bool pa
 			return;
 		}
 		//MW_LOG_TRACE("Forward audio buffer to auxiliary pipeline!!");
-		GstFlowReturn ret = gst_app_src_push_buffer(GST_APP_SRC(stream->source), fwdBuffer);
+		GstFlowReturn ret = PI_PROFILE_GST_CALL("gst_app_src_push_buffer", gst_app_src_push_buffer(GST_APP_SRC(stream->source), fwdBuffer));
 		if (ret != GST_FLOW_OK)
 		{
 			MW_LOG_ERR("gst_app_src_push_buffer error: %d[%s] mediaType %d", ret, gst_flow_get_name (ret), (int)eGST_MEDIATYPE_AUX_AUDIO);
@@ -3520,7 +3511,7 @@ bool InterfacePlayerRDK::SendHelper(int type, const void *ptr, size_t len, doubl
 							GST_BUFFER_PTS(gstBuffer) = (GstClockTime)(pts * GST_SECOND);
 							GST_BUFFER_DTS(gstBuffer) = (GstClockTime)(dts * GST_SECOND);
 							GST_BUFFER_DURATION(gstBuffer) = (GstClockTime)(dur * 1000000000LL);
-							GstFlowReturn ret = gst_app_src_push_buffer(GST_APP_SRC(stream->source),gstBuffer);
+							GstFlowReturn ret = PI_PROFILE_GST_CALL("gst_app_src_push_buffer", gst_app_src_push_buffer(GST_APP_SRC(stream->source),gstBuffer));
 							if( ret == GST_FLOW_OK )
 							{
 								stream->bufferUnderrun = false;
@@ -3544,7 +3535,7 @@ bool InterfacePlayerRDK::SendHelper(int type, const void *ptr, size_t len, doubl
 			}
 			else
 			{
-				GstFlowReturn ret = gst_app_src_push_buffer(GST_APP_SRC(stream->source), buffer);
+				GstFlowReturn ret = PI_PROFILE_GST_CALL("gst_app_src_push_buffer", gst_app_src_push_buffer(GST_APP_SRC(stream->source), buffer));
 				
 				if (ret != GST_FLOW_OK)
 				{
@@ -4404,11 +4395,12 @@ bool InterfacePlayerRDK::CreatePipeline(const char *pipelineName, int PipelinePr
 		DestroyPipeline();
 	}
 	MW_LOG_MIL("Creating gstreamer pipeline %s priority %d", pipelineName, PipelinePriority);
-	interfacePlayerPriv->gstPrivateContext->pipeline = gst_pipeline_new(pipelineName); //get it from app
+	interfacePlayerPriv->gstPrivateContext->pipeline = PI_PROFILE_GST_CALL("gst_pipeline_new", gst_pipeline_new(pipelineName)); //get it from app
 
 	if (interfacePlayerPriv->gstPrivateContext->pipeline)
 	{
-		interfacePlayerPriv->gstPrivateContext->bus = gst_pipeline_get_bus(GST_PIPELINE(interfacePlayerPriv->gstPrivateContext->pipeline));
+		interfacePlayerPriv->gstPrivateContext->bus = PI_PROFILE_GST_CALL("gst_pipeline_get_bus",
+			gst_pipeline_get_bus(GST_PIPELINE(interfacePlayerPriv->gstPrivateContext->pipeline)));
 		if(PipelinePriority >= 0)
 		{
 			interfacePlayerPriv->gstPrivateContext->task_pool =  (GstTaskPool*)g_object_new (GST_TYPE_PLAYER_TASKPOOL, NULL);
@@ -4416,10 +4408,12 @@ bool InterfacePlayerRDK::CreatePipeline(const char *pipelineName, int PipelinePr
 		if(interfacePlayerPriv->gstPrivateContext->bus)
 		{
 			interfacePlayerPriv->gstPrivateContext->aSyncControl.enable();
-			guint busWatchId = gst_bus_add_watch(interfacePlayerPriv->gstPrivateContext->bus, (GstBusFunc) bus_message, this);
+			guint busWatchId = PI_PROFILE_GST_CALL("gst_bus_add_watch",
+				gst_bus_add_watch(interfacePlayerPriv->gstPrivateContext->bus, (GstBusFunc) bus_message, this));
 			(void)busWatchId;
 			interfacePlayerPriv->gstPrivateContext->syncControl.enable();
-			gst_bus_set_sync_handler(interfacePlayerPriv->gstPrivateContext->bus, (GstBusSyncHandler) bus_sync_handler, this, NULL);
+			PI_PROFILE_GST_CALL("gst_bus_set_sync_handler",
+				gst_bus_set_sync_handler(interfacePlayerPriv->gstPrivateContext->bus, (GstBusSyncHandler) bus_sync_handler, this, NULL));
 
 			// Re-arm idle callback guard for this pipeline's lifecycle (disabled by CancelPendingCallbacks() on Stop/destruction)
 			idleCallbackControl.enable();
@@ -4431,7 +4425,8 @@ bool InterfacePlayerRDK::CreatePipeline(const char *pipelineName, int PipelinePr
 			if (interfacePlayerPriv->gstPrivateContext->positionQuery == NULL)
 			{
 
-				interfacePlayerPriv->gstPrivateContext->positionQuery = gst_query_new_position(GST_FORMAT_TIME);
+				interfacePlayerPriv->gstPrivateContext->positionQuery = PI_PROFILE_GST_CALL("gst_query_new_position",
+					gst_query_new_position(GST_FORMAT_TIME));
 				/* Construct a new position query that will used to query the 'current playback position' when needed.
 				 The time base specified is in nanoseconds */
 			}
