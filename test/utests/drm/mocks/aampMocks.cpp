@@ -1048,6 +1048,7 @@ void PrivateInstanceAAMP::SetLowLatencyServiceConfigured(bool bConfig)
 void PrivateInstanceAAMP::SetLLDashServiceData(AampLLDashServiceData &stAampLLDashServiceData)
 {
 	this->mAampLLDashServiceData = stAampLLDashServiceData;
+	mLowLatencyModeSnapshot.store(stAampLLDashServiceData.lowLatencyMode);
 }
 
 bool PrivateInstanceAAMP::GetLowLatencyServiceConfigured()

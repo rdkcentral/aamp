@@ -32,6 +32,8 @@
 #include "MockStreamAbstractionAAMP_MPD.h"
 #include "MockTSBSessionManager.h"
 #include "MockAampScheduler.h"
+#include "MockAampEventManager.h"
+#include "MockAampStreamSinkManager.h"
 #include "MockStreamAbstractionAAMP.h"
 
 using ::testing::_;
@@ -430,10 +432,19 @@ protected:
 
 	void TearDown() override
 	{
-		mPrivateInstanceAAMP->mpStreamAbstractionAAMP = nullptr;
-		g_mockStreamAbstractionAAMP = nullptr;
-		delete mStream;
+		g_fakeMediaTrackBufferStatus = BUFFER_STATUS_GREEN;
+		delete g_mockAampStreamSinkManager;
+		g_mockAampStreamSinkManager = nullptr;
+		delete g_mockAampEventManager;
+		g_mockAampEventManager = nullptr;
+
+		if (mPrivateInstanceAAMP->mpStreamAbstractionAAMP == mStream)
+		{
+			mPrivateInstanceAAMP->mpStreamAbstractionAAMP = nullptr;
+			delete mStream;
+		}
 		mStream = nullptr;
+		g_mockStreamAbstractionAAMP = nullptr;
 
 		delete g_mockAampScheduler;
 		g_mockAampScheduler = nullptr;
@@ -519,6 +530,29 @@ TEST_F(UnderflowRetuneTests, BufferingTaskEvaluatesVideoBuffer)
 }
 
 /**
+ * @brief With a red video buffer and an unpaused sink, the queued task reports buffering and pauses the pipeline
+ */
+TEST_F(UnderflowRetuneTests, BufferingTaskNotifiesAndPausesOnRedVideoBuffer)
+{
+	NiceMock<MockMediaTrack> videoTrack(eTRACK_VIDEO, mPrivateInstanceAAMP, "video");
+	g_mockAampEventManager = new NiceMock<MockAampEventManager>();
+	g_mockAampStreamSinkManager = new NiceMock<MockAampStreamSinkManager>();
+	ON_CALL(*g_mockAampStreamSinkManager, GetStreamSink(_)).WillByDefault(Return(g_mockAampGstPlayer));
+	g_fakeMediaTrackBufferStatus = BUFFER_STATUS_RED;
+	mPrivateInstanceAAMP->mSinkPaused = false;
+
+	mPrivateInstanceAAMP->ScheduleRetune(eGST_ERROR_UNDERFLOW, eMEDIATYPE_VIDEO);
+	ASSERT_EQ(mTasks.size(), 1u);
+
+	EXPECT_CALL(*mStream, GetMediaTrack(eTRACK_VIDEO)).WillOnce(Return(&videoTrack));
+	EXPECT_CALL(*g_mockAampEventManager, SendEvent(AnEventOfType(AAMP_EVENT_BUFFERING_CHANGED), _)).Times(1);
+	EXPECT_CALL(*g_mockAampGstPlayer, Pause(true, true)).WillOnce(Return(true));
+	mTasks[0].mTask(mTasks[0].mData);
+
+	EXPECT_TRUE(mPrivateInstanceAAMP->mSinkPaused.load());
+}
+
+/**
  * @brief A task queued behind a tune/seek is dropped, as the buffer it would inspect was flushed
  */
 TEST_F(UnderflowRetuneTests, BufferingTaskDroppedAfterTuneHelper)
@@ -575,7 +609,7 @@ TEST_F(UnderflowRetuneTests, RetuneTaskVetoedWhenStreamerStalled)
 	ASSERT_EQ(CountTasks("PrivateInstanceAAMP_Retune"), 1u);
 
 	mStream->mIsPlaybackStalled = true;
-	const unsigned int tuneCount = mPrivateInstanceAAMP->mTuneHelperCount;
+	const uint32_t tuneCount = mPrivateInstanceAAMP->mTuneHelperCount;
 	mTasks[0].mTask(mTasks[0].mData);
 
 	EXPECT_EQ(mPrivateInstanceAAMP->mTuneHelperCount, tuneCount); // TuneHelper() not called
@@ -586,6 +620,45 @@ TEST_F(UnderflowRetuneTests, RetuneTaskVetoedWhenStreamerStalled)
 	EXPECT_EQ(CountTasks("PrivateInstanceAAMP_Retune"), 2u);
 }
 
+/**
+ * @brief A trick-play pipeline error bypasses the deferred streamer-stall veto
+ */
+TEST_F(UnderflowRetuneTests, TrickPlayPipelineErrorNotVetoedWhenStreamerStalled)
+{
+	mPrivateInstanceAAMP->rate = -30;
+	mPrivateInstanceAAMP->ScheduleRetune(eGST_ERROR_GST_PIPELINE_INTERNAL, eMEDIATYPE_VIDEO);
+	ASSERT_EQ(CountTasks("PrivateInstanceAAMP_Retune"), 1u);
+
+	mStream->mIsPlaybackStalled = true;
+	const uint32_t tuneCount = mPrivateInstanceAAMP->mTuneHelperCount;
+	mStream = nullptr;
+	g_mockStreamAbstractionAAMP = nullptr;
+	mTasks[0].mTask(mTasks[0].mData);
+
+	EXPECT_EQ(mPrivateInstanceAAMP->mTuneHelperCount, tuneCount + 1);
+	EXPECT_FALSE(mPrivateInstanceAAMP->mIsRetuneInProgress);
+	mPrivateInstanceAAMP->Stop(true);
+}
+
+/**
+ * @brief A retune task queued for an old tune is dropped and its scheduling flags are cleared
+ */
+TEST_F(UnderflowRetuneTests, RetuneTaskDroppedAfterTuneHelper)
+{
+	mPrivateInstanceAAMP->ScheduleRetune(eGST_ERROR_VIDEO_BUFFERING, eMEDIATYPE_VIDEO);
+	ASSERT_EQ(CountTasks("PrivateInstanceAAMP_Retune"), 1u);
+
+	mPrivateInstanceAAMP->mTuneHelperCount++; // A seek or track switch replaced the pipeline
+	const uint32_t tuneCount = mPrivateInstanceAAMP->mTuneHelperCount;
+	mTasks[0].mTask(mTasks[0].mData);
+
+	EXPECT_EQ(mPrivateInstanceAAMP->mTuneHelperCount, tuneCount); // TuneHelper() not called
+	EXPECT_FALSE(mPrivateInstanceAAMP->mIsRetuneInProgress);
+
+	// The stale task cleared reTune, allowing an error from the new tune to queue another retune.
+	mPrivateInstanceAAMP->ScheduleRetune(eGST_ERROR_VIDEO_BUFFERING, eMEDIATYPE_VIDEO);
+	EXPECT_EQ(CountTasks("PrivateInstanceAAMP_Retune"), 2u);
+}
 
 
 
