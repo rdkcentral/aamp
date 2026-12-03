@@ -105,6 +105,8 @@ LINK_FLAGS=${EXTRA_LINK_FLAGS}"
         # Required on macOS (Clang) and newer GCC versions that no longer
         # implicitly include <vector>/<string>/<map> via other headers.
         patch -p1 < ../../../OSX/patches/0001-libdash-add-missing-std-includes.patch || { echo "ERROR: Failed to apply compilation fix patch"; return 1; }
+        patch -p1 < ${AAMP_DIR}/OSX/patches/0002-libdash-enable-xcode-asan.patch
+        patch -p1 < ${AAMP_DIR}/OSX/patches/0003-libdash-avoid-node-vector-copy.patch
         mkdir -p build
         cd build || { echo "ERROR: Failed to change to build directory"; return 1; }
         
