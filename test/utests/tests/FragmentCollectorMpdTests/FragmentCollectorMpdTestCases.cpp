@@ -209,6 +209,60 @@ TEST_F(StreamAbstractionAAMP_MPD_Test, AdvanceTsbFetchTest_DisabledTrack_NoPushF
 }
 
 /**
+ * @brief Run AdvanceTsbFetch() in trickplay with a video cache of 4 slots, numFreeFragments of them free,
+ *        and a PushNextTsbFragment() that caches nothing. Returns the cache full state it reports.
+ */
+static bool AdvanceTsbFetchWithFailedPush(TestableStreamAbstractionAAMP_MPD *mpdStream, PrivateInstanceAAMP *privateInstanceAAMP,
+										  int numFreeFragments)
+{
+	const int trackIdx = eMEDIATYPE_VIDEO;
+	const int cacheSize = 4;
+	bool waitForFreeFrag = false;
+	bool bCacheFullState = true;
+
+	MediaStreamContext* mediaStreamContext = new MediaStreamContext((TrackType)trackIdx, nullptr, privateInstanceAAMP, GetMediaTypeName(AampMediaType(trackIdx)));
+	mediaStreamContext->profileChanged = false;
+	mediaStreamContext->SetCachedFragmentSize(cacheSize);
+	mediaStreamContext->numberOfFragmentsCached = cacheSize - numFreeFragments;
+	mpdStream->SetMediaStreamContext(trackIdx, mediaStreamContext);
+
+	std::shared_ptr<AampTsbDataManager> dataMgr = std::make_shared<AampTsbDataManager>();
+	std::shared_ptr<AampTsbReader> tsbReader = std::make_shared<AampTsbReader>(privateInstanceAAMP, dataMgr, eMEDIATYPE_VIDEO, "sessionId");
+
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, GetTSBSessionManager()).WillRepeatedly(Return(g_mockTSBSessionManager.get()));
+	EXPECT_CALL(*g_mockTSBSessionManager, GetTsbReader(eMEDIATYPE_VIDEO)).WillRepeatedly(Return(tsbReader));
+	EXPECT_CALL(*g_mockTSBReader, TrackEnabled()).WillOnce(Return(true));
+	EXPECT_CALL(*g_mockTSBReader, IsEos()).WillOnce(Return(false));
+	EXPECT_CALL(*g_mockTSBSessionManager, PushNextTsbFragment(mediaStreamContext, static_cast<uint32_t>(numFreeFragments))).WillOnce(Return(false));
+
+	EXPECT_FALSE(mpdStream->TestAdvanceTsbFetch(trackIdx, true, 1.0, waitForFreeFrag, bCacheFullState));
+	return bCacheFullState;
+}
+
+/**
+ * @brief A fragment not cached with one free slot leaves the video cache marked full.
+ *
+ * A fragment that brings a new init fragment needs two slots. If AdvanceTsbFetch() reported the cache
+ * as not full, the TsbReader would take the failure for the end of the TSB during fast forward and wait
+ * for new TSB content, stalling trickplay for a fragment duration or more.
+ */
+TEST_F(StreamAbstractionAAMP_MPD_Test, AdvanceTsbFetch_NoSpaceForInitFragment_KeepsCacheFullState)
+{
+	EXPECT_TRUE(AdvanceTsbFetchWithFailedPush(mMpdStream, mPrivateInstanceAAMP, 1));
+}
+
+/**
+ * @brief A fragment not cached with room for init and media fragments clears the cache full state.
+ *
+ * Nothing to read with two or more free slots is the end of the TSB (or the live edge), which the
+ * TsbReader handles by waiting for new TSB content.
+ */
+TEST_F(StreamAbstractionAAMP_MPD_Test, AdvanceTsbFetch_NothingToReadWithSpace_ClearsCacheFullState)
+{
+	EXPECT_FALSE(AdvanceTsbFetchWithFailedPush(mMpdStream, mPrivateInstanceAAMP, 2));
+}
+
+/**
  * @brief AbortTsbReader() ends a TsbReaderSleep() long before its timeout.
  *
  * Stop() relies on this to release the TsbReader from its pacing and EOS sleeps. The abort may land

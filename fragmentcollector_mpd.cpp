@@ -11204,13 +11204,25 @@ bool StreamAbstractionAAMP_MPD::AdvanceTsbFetch(int trackIdx, bool trickPlay, do
 
 	if (isAllowNextFrag && tsbReader)
 	{
+			bool waitForInitFragmentSpace = false;
 			// profile not changed and not at EOS
 			if(!pMediaStreamContext->profileChanged && tsbReader->TrackEnabled() && !tsbReader->IsEos())
 			{
-				fragmentCached = tsbSessionManager->PushNextTsbFragment(pMediaStreamContext, activeCacheSize - pMediaStreamContext->numberOfFragmentsCached);
+				const int numFreeFragments = activeCacheSize - pMediaStreamContext->numberOfFragmentsCached;
+				fragmentCached = tsbSessionManager->PushNextTsbFragment(pMediaStreamContext, numFreeFragments);
 				AAMPLOG_TRACE("[%s] Fragment %s", GetMediaTypeName((AampMediaType)trackIdx), fragmentCached ? "cached" : "not cached");
+				// A fragment that brings a new init fragment needs more than one free slot. Wait for the injector to
+				// free one, rather than letting the TsbReader take the failure for the end of the TSB and wait for new content.
+				waitForInitFragmentSpace = !fragmentCached && (eMEDIATYPE_VIDEO == mediaType) &&
+					(numFreeFragments > 0) && (numFreeFragments < TSB_FRAGMENTS_NEEDED_WITH_INIT) &&
+					(activeCacheSize >= TSB_FRAGMENTS_NEEDED_WITH_INIT);
 			}
-			if(pMediaStreamContext->numberOfFragmentsCached != activeCacheSize && bCacheFullState)
+			if (waitForInitFragmentSpace)
+			{
+				AAMPLOG_TRACE("[%s] Waiting for cache space for init and media fragment", GetMediaTypeName(mediaType));
+				(void)pMediaStreamContext->WaitForCachedFragmentInjected(MAX_WAIT_TIMEOUT_MS, &abortTsbReader, TSB_FRAGMENTS_NEEDED_WITH_INIT);
+			}
+			else if(pMediaStreamContext->numberOfFragmentsCached != activeCacheSize && bCacheFullState)
 			{
 				bCacheFullState = false;
 			}

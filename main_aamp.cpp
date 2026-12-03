@@ -777,6 +777,7 @@ void PlayerInstanceAAMP::SetRateInternal(float rate,int overshootcorrection)
 {
 	if( aamp )
 	{
+		const long long setRateStartMs = aamp_GetCurrentTimeMS();
 		AAMPLOG_INFO("PLAYER[%d] rate=%f.", aamp->mPlayerId, rate);
 		AAMPPlayerState state = GetState();
 
@@ -843,6 +844,7 @@ void PlayerInstanceAAMP::SetRateInternal(float rate,int overshootcorrection)
 			bool retValue = true;
 			bool firstFrameDeferral = false;
 			float deferredNotifyRate = 0; // speed reported when the state transition is deferred; fixed while the caching lock is held
+			bool deferSpeedChangedEvent = false; // speed changed event held back until the first fragment at the new rate is injected
 
 			if (rate >= AAMP_NORMAL_PLAY_RATE &&
 				aamp->IsAtLivePoint() &&
@@ -993,6 +995,7 @@ void PlayerInstanceAAMP::SetRateInternal(float rate,int overshootcorrection)
 						retValue = false; // Skip common notification to prevent premature state change
 						aamp->SetState(eSTATE_SEEKING);
 						aamp->seek_pos_seconds = aamp->GetPositionSeconds();
+						aamp->ArmDeferredSpeedChangedEvent(false);
 						aamp->rate = AAMP_NORMAL_PLAY_RATE;
 						aamp->mSinkPaused = false;
 						{
@@ -1097,6 +1100,7 @@ void PlayerInstanceAAMP::SetRateInternal(float rate,int overshootcorrection)
 				if(aamp->mbDetached){
 					aamp->mbPlayEnabled = true;
 				}
+				const float previousRate = aamp->mSinkPaused.load() ? AAMP_RATE_PAUSE : aamp->rate;
 
 				// Set rate before ActivatePlayer so that GetFirstPTS (called inside
 				// AampStreamSinkManager::ActivatePlayer) sees the new rate and correctly
@@ -1137,10 +1141,15 @@ void PlayerInstanceAAMP::SetRateInternal(float rate,int overshootcorrection)
 				aamp->EnableDownloads();
 				aamp->ResumeDownloads();
 
+				aamp->StartTrickplayTransitionProfile(previousRate, rate, setRateStartMs);
+				// Also called for a return to normal play, to drop an event still held back for the previous rate
+				deferSpeedChangedEvent = aamp->ArmDeferredSpeedChangedEvent(AAMP_NORMAL_PLAY_RATE != rate && aamp->mMediaFormat != eMEDIAFORMAT_PROGRESSIVE);
 				{
 					PrivateInstanceAAMP::SetRateProtect setRateLock(aamp);
 					aamp->TuneHelper(tuneTypePlay); // this unpauses pipeline as side effect
 				}
+				// Nothing will be injected if the tune failed, so report the speed change straight away
+				deferSpeedChangedEvent = deferSpeedChangedEvent && aamp->mInitSuccess;
 			}
 
 			if(retValue)
@@ -1154,8 +1163,15 @@ void PlayerInstanceAAMP::SetRateInternal(float rate,int overshootcorrection)
 					// Only the player state transition is deferred; subtitle pause/resume must still follow the request
 					aamp->ApplySpeedChangeEffects(notifyRate);
 				}
-				aamp->NotifySpeedChanged(notifyRate,
-										 !firstFrameDeferral && (!aamp->IsFragmentCachingRequired() || aamp->mSinkPaused.load()));
+				const bool changeState = !firstFrameDeferral && (!aamp->IsFragmentCachingRequired() || aamp->mSinkPaused.load());
+				if (deferSpeedChangedEvent)
+				{
+					aamp->NotifySpeedChangedDeferred(notifyRate, changeState);
+				}
+				else
+				{
+					aamp->NotifySpeedChanged(notifyRate, changeState);
+				}
 			}
 		}
 		else
@@ -1273,6 +1289,7 @@ static gboolean SeekAfterPrepared(gpointer ptr)
 	}
 	if (aamp->rate != AAMP_NORMAL_PLAY_RATE)
 	{
+		aamp->ArmDeferredSpeedChangedEvent(false);
 		aamp->rate = AAMP_NORMAL_PLAY_RATE;
 		sentSpeedChangedEv = true;
 	}
@@ -1497,6 +1514,7 @@ void PlayerInstanceAAMP::SeekInternal(double secondsRelativeToTuneTime, bool kee
 
 			if (aamp->rate != AAMP_NORMAL_PLAY_RATE)
 			{
+				aamp->ArmDeferredSpeedChangedEvent(false);
 				aamp->rate = AAMP_NORMAL_PLAY_RATE;
 				sentSpeedChangedEv = true;
 			}
@@ -1585,6 +1603,7 @@ void PlayerInstanceAAMP::SetSlowMotionPlayRate( float rate )
 				aamp->playerrate=rate;
 			}
 			AAMPLOG_WARN("SetSlowMotionPlay(%f) %lf", rate, aamp->seek_pos_seconds );
+			aamp->ArmDeferredSpeedChangedEvent(false);
 			{
 				std::lock_guard<std::recursive_mutex> lock(aamp->GetStreamLock());
 				aamp->TeardownStream(false);
@@ -1638,6 +1657,7 @@ void PlayerInstanceAAMP::SetRateAndSeek(int rate, double secondsRelativeToTuneTi
 			}
 			/* Clear setting playerrate flag */
 			aamp->mSetPlayerRateAfterFirstframe=false;
+			aamp->ArmDeferredSpeedChangedEvent(false);
 			{
 				std::lock_guard<std::recursive_mutex> lock(aamp->GetStreamLock());
 				aamp->TeardownStream(false);

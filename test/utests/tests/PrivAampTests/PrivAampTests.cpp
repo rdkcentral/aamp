@@ -538,6 +538,115 @@ TEST_F(PrivAampPrivTests, NotifyEOSReachedFastForwardAampTsbTest)
 }
 
 /**
+ * @brief A deferred speed changed event is sent once, when the first video fragment at the new rate is injected.
+ */
+TEST_F(PrivAampPrivTests, DeferredSpeedChanged_SentOnFirstFragmentInjected)
+{
+	constexpr float kRate = 4.0;
+	EXPECT_CALL(*g_mockAampConfig, IsConfigSet(_)).WillRepeatedly(Return(false));
+	EXPECT_CALL(*g_mockAampConfig, IsConfigSet(eAAMPConfig_DeferTrickplaySpeedChangedEvent)).WillRepeatedly(Return(true));
+
+	EXPECT_TRUE(testp_aamp->ArmDeferredSpeedChangedEvent(true));
+	EXPECT_CALL(*g_mockAampEventManager, SendEvent(SpeedChanged(kRate), _)).Times(0);
+	testp_aamp->NotifySpeedChangedDeferred(kRate, false);
+	::testing::Mock::VerifyAndClearExpectations(g_mockAampEventManager.get());
+
+	EXPECT_CALL(*g_mockAampEventManager, SendEvent(SpeedChanged(kRate), _)).Times(1);
+	testp_aamp->NotifyVideoFragmentInjected();
+	// Only the first fragment releases the event
+	testp_aamp->NotifyVideoFragmentInjected();
+}
+
+/**
+ * @brief The deferral is not armed when the config is not set.
+ */
+TEST_F(PrivAampPrivTests, DeferredSpeedChanged_ConfigNotSet_NotDeferred)
+{
+	constexpr float kRate = 4.0;
+	EXPECT_CALL(*g_mockAampConfig, IsConfigSet(_)).WillRepeatedly(Return(false));
+
+	EXPECT_FALSE(testp_aamp->ArmDeferredSpeedChangedEvent(true));
+	EXPECT_CALL(*g_mockAampEventManager, SendEvent(SpeedChanged(kRate), _)).Times(1);
+	testp_aamp->NotifySpeedChanged(kRate, false);
+}
+
+/**
+ * @brief Returning to normal play before the first trickplay fragment is injected drops the pending event.
+ *
+ * The first fragment injected after the return to normal play must not release the event of the
+ * rate that was left; only the speed changed event of the new rate is sent.
+ */
+TEST_F(PrivAampPrivTests, DeferredSpeedChanged_ReturnToNormalPlayBeforeInjection_DropsPendingEvent)
+{
+	EXPECT_CALL(*g_mockAampConfig, IsConfigSet(_)).WillRepeatedly(Return(false));
+	EXPECT_CALL(*g_mockAampConfig, IsConfigSet(eAAMPConfig_DeferTrickplaySpeedChangedEvent)).WillRepeatedly(Return(true));
+
+	EXPECT_TRUE(testp_aamp->ArmDeferredSpeedChangedEvent(true));
+	testp_aamp->NotifySpeedChangedDeferred(4.0, false);
+
+	// SetRate(1): not a deferred rate change, but it still has to drop the event pending for 4x
+	EXPECT_FALSE(testp_aamp->ArmDeferredSpeedChangedEvent(false));
+	EXPECT_CALL(*g_mockAampEventManager, SendEvent(SpeedChanged(4.0), _)).Times(0);
+	EXPECT_CALL(*g_mockAampEventManager, SendEvent(SpeedChanged(AAMP_NORMAL_PLAY_RATE), _)).Times(1);
+	testp_aamp->NotifyVideoFragmentInjected();
+	testp_aamp->NotifySpeedChanged(AAMP_NORMAL_PLAY_RATE, false);
+}
+
+/**
+ * @brief A newer speed change supersedes a pending deferred event.
+ */
+TEST_F(PrivAampPrivTests, DeferredSpeedChanged_NewerSpeedChange_DropsPendingEvent)
+{
+	EXPECT_CALL(*g_mockAampConfig, IsConfigSet(_)).WillRepeatedly(Return(false));
+	EXPECT_CALL(*g_mockAampConfig, IsConfigSet(eAAMPConfig_DeferTrickplaySpeedChangedEvent)).WillRepeatedly(Return(true));
+
+	EXPECT_TRUE(testp_aamp->ArmDeferredSpeedChangedEvent(true));
+	testp_aamp->NotifySpeedChangedDeferred(4.0, false);
+
+	EXPECT_CALL(*g_mockAampEventManager, SendEvent(SpeedChanged(4.0), _)).Times(0);
+	EXPECT_CALL(*g_mockAampEventManager, SendEvent(SpeedChanged(0.0), _)).Times(1);
+	testp_aamp->NotifySpeedChanged(0, false);
+	testp_aamp->NotifyVideoFragmentInjected();
+}
+
+/**
+ * @brief A state changed listener can call back into the player while a speed change is being notified.
+ *
+ * NotifySpeedChanged() changes the state, which delivers AAMP_EVENT_STATE_CHANGED synchronously on the
+ * caller's (main) thread. An application handling it may change the rate or stop playback, which arms or
+ * cancels the deferred speed changed event. That must not deadlock on the deferral's lock.
+ */
+TEST_F(PrivAampPrivTests, DeferredSpeedChanged_StateChangedListenerReentersPlayer_DoesNotDeadlock)
+{
+	EXPECT_CALL(*g_mockAampConfig, IsConfigSet(_)).WillRepeatedly(Return(false));
+	testp_aamp->SetState(eSTATE_PAUSED, false);
+
+	EXPECT_CALL(*g_mockAampEventManager, IsEventListenerAvailable(AAMP_EVENT_STATE_CHANGED)).WillRepeatedly(Return(true));
+	TestablePrivAamp *player = testp_aamp;
+	EXPECT_CALL(*g_mockAampEventManager, SendEvent(AnEventOfType(AAMP_EVENT_STATE_CHANGED), AAMP_EVENT_SYNC_MODE))
+		.WillOnce([player](const AAMPEventPtr &, AAMPEventMode) {
+			// What a rate change or stop requested from the listener does first
+			(void)player->ArmDeferredSpeedChangedEvent(false);
+		});
+	EXPECT_CALL(*g_mockAampEventManager, SendEvent(SpeedChanged(AAMP_NORMAL_PLAY_RATE), _)).Times(1);
+
+	auto done = std::make_shared<std::promise<void>>();
+	std::future<void> finished = done->get_future();
+	std::thread([player, done] {
+		player->NotifySpeedChanged(AAMP_NORMAL_PLAY_RATE, true);
+		done->set_value();
+	}).detach();
+
+	if (finished.wait_for(std::chrono::seconds(5)) != std::future_status::ready)
+	{
+		// The notifying thread is stuck holding the player; leak it rather than delete it under that thread
+		testp_aamp = nullptr;
+		FAIL() << "NotifySpeedChanged() deadlocked when the state changed listener re-entered the player";
+	}
+	EXPECT_EQ(testp_aamp->GetState(), eSTATE_PLAYING);
+}
+
+/**
  * @brief Change the language while playing live with AAMP TSB enabled.
  */
 TEST_F(PrivAampPrivTests, SetPreferredLanguagesPlayingLiveAampTsbTest)
