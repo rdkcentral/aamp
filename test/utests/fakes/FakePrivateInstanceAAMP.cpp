@@ -1261,7 +1261,11 @@ bool PrivateInstanceAAMP::IsDiscontinuityIgnoredForCurrentTrack(AampMediaType tr
 
 bool PrivateInstanceAAMP::IsDiscontinuityProcessPending()
 {
-    return true;
+	if (g_mockPrivateInstanceAAMP != nullptr)
+	{
+		return g_mockPrivateInstanceAAMP->IsDiscontinuityProcessPending();
+	}
+	return true;
 }
 
 bool PrivateInstanceAAMP::IsSinkCacheEmpty(AampMediaType mediaType)

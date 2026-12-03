@@ -1263,30 +1263,6 @@ bool MediaStreamContext::DownloadFragment(DownloadInfoPtr dlInfo)
 }
 
 /**
- * @brief Retune task for a stalled live injection; the media type is a template
- *        parameter because the task argument can only carry the player instance.
- */
-template <AampMediaType T>
-static int RetuneForStalledLiveInjection(void *arg)
-{
-	static_cast<PrivateInstanceAAMP *>(arg)->ScheduleRetune(eSTALL_LIVE_INJECTION_WITH_TSB, T);
-	return 0;
-}
-
-static IdleTask GetStalledInjectionRetuneTask(AampMediaType mediaType)
-{
-	switch (mediaType)
-	{
-		case eMEDIATYPE_AUDIO:
-			return RetuneForStalledLiveInjection<eMEDIATYPE_AUDIO>;
-		case eMEDIATYPE_SUBTITLE:
-			return RetuneForStalledLiveInjection<eMEDIATYPE_SUBTITLE>;
-		default:
-			return RetuneForStalledLiveInjection<eMEDIATYPE_VIDEO>;
-	}
-}
-
-/**
  * @fn GetInjectionStallTimeoutMs
  */
 double MediaStreamContext::GetInjectionStallTimeoutMs() const
@@ -1309,7 +1285,7 @@ void MediaStreamContext::WaitForInjectionCacheWithTsb(const std::function<bool()
 	}
 	const double stallTimeoutMs = GetInjectionStallTimeoutMs();
 	// The latch is cleared only by the retune, so without it keep waiting as before.
-	const bool retuneEnabled = ISCONFIGSET(eAAMPConfig_InternalReTune);
+	const bool retunePossible = IsStalledInjectionRetunePossible();
 	long long waitStartMs = aamp_GetCurrentTimeMS();
 	while (downloadsEnabled())
 	{
@@ -1324,12 +1300,14 @@ void MediaStreamContext::WaitForInjectionCacheWithTsb(const std::function<bool()
 			return;
 		}
 		const long long nowMs = aamp_GetCurrentTimeMS();
-		if ((aamp->GetState() != eSTATE_PLAYING) || (aamp->rate != AAMP_NORMAL_PLAY_RATE))
+		if ((aamp->GetState() != eSTATE_PLAYING) || (aamp->rate != AAMP_NORMAL_PLAY_RATE) ||
+			aamp->IsDiscontinuityProcessPending())
 		{
-			// Injection is not expected to progress (preparing, seeking...).
+			// Injection is not expected to progress (preparing, seeking...), or is
+			// held at a discontinuity, which CheckForDiscontinuityStall() handles.
 			waitStartMs = nowMs;
 		}
-		else if (retuneEnabled && ((nowMs - waitStartMs) >= stallTimeoutMs))
+		else if (retunePossible && ((nowMs - waitStartMs) >= stallTimeoutMs))
 		{
 			AAMPLOG_WARN("[%s] injection cache full for %lld ms while playing",
 				name, nowMs - waitStartMs);
@@ -1345,16 +1323,36 @@ void MediaStreamContext::WaitForInjectionCacheWithTsb(const std::function<bool()
  */
 void MediaStreamContext::RetryStalledInjectionRetuneIfDue()
 {
-	// ScheduleRetune() can decline silently (seek or retune in progress, ...), so
-	// retry once per stall timeout until the retune clears the latch.
-	const long long nowMs = aamp_GetCurrentTimeMS();
-	if ((aamp->GetState() == eSTATE_PLAYING) && (aamp->rate == AAMP_NORMAL_PLAY_RATE) &&
-		((nowMs - mLiveInjectionStalledSinceMs.load()) >= GetInjectionStallTimeoutMs()))
+	if ((aamp->GetState() != eSTATE_PLAYING) || (aamp->rate != AAMP_NORMAL_PLAY_RATE))
 	{
+		return;
+	}
+	// ScheduleRetune() can decline silently (seek or retune in progress, ...), so
+	// retry until the retune clears the latch. Once the injector drains the cache,
+	// playback underflows until the retune, so retry at once, then at least once
+	// per eAAMPConfig_StallTimeoutMS to beat the underflow stall error.
+	const long long nowMs = aamp_GetCurrentTimeMS();
+	const bool firstSeenDrained = !mStallRetuneRetriedOnDrain && !IsFragmentCacheFull();
+	if (firstSeenDrained ||
+		((nowMs - mLastStallRetuneAttemptMs.load()) >= GETCONFIGVALUE(eAAMPConfig_StallTimeoutMS)))
+	{
+		if (firstSeenDrained)
+		{
+			mStallRetuneRetriedOnDrain = true;
+		}
 		AAMPLOG_WARN("[%s] live injection still stalled, rescheduling retune", name);
-		mLiveInjectionStalledSinceMs.store(nowMs);
+		mLastStallRetuneAttemptMs.store(nowMs);
 		(void)ScheduleStalledInjectionRetune();
 	}
+}
+
+/**
+ * @fn IsStalledInjectionRetunePossible
+ */
+bool MediaStreamContext::IsStalledInjectionRetunePossible() const
+{
+	// Mirrors the permanent conditions under which ScheduleRetune() never retunes.
+	return ISCONFIGSET(eAAMPConfig_InternalReTune) && !aamp->IsEASContent();
 }
 
 /**
@@ -1377,9 +1375,10 @@ void MediaStreamContext::DeclareLiveInjectionStalled()
 	}
 	AAMPLOG_WARN("[%s] live injection stalled - continuing downloads to AAMP TSB only and "
 		"scheduling retune to resume from AAMP TSB", name);
-	mLiveInjectionStalledSinceMs.store(aamp_GetCurrentTimeMS());
+	mLastStallRetuneAttemptMs.store(aamp_GetCurrentTimeMS());
+	mStallRetuneRetriedOnDrain = false;
 	// If scheduling fails the stall stays latched, so downloads continue to the TSB
-	// only; RetryStalledInjectionRetuneIfDue() retries once per stall timeout.
+	// only; RetryStalledInjectionRetuneIfDue() retries until a retune happens.
 	(void)ScheduleStalledInjectionRetune();
 }
 
@@ -1390,11 +1389,15 @@ bool MediaStreamContext::ScheduleStalledInjectionRetune()
 {
 	// Asynchronous: ScheduleRetune() takes locks a tune may hold while it joins
 	// this download thread. The task argument is the player instance, so a task
-	// discarded by the scheduler leaks nothing.
+	// discarded by the scheduler leaks nothing. The retune is for the whole
+	// player, so like other pipeline-level retunes it is reported against video.
 	// Keep at most one retune queued, so that a restart of injection can cancel it.
 	CancelStalledInjectionRetune();
-	const int taskId = aamp->ScheduleAsyncTask(GetStalledInjectionRetuneTask(mediaType), aamp,
-			"LiveInjectionStalledRetune");
+	const int taskId = aamp->ScheduleAsyncTask([](void *arg) -> int {
+			static_cast<PrivateInstanceAAMP *>(arg)->ScheduleRetune(eSTALL_LIVE_INJECTION_WITH_TSB,
+				eMEDIATYPE_VIDEO);
+			return 0;
+		}, aamp, "LiveInjectionStalledRetune");
 	mStalledRetuneTaskId.store(taskId);
 	const bool scheduled = (taskId != AAMP_TASK_ID_INVALID);
 	if (!scheduled)

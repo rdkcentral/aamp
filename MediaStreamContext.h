@@ -383,9 +383,10 @@ private:
 	 * @brief Waits for a free injection cache slot; returns early if paused
 	 *        or already stalled.
 	 *
-	 * If eAAMPConfig_InternalReTune is set, declares live injection stalled
-	 * and schedules a retune after max(eAAMPConfig_StallTimeoutMS, 2 media
-	 * fragment durations) with the cache full while PLAYING at normal rate.
+	 * If a retune is possible (see IsStalledInjectionRetunePossible()),
+	 * declares live injection stalled and schedules a retune after
+	 * max(eAAMPConfig_StallTimeoutMS, 2 media fragment durations) with the
+	 * cache full while PLAYING at normal rate and no discontinuity pending.
 	 *
 	 * @param[in] downloadsEnabled - predicate: downloads still enabled
 	 */
@@ -399,10 +400,18 @@ private:
 
 	/**
 	 * @fn RetryStalledInjectionRetuneIfDue
-	 * @brief While stalled, reschedule the retune once per stall timeout,
-	 *        whether or not the injection cache has drained.
+	 * @brief While stalled and PLAYING, reschedule the retune the first time
+	 *        the injection cache is seen drained, and otherwise once per
+	 *        eAAMPConfig_StallTimeoutMS. Download thread only.
 	 */
 	void RetryStalledInjectionRetuneIfDue();
+
+	/**
+	 * @fn IsStalledInjectionRetunePossible
+	 * @brief Whether ScheduleRetune() can ever retune this playback; if not,
+	 *        a stall is never latched because nothing could clear it.
+	 */
+	bool IsStalledInjectionRetunePossible() const;
 
 	/**
 	 * @fn DeclareLiveInjectionStalled
@@ -425,7 +434,8 @@ private:
 	void CancelStalledInjectionRetune();
 
 	AampTime mMediaFragmentDuration{0.0};	/**< Duration of the latest media (non-init) fragment requested; floors the stall timeout */
-	std::atomic<long long> mLiveInjectionStalledSinceMs{0};	/**< Time of the last (re)scheduled stall retune */
+	std::atomic<long long> mLastStallRetuneAttemptMs{0};	/**< Time of the last stall retune attempt */
+	bool mStallRetuneRetriedOnDrain{false};	/**< Retune retried on the first drained cache since the stall; download thread only */
 	std::atomic<int> mStalledRetuneTaskId{AAMP_TASK_ID_INVALID};	/**< Latest stalled-injection retune task; see CancelStalledInjectionRetune() */
 	std::atomic_bool mLiveInjectionStalled{false};	/**< Live injection stalled with AAMP TSB enabled; see IsLiveInjectionStalled() */
 }; // MediaStreamContext
