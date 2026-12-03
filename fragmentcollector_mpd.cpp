@@ -10969,14 +10969,13 @@ void StreamAbstractionAAMP_MPD::FetcherLoop()
 				// While playing CDVR with EAC3 audio, durations don't match and only video downloads are seen leaving audio behind
 				// Audio cache is always full and need for data is not received for more fetch.
 				// So after video downloads loop was exiting without audio fetch causing audio drop .
-				// Leave the period only once every active audio/video track has reached EOS (audio can lag video, e.g. EAC3 CDVR).
+				// Wait for every active audio/video track to reach EOS before moving to next period or exit.
 				if (eAAMPSTATUS_MANIFEST_CONTENT_ERROR == UpdateMPD())
 				{
 					aamp->DisableDownloads();
 					AAMPLOG_WARN("Exiting from fetcher loop due to manifest content error");
 					break;
 				}
-				// The period is done once every active audio/video track has reached EOS
 				const AampTrackSet eosTracks = EosTracks();
 				bool anyEos = false;
 				bool allEos = !eosTracks.Empty();

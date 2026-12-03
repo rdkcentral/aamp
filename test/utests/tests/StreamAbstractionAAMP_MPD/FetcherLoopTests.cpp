@@ -766,7 +766,7 @@ public:
 		EXPECT_CALL(*g_mockMediaStreamContext, CacheFragment(_, _, _, _, _, _, _, _, _)).Times(0);
 
 		bool ret = true;
-		/* Previously std::out_of_range was thrown here when expectedBaseUrlCount == 0. */
+		/* No BaseURL (expectedBaseUrlCount == 0): must not throw. */
 		EXPECT_NO_THROW(ret = mTestableStreamAbstractionAAMP_MPD->PushNextFragment(ctx, curlInstance));
 		EXPECT_FALSE(ret);
 		bool eosAfterFirstCall = ctx->eos;
@@ -3794,10 +3794,9 @@ TEST_F(FetcherLoopTests, CDAI_LiveForwardPlayPeriodComplete_WaitsForWorkers)
 }
 
 /*
- * PushNextFragment() crashed with an uncaught std::out_of_range when a
- * Representation had no SegmentTemplate/SegmentBase/SegmentList and no
- * Representation-level <BaseURL>, because GetBaseURLs().at(0) was evaluated
- * unconditionally (for every media type) in the final fallback branch.
+ * PushNextFragment() must not throw when a Representation has no
+ * SegmentTemplate/SegmentBase/SegmentList and no Representation-level <BaseURL>,
+ * for any media type.
  *
  * Each test initializes a normal SegmentTemplate stream (kNoSegmentInfoBaseManifest),
  * then uses PushNextFragmentWithoutSegmentInfo() to point one track at a
@@ -3882,8 +3881,8 @@ TEST_F(FetcherLoopTests, PushNextFragment_NoSegmentInfo_SubtitleWithoutRepresent
 }
 
 /**
- * @brief The old code evaluated GetBaseURLs().at(0) before checking the
- * media type, so a video Representation without segment info or BaseURL also threw.
+ * @brief Video Representation without segment info and without a
+ * Representation-level BaseURL must not throw.
  */
 TEST_F(FetcherLoopTests, PushNextFragment_NoSegmentInfo_VideoWithoutRepresentationBaseUrl_NoThrow)
 {
@@ -4065,14 +4064,9 @@ struct SubmitJobObserverGuard
 } // namespace
 
 /**
- * @brief The period is done when the ACTIVE audio/video tracks reach EOS; a track that
- * is not active never blocks the exit.
+ * @brief FetcherLoop leaves the last period when the active tracks are at EOS, with audio and subtitle active and no video.
  *
- * Oracle: VOD with audio and subtitle but no video adaptation set. The active tracks are
- * audio and subtitle, so the loop leaves the last period once audio is at EOS (subtitle
- * never gates it) and audio gets its EOS mark. The disabled video context never reaches
- * EOS, so a loop that waits on it never completes; the download budget turns that hang
- * into a failure.
+ * Oracle: the loop completes and audio gets its EOS mark. Subtitle never gates the exit.
  */
 TEST_F(FetcherLoopTests, FetcherLoop_VodAudioAndSubtitleWithoutVideo_LeavesLastPeriodAndMarksAudioEos)
 {
@@ -4116,12 +4110,11 @@ TEST_F(FetcherLoopTests, FetcherLoop_VodAudioAndSubtitleWithoutVideo_LeavesLastP
 }
 
 /**
- * @brief The period is not left while only one of the two active tracks has EOS.
+ * @brief FetcherLoop stays in a period while only one of the two active tracks has EOS.
  *
- * Oracle: the loop leaves a period only when every active audio/video track is at EOS
- * (audio can lag video, e.g. EAC3 CDVR). Period 0 audio has far more segments than the
- * download budget can fetch, so video reaches EOS first; the loop must stay in period 0
- * until the budget ends it.
+ * Oracle: the loop leaves a period only when every active audio/video track is at EOS.
+ * Period 0 audio has more segments than the download budget can fetch, so video reaches
+ * EOS first and the loop stays in period 0 until the budget ends it.
  */
 TEST_F(FetcherLoopTests, FetcherLoop_VodOnlyVideoAtEos_StaysInPeriod)
 {
@@ -4155,10 +4148,8 @@ TEST_F(FetcherLoopTests, FetcherLoop_VodOnlyVideoAtEos_StaysInPeriod)
 /**
  * @brief Each track's EOS job is keyed on that track's own media type.
  *
- * Oracle: at the true end of an A/V VOD period with parallel download enabled, the audio
- * track's EOS job is submitted with eMEDIATYPE_AUDIO and the video track's with
- * eMEDIATYPE_VIDEO, once each. The fake worker manager runs jobs inline, so the job a
- * SubmitJob call ran is identified by which track's eosReached it set.
+ * Oracle: at the end of an A/V VOD period with parallel download enabled, audio's EOS job
+ * is submitted with eMEDIATYPE_AUDIO and video's with eMEDIATYPE_VIDEO, once each.
  */
 TEST_F(FetcherLoopTests, FetcherLoop_VodParallelDownload_EosJobKeyedOnTrackMediaType)
 {
@@ -4211,8 +4202,8 @@ TEST_F(FetcherLoopTests, FetcherLoop_VodParallelDownload_EosJobKeyedOnTrackMedia
 /**
  * @brief Without parallel download the EOS marks are applied inline, not via a worker.
  *
- * Oracle: at the true end of an A/V VOD period with parallel download disabled, both
- * tracks get eosReached and no job is submitted to a track worker.
+ * Oracle: at the end of an A/V VOD period with parallel download disabled, both tracks get
+ * eosReached and no job is submitted to a track worker.
  */
 TEST_F(FetcherLoopTests, FetcherLoop_VodSequentialDownload_EosMarkedWithoutWorker)
 {

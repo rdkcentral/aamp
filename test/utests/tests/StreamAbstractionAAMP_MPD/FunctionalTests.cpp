@@ -906,7 +906,7 @@ protected:
 
 		mStreamAbstractionAAMP_MPD->CallTsbReader();
 
-		// The expectations refer to locals of this function
+		// The expectations capture locals of this function; clear them before returning
 		testing::Mock::VerifyAndClearExpectations(g_mockTSBSessionManager.get());
 		testing::Mock::VerifyAndClearExpectations(g_mockPrivateInstanceAAMP.get());
 		return !budgetSpent;
@@ -4841,12 +4841,11 @@ TEST_F(StreamAbstractionAAMP_MPDTest, Stop_NotifiesVideoTsbWaiters)
 }
 
 /**
- * @brief The TSB reader leaves for the live edge once every ENABLED reader is at EOS.
+ * @brief The TSB reader leaves for the live edge once every enabled reader is at EOS.
  *
- * Oracle: seeking to live at normal rate, with only the video reader enabled (the audio
- * track has no TSB content) and video at EOS, TsbReader() exits and hands over to the
- * FetcherLoop. A reader that Init() did not enable never gates the exit; the call
- * budget turns a loop that keeps waiting for it into a failure.
+ * Oracle: seeking to live at normal rate, with only the video reader enabled and at EOS,
+ * TsbReader() exits and hands over to the FetcherLoop. A reader that Init() did not enable
+ * never gates the exit.
  */
 TEST_F(StreamAbstractionAAMP_MPDTest, TsbReader_SeekToLiveWithOnlyVideoReaderEnabled_ExitsWhenVideoReaderAtEos)
 {
@@ -4869,10 +4868,9 @@ TEST_F(StreamAbstractionAAMP_MPDTest, TsbReader_SeekToLiveWithOnlyVideoReaderEna
 /**
  * @brief At a trick rate a reader at EOS marks its track and the TSB reader exits.
  *
- * Oracle: at a trick rate, with only the video reader enabled and at EOS, video's
- * eosReached is set and TsbReader() exits. Only enabled readers are marked: the audio
- * reader is not enabled (it is also at EOS here), so audio's eosReached stays clear even
- * though the collector's active tracks still hold audio.
+ * Oracle: with only the video reader enabled and at EOS, video's eosReached is set and
+ * TsbReader() exits. Only enabled readers are marked: audio is also at EOS but not
+ * enabled, so its eosReached stays clear although the collector's active tracks hold audio.
  */
 TEST_F(StreamAbstractionAAMP_MPDTest, TsbReader_TrickRateVideoReaderAtEos_MarksOnlyEnabledReaderAndExits)
 {
