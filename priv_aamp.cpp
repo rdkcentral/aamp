@@ -5738,23 +5738,10 @@ void PrivateInstanceAAMP::TuneHelper(TuneType tuneType, bool seekWhilePaused)
 		}
 
 		// Enable fragment initial caching. Retune not supported
-		int initialBufferSeconds = -1;
-		bool initialCachingSupported = false;
-		if (tuneType != eTUNETYPE_RETUNE)
-		{
-			initialBufferSeconds = GetInitialBufferDuration();
-			if (initialBufferSeconds > 0 && rate == AAMP_NORMAL_PLAY_RATE)
-			{
-				initialCachingSupported = mpStreamAbstractionAAMP->IsInitialCachingSupported();
-			}
-		}
-		char initialCacheDetail[160];
-		snprintf(initialCacheDetail, sizeof(initialCacheDetail),
-			"tune_type=%d initial_buffer_s=%d rate=%.3f supported=%d enabled=%d",
-			static_cast<int>(tuneType), initialBufferSeconds, rate,
-			initialCachingSupported, initialCachingSupported);
-		PILogTuneProfileEvent("aamp_initial_cache_decision", initialCacheDetail);
-		if(initialCachingSupported)
+		if(tuneType != eTUNETYPE_RETUNE
+			&& GetInitialBufferDuration() > 0
+			&& rate == AAMP_NORMAL_PLAY_RATE
+			&& mpStreamAbstractionAAMP->IsInitialCachingSupported())
 		{
 			std::lock_guard<std::recursive_mutex> guard(mFragmentCachingLock);
 			mFirstVideoFrameDisplayedEnabled = true;
@@ -8725,12 +8712,6 @@ void PrivateInstanceAAMP::ResetEOSSignalledFlag()
 void PrivateInstanceAAMP::NotifyFragmentCachingComplete()
 {
 	std::lock_guard<std::recursive_mutex> guard(mFragmentCachingLock);
-	if (mFragmentCachingRequired)
-	{
-		char detail[96];
-		snprintf(detail, sizeof(detail), "required=1 player_state=%d", static_cast<int>(GetState()));
-		PILogTuneProfileEvent("aamp_fragment_cache_complete", detail);
-	}
 	mFragmentCachingRequired = false;
 	StreamSink *sink = AampStreamSinkManager::GetInstance().GetStreamSink(this);
 	if (sink)
@@ -10950,9 +10931,6 @@ bool PrivateInstanceAAMP::SetStateBufferingIfRequired()
 		if(state != eSTATE_BUFFERING)
 		{
 			AAMPLOG_MIL("Player changing state to BUFFERING as fragment caching is required");
-			char detail[128];
-			snprintf(detail, sizeof(detail), "reason=initial_fragment_cache player_state=%d", static_cast<int>(state));
-			PILogTuneProfileEvent("aamp_fragment_cache_hold", detail);
 			if(mpStreamAbstractionAAMP)
 			{
 				mpStreamAbstractionAAMP->NotifyPlaybackPaused(true);
