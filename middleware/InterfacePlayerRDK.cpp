@@ -1347,7 +1347,10 @@ void InterfacePlayerRDK::TearDownStream(int type)
 	}
 	tearDownCb(true, type);
 	// The CC manager caches the subtitle sink handle; clear it before the sink is destroyed.
-	PlayerCCManager::GetInstance()->InvalidateHandle();
+	if (type == eGST_MEDIATYPE_SUBTITLE)
+	{
+		PlayerCCManager::GetInstance()->InvalidateHandle();
+	}
 	gst_media_stream* stream = &interfacePlayerPriv->gstPrivateContext->stream[type];
 	RemoveProbe(type);
 	stream->bufferUnderrun = false;
