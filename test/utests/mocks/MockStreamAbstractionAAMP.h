@@ -27,7 +27,11 @@ class MockMediaTrack : public MediaTrack
 {
 public:
 	MockMediaTrack(TrackType type, PrivateInstanceAAMP *aamp, const char *name)
-		: MediaTrack(type, aamp, name) {}
+		: MediaTrack(type, aamp, name)
+	{
+		ON_CALL(*this, WaitForFreeFragmentAvailable(::testing::_)).WillByDefault(::testing::Return(true));
+	}
+	MOCK_METHOD(bool, WaitForFreeFragmentAvailable, (int timeoutMs));
 	//MOCK_METHOD(void, SetLocalTSBInjection, (bool value));
 	MOCK_METHOD(bool, IsLocalTSBInjection, ());
 	MOCK_METHOD(bool, Enabled, ());

@@ -261,6 +261,10 @@ void MediaTrack::UpdateTSAfterFetch(bool isInitSegment)
 
 bool MediaTrack::WaitForFreeFragmentAvailable( int timeoutMs)
 {
+	if (g_mockMediaTrack != nullptr)
+	{
+		return g_mockMediaTrack->WaitForFreeFragmentAvailable(timeoutMs);
+	}
 	return true;
 }
 

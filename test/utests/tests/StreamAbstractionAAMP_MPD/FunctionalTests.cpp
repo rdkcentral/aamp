@@ -36,6 +36,7 @@
 #include "MockAdManager.h"
 #include "MockIsoBmffProcessor.h"
 #include "MockTSBSessionManager.h"
+#include "MockStreamAbstractionAAMP.h"
 #include "MockTSBReader.h"
 #include "MockABRManager.h"
 
@@ -71,6 +72,35 @@ protected:
 		void CallSeekInPeriod(double seekPositionSeconds, bool skipToEnd = false)
 		{
 			SeekInPeriod(seekPositionSeconds, skipToEnd);
+		}
+
+		void CallTrackDownloader(int trackIdx, std::string initialization)
+		{
+			TrackDownloader(trackIdx, initialization);
+		}
+
+		bool GetProfileChanged(int trackIdx) const
+		{
+			return mMediaStreamContext[trackIdx]->profileChanged;
+		}
+
+		void SetProfileChanged(int trackIdx, bool value)
+		{
+			mMediaStreamContext[trackIdx]->profileChanged = value;
+		}
+
+		/** @brief Make WaitForFreeFragmentAvailable(0) fail (cache full) or succeed (free slot). */
+		void SetCacheFull(int trackIdx, bool full)
+		{
+			MediaStreamContext *track = mMediaStreamContext[trackIdx];
+			track->maxCachedFragmentsPerTrack = 1;
+			track->numberOfFragmentsCached = full ? 1 : 0;
+			track->numberOfFragmentChunksCached = full ? static_cast<int>(track->GetCachedFragmentChunksSize()) : 0;
+		}
+
+		void SetLocalTsbInjection(int trackIdx, bool value)
+		{
+			mMediaStreamContext[trackIdx]->SetLocalTSBInjection(value);
 		}
 	};
 
@@ -157,6 +187,7 @@ protected:
 		mPrivateInstanceAAMP->mIsDefaultOffset = true;
 
 		g_mockPrivateInstanceAAMP = new StrictMock<MockPrivateInstanceAAMP>();
+		EXPECT_CALL(*g_mockPrivateInstanceAAMP, GetTSBSessionManager()).WillRepeatedly(Return(nullptr));
 
 		g_mockMediaStreamContext = new StrictMock<MockMediaStreamContext>();
 
@@ -3509,6 +3540,143 @@ R"(<?xml version="1.0" encoding="utf-8"?>
 
 	delete g_mockTSBSessionManager;
 	g_mockTSBReader.reset();
+}
+
+/**
+ * @brief Helpers for the TrackDownloader init fragment tests.
+ */
+static const char *kTrackDownloaderManifest =
+R"(<?xml version="1.0" encoding="utf-8"?>
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" minBufferTime="PT2S" type="static" mediaPresentationDuration="PT0H10M54.00S" profiles="urn:mpeg:dash:profile:isoff-live:2011,http://dashif.org/guidelines/dash264">
+	<Period duration="PT1M0S">
+		<AdaptationSet maxWidth="1920" maxHeight="1080" maxFrameRate="25" par="16:9">
+			<Representation id="1" mimeType="video/mp4" codecs="avc1.640028" width="640" height="360" frameRate="25" sar="1:1" bandwidth="1000000">
+				<SegmentTemplate timescale="2500" media="video_$Time$.mp4" initialization="video_init.mp4">
+					<SegmentTimeline>
+						<S d="5000" r="29" />
+					</SegmentTimeline>
+				</SegmentTemplate>
+			</Representation>
+		</AdaptationSet>
+	</Period>
+</MPD>
+)";
+
+/**
+ * @brief The playback cache is full and the track is reading local TSB (non-LLD) while recording.
+ * The init fragment after a profile change must still be fetched, otherwise video cannot advance.
+ */
+TEST_F(FunctionalTests, TrackDownloader_CacheFull_RecordingWhileReadingTsb_FetchesInit)
+{
+	const std::string initUrl = std::string(TEST_BASE_URL) + "video_init.mp4";
+	EXPECT_CALL(*g_mockMediaStreamContext, CacheFragment(initUrl, _, _, _, _, true, _, _, _, _, _)).WillOnce(Return(true));
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, SetLLDashChunkMode(_));
+	EXPECT_EQ(InitializeMPD(kTrackDownloaderManifest), eAAMPSTATUS_OK);
+	auto *mpd = static_cast<TestableFunctionalStreamAbstractionAAMP_MPD *>(mStreamAbstractionAAMP_MPD);
+
+	g_mockTSBSessionManager = new NiceMock<MockTSBSessionManager>(mPrivateInstanceAAMP);
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, GetTSBSessionManager()).WillRepeatedly(Return(g_mockTSBSessionManager));
+	mpd->SetLocalTsbInjection(eTRACK_VIDEO, true);
+	mpd->SetCacheFull(eTRACK_VIDEO, true);
+
+	mpd->SetProfileChanged(eTRACK_VIDEO, true);
+	EXPECT_CALL(*g_mockMediaStreamContext, CacheFragment(initUrl, _, _, _, _, true, _, _, _, _, _)).WillOnce(Return(true));
+	mpd->CallTrackDownloader(eTRACK_VIDEO, initUrl);
+	EXPECT_FALSE(mpd->GetProfileChanged(eTRACK_VIDEO));
+
+	delete g_mockTSBSessionManager;
+	g_mockTSBSessionManager = nullptr;
+}
+
+/**
+ * @brief Cache full and no TSB session: the bypass must not apply, init is deferred.
+ */
+TEST_F(FunctionalTests, TrackDownloader_CacheFull_NoTsbSession_DefersInit)
+{
+	const std::string initUrl = std::string(TEST_BASE_URL) + "video_init.mp4";
+	EXPECT_CALL(*g_mockMediaStreamContext, CacheFragment(initUrl, _, _, _, _, true, _, _, _, _, _)).WillOnce(Return(true));
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, SetLLDashChunkMode(_));
+	EXPECT_EQ(InitializeMPD(kTrackDownloaderManifest), eAAMPSTATUS_OK);
+	auto *mpd = static_cast<TestableFunctionalStreamAbstractionAAMP_MPD *>(mStreamAbstractionAAMP_MPD);
+
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, GetTSBSessionManager()).WillRepeatedly(Return(nullptr));
+	mpd->SetCacheFull(eTRACK_VIDEO, true);
+
+	mpd->SetProfileChanged(eTRACK_VIDEO, true);
+	EXPECT_CALL(*g_mockMediaStreamContext, CacheFragment(_, _, _, _, _, _, _, _, _, _, _)).Times(0);
+	mpd->CallTrackDownloader(eTRACK_VIDEO, initUrl);
+	EXPECT_TRUE(mpd->GetProfileChanged(eTRACK_VIDEO));
+}
+
+/**
+ * @brief Cache full, TSB session exists but the track is not reading local TSB: init is deferred.
+ */
+TEST_F(FunctionalTests, TrackDownloader_CacheFull_NotLocalTsbInjection_DefersInit)
+{
+	const std::string initUrl = std::string(TEST_BASE_URL) + "video_init.mp4";
+	EXPECT_CALL(*g_mockMediaStreamContext, CacheFragment(initUrl, _, _, _, _, true, _, _, _, _, _)).WillOnce(Return(true));
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, SetLLDashChunkMode(_));
+	EXPECT_EQ(InitializeMPD(kTrackDownloaderManifest), eAAMPSTATUS_OK);
+	auto *mpd = static_cast<TestableFunctionalStreamAbstractionAAMP_MPD *>(mStreamAbstractionAAMP_MPD);
+
+	g_mockTSBSessionManager = new NiceMock<MockTSBSessionManager>(mPrivateInstanceAAMP);
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, GetTSBSessionManager()).WillRepeatedly(Return(g_mockTSBSessionManager));
+	mpd->SetLocalTsbInjection(eTRACK_VIDEO, false);
+	mpd->SetCacheFull(eTRACK_VIDEO, true);
+
+	mpd->SetProfileChanged(eTRACK_VIDEO, true);
+	EXPECT_CALL(*g_mockMediaStreamContext, CacheFragment(_, _, _, _, _, _, _, _, _, _, _)).Times(0);
+	mpd->CallTrackDownloader(eTRACK_VIDEO, initUrl);
+	EXPECT_TRUE(mpd->GetProfileChanged(eTRACK_VIDEO));
+
+	delete g_mockTSBSessionManager;
+	g_mockTSBSessionManager = nullptr;
+}
+
+/**
+ * @brief Cache full in LLD mode: the bypass must not apply, init is deferred.
+ */
+TEST_F(FunctionalTests, TrackDownloader_CacheFull_LLDMode_DefersInit)
+{
+	const std::string initUrl = std::string(TEST_BASE_URL) + "video_init.mp4";
+	EXPECT_CALL(*g_mockMediaStreamContext, CacheFragment(initUrl, _, _, _, _, true, _, _, _, _, _)).WillOnce(Return(true));
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, SetLLDashChunkMode(_));
+	EXPECT_EQ(InitializeMPD(kTrackDownloaderManifest), eAAMPSTATUS_OK);
+	auto *mpd = static_cast<TestableFunctionalStreamAbstractionAAMP_MPD *>(mStreamAbstractionAAMP_MPD);
+
+	g_mockTSBSessionManager = new NiceMock<MockTSBSessionManager>(mPrivateInstanceAAMP);
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, GetTSBSessionManager()).WillRepeatedly(Return(g_mockTSBSessionManager));
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, GetLLDashChunkMode()).WillRepeatedly(Return(true));
+	mpd->SetLocalTsbInjection(eTRACK_VIDEO, true);
+	mpd->SetCacheFull(eTRACK_VIDEO, true);
+
+	mpd->SetProfileChanged(eTRACK_VIDEO, true);
+	EXPECT_CALL(*g_mockMediaStreamContext, CacheFragment(_, _, _, _, _, _, _, _, _, _, _)).Times(0);
+	mpd->CallTrackDownloader(eTRACK_VIDEO, initUrl);
+	EXPECT_TRUE(mpd->GetProfileChanged(eTRACK_VIDEO));
+
+	delete g_mockTSBSessionManager;
+	g_mockTSBSessionManager = nullptr;
+}
+
+/**
+ * @brief A free cache slot: init is fetched through the normal path.
+ */
+TEST_F(FunctionalTests, TrackDownloader_CacheFree_FetchesInit)
+{
+	const std::string initUrl = std::string(TEST_BASE_URL) + "video_init.mp4";
+	EXPECT_CALL(*g_mockMediaStreamContext, CacheFragment(initUrl, _, _, _, _, true, _, _, _, _, _)).WillOnce(Return(true));
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, SetLLDashChunkMode(_));
+	EXPECT_EQ(InitializeMPD(kTrackDownloaderManifest), eAAMPSTATUS_OK);
+	auto *mpd = static_cast<TestableFunctionalStreamAbstractionAAMP_MPD *>(mStreamAbstractionAAMP_MPD);
+
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, GetTSBSessionManager()).WillRepeatedly(Return(nullptr));
+	mpd->SetCacheFull(eTRACK_VIDEO, false);
+
+	mpd->SetProfileChanged(eTRACK_VIDEO, true);
+	EXPECT_CALL(*g_mockMediaStreamContext, CacheFragment(initUrl, _, _, _, _, true, _, _, _, _, _)).WillOnce(Return(true));
+	mpd->CallTrackDownloader(eTRACK_VIDEO, initUrl);
+	EXPECT_FALSE(mpd->GetProfileChanged(eTRACK_VIDEO));
 }
 
 TEST_F(FunctionalTests, AddSendMediaHeaderTest)
