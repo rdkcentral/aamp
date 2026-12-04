@@ -33,6 +33,7 @@ AampStreamSinkManager::AampStreamSinkManager() :
 	mActivePlayersMap(),
 	mInactivePlayersMap(),
 	mEncryptedHeaders(),
+	mEncryptedHeaderCodecs(),
 	mMediaHeaders(AAMP_TRACK_COUNT, nullptr),
 	mPipelineMode(ePIPELINEMODE_UNDEFINED),
 	mStreamSinkMutex(),
@@ -79,6 +80,7 @@ void AampStreamSinkManager::Clear(void)
 	}
 	mPipelineMode = ePIPELINEMODE_UNDEFINED;
 	mEncryptedHeaders.clear();
+	mEncryptedHeaderCodecs.clear();
 	mEncryptedHeadersInjected = false;
 	ClearMediaHeaders();
 }
@@ -309,7 +311,7 @@ void AampStreamSinkManager::DeleteStreamSink(PrivateInstanceAAMP *aamp)
 	}
 }
 
-void AampStreamSinkManager::SetEncryptedHeaders(PrivateInstanceAAMP *aamp, std::map<int, std::string>& mappedHeaders)
+void AampStreamSinkManager::SetEncryptedHeaders(PrivateInstanceAAMP *aamp, std::map<int, std::string>& mappedHeaders, const std::map<int, std::string>& mappedCodecs)
 {
 	std::lock_guard<std::mutex> lock(mStreamSinkMutex);
 	
@@ -331,6 +333,7 @@ void AampStreamSinkManager::SetEncryptedHeaders(PrivateInstanceAAMP *aamp, std::
 				{
 					AAMPLOG_ERR("AampStreamSinkManager(%p) encrypted player (%d) does not match current player (%d)", this, encryptedPlayerId, aamp->mPlayerId);
 					mEncryptedHeaders.clear();
+					mEncryptedHeaderCodecs.clear();
 					mEncryptedHeadersInjected = false;
 				}
 			}
@@ -344,6 +347,7 @@ void AampStreamSinkManager::SetEncryptedHeaders(PrivateInstanceAAMP *aamp, std::
 				AAMPLOG_INFO("AampStreamSinkManager(%p) Set encrypted player to PLAYER[%d]", this, aamp->mPlayerId);
 				mStreamPlayer->SetEncryptedAamp(aamp);
 				mEncryptedHeaders = mappedHeaders;
+				mEncryptedHeaderCodecs = mappedCodecs;
 			}
 			else
 			{
@@ -389,6 +393,13 @@ bool AampStreamSinkManager::IsEncryptedHeadersCached(int mediaType)
 	return mEncryptedHeaders.find(mediaType) != mEncryptedHeaders.end();
 }
 
+std::string AampStreamSinkManager::GetEncryptedHeaderCodec(int mediaType)
+{
+	std::lock_guard<std::mutex> lock(mStreamSinkMutex);
+	auto it = mEncryptedHeaderCodecs.find(mediaType);
+	return (it != mEncryptedHeaderCodecs.end()) ? it->second : std::string();
+}
+
 void AampStreamSinkManager::DeactivatePlayer(PrivateInstanceAAMP *aamp, bool stop)
 {
 	std::lock_guard<std::mutex> lock(mStreamSinkMutex);
@@ -403,6 +414,7 @@ void AampStreamSinkManager::DeactivatePlayer(PrivateInstanceAAMP *aamp, bool sto
 				AAMPLOG_WARN("AampStreamSinkManager(%p) Multi Pipeline mode, deactivating and stopping active PLAYER[%d]", this, aamp->mPlayerId);
 				mEncryptedHeadersInjected = false;
 				mEncryptedHeaders.clear();
+				mEncryptedHeaderCodecs.clear();
 				ClearMediaHeaders();
 			}
 			else
@@ -426,6 +438,7 @@ void AampStreamSinkManager::DeactivatePlayer(PrivateInstanceAAMP *aamp, bool sto
 					AAMPLOG_WARN("AampStreamSinkManager(%p) Single Pipeline mode, deactivating and stopping active PLAYER[%d]", this, aamp->mPlayerId);
 					mEncryptedHeadersInjected = false;
 					mEncryptedHeaders.clear();
+					mEncryptedHeaderCodecs.clear();
 					ClearMediaHeaders();
 				}
 				else

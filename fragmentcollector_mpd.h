@@ -923,9 +923,28 @@ protected:
 	void CacheEncryptedHeader(int trackIndex, std::string headerUrl);
 	/**
 	 * @fn GetEncryptedHeaders
+	 * @param[out] mappedHeaders - Mediatype mapped to encrypted init header url
+	 * @param[out] mappedCodecs - optional, Mediatype mapped to codec of the selected encrypted representation
 	 * @return bool
 	 */
-	bool GetEncryptedHeaders(std::map<int, std::string>& mappedHeaders);
+	bool GetEncryptedHeaders(std::map<int, std::string>& mappedHeaders, std::map<int, std::string>* mappedCodecs = nullptr);
+	/**
+	 * @fn ShouldSkipCachedEncryptedHeaders
+	 * @brief Decides whether a clear asset must not inject the main asset's cached encrypted init
+	 *        headers (clear-to-encrypted workaround). Always skipped with direct Rialto, which does
+	 *        not need the workaround. With the Rialto GStreamer sink, skipped on a codec mismatch,
+	 *        because RialtoServer cannot change the codec of an attached source.
+	 * @return true if the cached headers must not be injected
+	 */
+	bool ShouldSkipCachedEncryptedHeaders();
+	/**
+	 * @fn IsCachedEncryptedHeaderCodecMismatch
+	 * @brief Checks whether the main asset's cached encrypted init headers carry a different
+	 *        codec than the current (clear) asset. Only an unambiguous mismatch (both codecs
+	 *        recognised and different) is reported.
+	 * @return true if a cached header codec differs from the current asset's codec
+	 */
+	bool IsCachedEncryptedHeaderCodecMismatch();
 	/**
 	 * @fn ExtractAndAddSubtitleMediaHeader
 	 * @return bool

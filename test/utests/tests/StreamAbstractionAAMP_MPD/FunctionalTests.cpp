@@ -1304,6 +1304,111 @@ INSTANTIATE_TEST_SUITE_P(Mp4DemuxEnabledAndDisabled,
 	CachedEncryptedHeadersInitTests,
 	::testing::Bool());
 
+static const char *gClearAvcAacManifest =
+R"(<?xml version="1.0" encoding="utf-8"?>
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" minBufferTime="PT2S" type="static" mediaPresentationDuration="PT0H0M30.00S" profiles="urn:mpeg:dash:profile:isoff-live:2011">
+	<Period duration="PT0H0M30.00S">
+		<AdaptationSet mimeType="video/mp4" codecs="avc1.640028" segmentAlignment="true" startWithSAP="1">
+			<Representation id="video_1" bandwidth="1000000" width="1280" height="720" frameRate="25">
+				<SegmentTemplate timescale="1000" media="video_$Time$.m4s" initialization="video_init.mp4">
+					<SegmentTimeline><S t="0" d="2000" r="14"/></SegmentTimeline>
+				</SegmentTemplate>
+			</Representation>
+		</AdaptationSet>
+		<AdaptationSet mimeType="audio/mp4" codecs="mp4a.40.2" segmentAlignment="true" startWithSAP="1">
+			<Representation id="audio_1" bandwidth="128000" audioSamplingRate="48000">
+				<SegmentTemplate timescale="1000" media="audio_$Time$.m4s" initialization="audio_init.mp4">
+					<SegmentTimeline><S t="0" d="2000" r="14"/></SegmentTimeline>
+				</SegmentTemplate>
+			</Representation>
+		</AdaptationSet>
+	</Period>
+</MPD>)";
+
+/**
+ * @brief With Rialto, cached main asset encrypted headers whose codec differs from the clear
+ * asset must not be injected, nor the tracks forced encrypted, since Rialto cannot switch the
+ * codec of an attached source.
+ */
+TEST_F(FunctionalTests, Init_Rialto_ClearPeriod_CachedEncryptedHeaderCodecMismatch_SkipsInjection)
+{
+	mBoolConfigSettings[eAAMPConfig_useRialtoSink] = true;
+	mBoolConfigSettings[eAAMPConfig_UseMp4Demux] = true;
+
+	EXPECT_CALL(*g_mockMediaStreamContext, CacheFragment(_, _, _, _, _, true, _, _, _))
+		.Times(AnyNumber())
+		.WillRepeatedly(Return(true));
+	EXPECT_CALL(*g_mockAampStreamSinkManager, GetEncryptedHeaderCodec(eMEDIATYPE_VIDEO))
+		.WillRepeatedly(Return("hvc1.1.6.L93.90"));
+	EXPECT_CALL(*g_mockAampStreamSinkManager, GetEncryptedHeaderCodec(eMEDIATYPE_AUDIO))
+		.WillRepeatedly(Return("mp4a.40.2"));
+	EXPECT_CALL(*g_mockAampStreamSinkManager, IsEncryptedHeadersCached())
+		.WillRepeatedly(Return(true));
+	EXPECT_CALL(*g_mockAampStreamSinkManager, IsEncryptedHeadersCached(_))
+		.WillRepeatedly(Return(true));
+	EXPECT_CALL(*g_mockAampStreamSinkManager, GetEncryptedHeaders(_)).Times(0);
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, SetTrackEncrypted(_, true)).Times(0);
+
+	EXPECT_EQ(InitializeMPD(gClearAvcAacManifest), eAAMPSTATUS_OK);
+	EXPECT_TRUE(mPrivateInstanceAAMP->mCachedEncryptedHeadersSkipped);
+}
+
+/**
+ * @brief With Rialto, cached encrypted headers with a matching codec keep the existing
+ * clear-to-encrypted workaround.
+ */
+TEST_F(FunctionalTests, Init_Rialto_ClearPeriod_CachedEncryptedHeaderCodecMatch_KeepsWorkaround)
+{
+	mBoolConfigSettings[eAAMPConfig_useRialtoSink] = true;
+	mBoolConfigSettings[eAAMPConfig_UseMp4Demux] = true;
+
+	EXPECT_CALL(*g_mockMediaStreamContext, CacheFragment(_, _, _, _, _, true, _, _, _))
+		.Times(AnyNumber())
+		.WillRepeatedly(Return(true));
+	EXPECT_CALL(*g_mockAampStreamSinkManager, GetEncryptedHeaderCodec(eMEDIATYPE_VIDEO))
+		.WillRepeatedly(Return("avc1.64001f"));
+	EXPECT_CALL(*g_mockAampStreamSinkManager, GetEncryptedHeaderCodec(eMEDIATYPE_AUDIO))
+		.WillRepeatedly(Return("mp4a.40.2"));
+	EXPECT_CALL(*g_mockAampStreamSinkManager, GetEncryptedHeaders(_))
+		.Times(AtLeast(1))
+		.WillRepeatedly(Invoke([](std::map<int, std::string>& headers) { headers.clear(); }));
+	EXPECT_CALL(*g_mockAampStreamSinkManager, IsEncryptedHeadersCached())
+		.WillRepeatedly(Return(true));
+	EXPECT_CALL(*g_mockAampStreamSinkManager, IsEncryptedHeadersCached(_))
+		.WillRepeatedly(Return(true));
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, SetTrackEncrypted(eMEDIATYPE_VIDEO, true))
+		.Times(AtLeast(1));
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, SetTrackEncrypted(eMEDIATYPE_AUDIO, true))
+		.Times(AtLeast(1));
+
+	EXPECT_EQ(InitializeMPD(gClearAvcAacManifest), eAAMPSTATUS_OK);
+	EXPECT_FALSE(mPrivateInstanceAAMP->mCachedEncryptedHeadersSkipped);
+}
+
+/**
+ * @brief Direct Rialto does not need the clear-to-encrypted workaround, so cached main asset
+ * encrypted headers are never injected, even when the codecs match.
+ */
+TEST_F(FunctionalTests, Init_DirectRialto_ClearPeriod_CachedEncryptedHeaders_SkipsInjection)
+{
+	mBoolConfigSettings[eAAMPConfig_useDirectRialto] = true;
+	mBoolConfigSettings[eAAMPConfig_UseMp4Demux] = true;
+
+	EXPECT_CALL(*g_mockMediaStreamContext, CacheFragment(_, _, _, _, _, true, _, _, _))
+		.Times(AnyNumber())
+		.WillRepeatedly(Return(true));
+	EXPECT_CALL(*g_mockAampStreamSinkManager, GetEncryptedHeaderCodec(_)).Times(0);
+	EXPECT_CALL(*g_mockAampStreamSinkManager, IsEncryptedHeadersCached())
+		.WillRepeatedly(Return(true));
+	EXPECT_CALL(*g_mockAampStreamSinkManager, IsEncryptedHeadersCached(_))
+		.WillRepeatedly(Return(true));
+	EXPECT_CALL(*g_mockAampStreamSinkManager, GetEncryptedHeaders(_)).Times(0);
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, SetTrackEncrypted(_, true)).Times(0);
+
+	EXPECT_EQ(InitializeMPD(gClearAvcAacManifest), eAAMPSTATUS_OK);
+	EXPECT_TRUE(mPrivateInstanceAAMP->mCachedEncryptedHeadersSkipped);
+}
+
 /**
  * @brief Segment time identifier test with presentation time offset.
  *
