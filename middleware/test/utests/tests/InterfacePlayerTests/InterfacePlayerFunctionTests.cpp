@@ -54,6 +54,14 @@ public:
 };
 }
 
+int PlayerCCManagerBase::SetStatus(bool) { return 0; }
+int PlayerCCManagerBase::SetTrack(const std::string &, const CCFormat) { return 0; }
+int PlayerCCManagerBase::SetStyle(const std::string &) { return 0; }
+void PlayerCCManagerBase::SetTrickplayStatus(bool) {}
+void PlayerCCManagerBase::SetParentalControlStatus(bool) {}
+bool PlayerCCManagerBase::IsOOBCCRenderingSupported() { return false; }
+void PlayerCCManagerBase::ResetState() {}
+
 PlayerCCManagerBase *PlayerCCManager::GetInstance()
 {
 	static TestPlayerCCManager manager;
