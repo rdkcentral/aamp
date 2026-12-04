@@ -26,47 +26,9 @@
 #include "MockGLib.h"
 #include "MockGstHandlerControl.h"
 #include "MockGstUtils.h"
-#include "PlayerCCManager.h"
+#include "FakePlayerCCManager.h"
 #include <gst/gstplugin.h>
 #include <gst/gstpluginfeature.h>
-
-namespace
-{
-int gInvalidateHandleCount = 0;
-
-class TestPlayerCCManager : public PlayerCCManagerBase
-{
-public:
-	int GetId() override { return 0; }
-	void Release(int) override {}
-	void InvalidateHandle() override { ++gInvalidateHandleCount; }
-	int SetStatus(bool) override { return 0; }
-	int SetTrack(const std::string &, CCFormat) override { return 0; }
-	int SetStyle(const std::string &) override { return 0; }
-	void SetTrickplayStatus(bool) override {}
-	void SetParentalControlStatus(bool) override {}
-	bool IsOOBCCRenderingSupported() override { return false; }
-	void StartRendering() override {}
-	void StopRendering() override {}
-	int SetDigitalChannel(unsigned int) override { return 0; }
-	int SetAnalogChannel(unsigned int) override { return 0; }
-	void ResetState() override {}
-};
-}
-
-int PlayerCCManagerBase::SetStatus(bool) { return 0; }
-int PlayerCCManagerBase::SetTrack(const std::string &, const CCFormat) { return 0; }
-int PlayerCCManagerBase::SetStyle(const std::string &) { return 0; }
-void PlayerCCManagerBase::SetTrickplayStatus(bool) {}
-void PlayerCCManagerBase::SetParentalControlStatus(bool) {}
-bool PlayerCCManagerBase::IsOOBCCRenderingSupported() { return false; }
-void PlayerCCManagerBase::ResetState() {}
-
-PlayerCCManagerBase *PlayerCCManager::GetInstance()
-{
-	static TestPlayerCCManager manager;
-	return &manager;
-}
 
 using ::testing::NiceMock;
 using ::testing::StrictMock;
@@ -413,11 +375,11 @@ TEST_F(InterfacePlayerTests, TearDownStreamTest_misc)
 
 TEST_F(InterfacePlayerTests, TearDownStream_InvalidatesCCHandle)
 {
-	gInvalidateHandleCount = 0;
+	FakePlayerCCManager::ResetInvalidateHandleCount();
 
 	mInterfaceGstPlayer->TearDownStream(eGST_MEDIATYPE_SUBTITLE);
 
-	EXPECT_EQ(gInvalidateHandleCount, 1);
+	EXPECT_EQ(FakePlayerCCManager::GetInvalidateHandleCount(), 1);
 }
 
 TEST_F(InterfacePlayerTests, GstStopTestTrue)
