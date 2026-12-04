@@ -5750,7 +5750,7 @@ void PrivateInstanceAAMP::TuneHelper(TuneType tuneType, bool seekWhilePaused)
 		}
 		char initialCacheDetail[160];
 		snprintf(initialCacheDetail, sizeof(initialCacheDetail),
-			"tune_type=%d initial_buffer_s=%d rate=%d supported=%d enabled=%d",
+			"tune_type=%d initial_buffer_s=%d rate=%.3f supported=%d enabled=%d",
 			static_cast<int>(tuneType), initialBufferSeconds, rate,
 			initialCachingSupported, initialCachingSupported);
 		PILogTuneProfileEvent("aamp_initial_cache_decision", initialCacheDetail);
