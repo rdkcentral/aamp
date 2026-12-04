@@ -726,6 +726,7 @@ bool ContentProtectionFirebolt::OpenDrmSession(std::string& clientId, std::strin
 			.openDrmSession(clientId, appId, convertStringToKeySystem(keySystem),
 					licenseRequest, initData);
 	}();
+	PILogTuneProfileEvent("license_backend_response", "api=openDrmSession");
 	if (drmSession)
 	{
 		MW_LOG_WARN("DRM session opened successfully with sessionId: '%s' with Response %s", drmSession->sessionId.c_str(), drmSession->openSessionResponse.c_str());
@@ -771,6 +772,7 @@ bool ContentProtectionFirebolt::UpdateDrmSession(int64_t sessionId, int32_t &err
 			.updateDrmSession(std::to_string(sessionId),
 					licenseRequest, initData);
 	}();
+	PILogTuneProfileEvent("license_backend_response", "api=updateDrmSession");
 	if(drmSession)
 	{
 		MW_LOG_INFO("DRM session updated successfully for sessionId: %" PRId64 " with Response %s", sessionId, drmSession.value().c_str());

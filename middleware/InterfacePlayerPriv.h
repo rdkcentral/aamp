@@ -136,10 +136,11 @@ struct gst_media_stream
 	bool firstBufferProcessed; /**< Indicates if the first buffer is processed in this stream */
 	GstPad *demuxPad;                  /**< Demux src pad >*/
 	gulong demuxProbeId;       /**< Demux pad probe ID >*/
+	std::atomic<gulong> tuneTraceProbeId; /**< Tune profiling probe for first CAPS and buffer >*/
 
 	gst_media_stream() : sinkbin(NULL), source(NULL), format(GST_FORMAT_INVALID),
 	pendingSeek(false), resetPosition(false),
-	bufferUnderrun(false), eosReached(false), sourceConfigured(false), sourceLock(PTHREAD_MUTEX_INITIALIZER), timeScale(1), trackId(-1), firstBufferProcessed(false), demuxPad(NULL), demuxProbeId(0)
+	bufferUnderrun(false), eosReached(false), sourceConfigured(false), sourceLock(PTHREAD_MUTEX_INITIALIZER), timeScale(1), trackId(-1), firstBufferProcessed(false), demuxPad(NULL), demuxProbeId(0), tuneTraceProbeId(0)
 	{
 	}
 

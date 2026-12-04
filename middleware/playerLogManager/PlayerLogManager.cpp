@@ -1038,6 +1038,27 @@ bool PIIsTuneProfileActive()
 	return gActiveTuneProfileCount.load(std::memory_order_acquire) > 0;
 }
 
+void PILogTuneProfileEvent(const char* event, const char* detail)
+{
+	if (!event)
+	{
+		return;
+	}
+
+	TuneProfileData& d = Data();
+	long long elapsedNs = 0;
+	{
+		std::lock_guard<std::mutex> lock(d.mutex);
+		if (!PIIsTuneProfileActive() || d.windowStartNs == 0)
+		{
+			return;
+		}
+		elapsedNs = NowNs() - d.windowStartNs;
+	}
+	MW_LOG_MIL("PI_PERF MILESTONE event=%s tune_ms=%.2f thread=%zx detail=%s",
+		event, ToMs(elapsedNs), GetPlayerPrintableThreadID(), detail ? detail : "");
+}
+
 static std::atomic<bool>& ProfileAlwaysOnFlag()
 {
 	static std::atomic<bool> alwaysOn([]()

@@ -51,6 +51,8 @@ void PISetProfileAlwaysOn(bool alwaysOn);
 void PITuneProfileBegin(const char* label);
 /** @brief Closes the window opened by PITuneProfileBegin() at the application's tune-end marker. */
 void PITuneProfileEnd(const char* result);
+/** @brief Logs a tune-relative event while a tune profile window is active. */
+void PILogTuneProfileEvent(const char* event, const char* detail = "");
 
 /**
  * @brief Handle for one measured middleware scope, see PIProfileScopeEnter().

@@ -272,6 +272,7 @@ void InterfacePlayerRDK::ConfigurePipeline(int format, int audioFormat, int auxF
 #ifdef ENABLE_RDKPERF
 	interfacePlayerPriv->gstPrivateContext->StartConfigureToFirstFrameProfile();
 #endif
+	PILogTuneProfileEvent("pipeline_configure_begin", pipelineName ? pipelineName : "unnamed");
 	PI_PLAYER_PROFILE_SCOPE("configure_pipeline");
 	{
 		/* Don't let a new tune start reconfiguring this shared pipeline object while a prior
@@ -597,6 +598,8 @@ static void GstPlayer_OnFirstVideoFrameCallback(GstElement* object, guint arg0, 
 {
 	InterfacePlayerPriv* privatePlayer = pInterfacePlayerRDK->GetPrivatePlayer();
 	HANDLER_CONTROL_HELPER_CALLBACK_VOID();
+	PILogTuneProfileEvent("gst_decoder_first_video_frame_callback",
+		GST_OBJECT_NAME(object) ? GST_OBJECT_NAME(object) : "unknown");
 	privatePlayer->gstPrivateContext->firstVideoFrameReceived = true;
 	pInterfacePlayerRDK->NotifyFirstFrame(eGST_MEDIATYPE_VIDEO);
 
@@ -623,6 +626,8 @@ static void GstPlayer_OnAudioFirstFrameAudDecoder(GstElement* object, guint arg0
 {
 	InterfacePlayerPriv* privatePlayer = pInterfacePlayerRDK->GetPrivatePlayer();
 	HANDLER_CONTROL_HELPER_CALLBACK_VOID();
+	PILogTuneProfileEvent("gst_decoder_first_audio_frame_callback",
+		GST_OBJECT_NAME(object) ? GST_OBJECT_NAME(object) : "unknown");
 	privatePlayer->gstPrivateContext->firstAudioFrameReceived = true;
 	pInterfacePlayerRDK->NotifyFirstFrame(eGST_MEDIATYPE_AUDIO);
 }
@@ -1088,6 +1093,10 @@ void InterfacePlayerRDK::RemoveProbe(int type)
 {
 	GstMediaType mediaType = static_cast<GstMediaType>(type);
 	gst_media_stream *stream = &interfacePlayerPriv->gstPrivateContext->stream[mediaType];
+	if (stream->tuneTraceProbeId.load() && stream->demuxPad)
+	{
+		gst_pad_remove_probe(stream->demuxPad, stream->tuneTraceProbeId.exchange(0));
+	}
 	if (stream->demuxProbeId && stream->demuxPad)
 	{
 		MW_LOG_WARN("InterfacePlayerRDK: Removing probe for media type %d, probe id %lu", mediaType, stream->demuxProbeId);
@@ -2085,6 +2094,81 @@ static GstPadProbeReturn InterfacePlayerRDK_DemuxPadProbeCallback(GstPad * pad, 
 	}
 	return GST_PAD_PROBE_OK;
 }
+
+struct GstTuneTraceProbeData
+{
+	InterfacePlayerRDK* player;
+	gst_media_stream* stream;
+	int mediaType;
+	bool capsLogged;
+	bool bufferLogged;
+};
+
+static void GstTuneTraceProbeDataDestroy(gpointer data)
+{
+	delete static_cast<GstTuneTraceProbeData*>(data);
+}
+
+static GstPadProbeReturn GstTuneTraceProbeCallback(GstPad* pad, GstPadProbeInfo* info, gpointer data)
+{
+	auto* trace = static_cast<GstTuneTraceProbeData*>(data);
+	if (!trace || !trace->player)
+	{
+		return GST_PAD_PROBE_REMOVE;
+	}
+
+	const auto* privatePlayer = trace->player->GetPrivatePlayer();
+	auto* gstContext = privatePlayer ? privatePlayer->gstPrivateContext : nullptr;
+	if (!gstContext || !gstContext->IsConfigureToFirstFrameProfileActive())
+	{
+		return GST_PAD_PROBE_OK;
+	}
+
+	if ((info->type & GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM) && !trace->capsLogged)
+	{
+		GstEvent* event = GST_PAD_PROBE_INFO_EVENT(info);
+		if (event && GST_EVENT_TYPE(event) == GST_EVENT_CAPS)
+		{
+			GstCaps* caps = nullptr;
+			gst_event_parse_caps(event, &caps);
+			gchar* capsText = caps ? gst_caps_to_string(caps) : nullptr;
+			char detail[512];
+			snprintf(detail, sizeof(detail), "media=%s pad=%s caps=%s",
+				gstGetMediaTypeName(static_cast<GstMediaType>(trace->mediaType)),
+				GST_PAD_NAME(pad) ? GST_PAD_NAME(pad) : "unknown",
+				capsText ? capsText : "unknown");
+			PILogTuneProfileEvent("gst_demux_first_caps", detail);
+			g_free(capsText);
+			trace->capsLogged = true;
+		}
+	}
+
+	if ((info->type & GST_PAD_PROBE_TYPE_BUFFER) && !trace->bufferLogged)
+	{
+		GstBuffer* buffer = GST_PAD_PROBE_INFO_BUFFER(info);
+		if (buffer)
+		{
+			char detail[256];
+			snprintf(detail, sizeof(detail),
+				"media=%s pad=%s size=%" G_GSIZE_FORMAT " pts_ms=%" G_GUINT64_FORMAT " dts_ms=%" G_GUINT64_FORMAT,
+				gstGetMediaTypeName(static_cast<GstMediaType>(trace->mediaType)),
+				GST_PAD_NAME(pad) ? GST_PAD_NAME(pad) : "unknown",
+				gst_buffer_get_size(buffer),
+				GST_BUFFER_PTS_IS_VALID(buffer) ? GST_BUFFER_PTS(buffer) / GST_MSECOND : G_MAXUINT64,
+				GST_BUFFER_DTS_IS_VALID(buffer) ? GST_BUFFER_DTS(buffer) / GST_MSECOND : G_MAXUINT64);
+			PILogTuneProfileEvent("gst_demux_first_buffer", detail);
+			trace->bufferLogged = true;
+		}
+	}
+
+	if (trace->capsLogged && trace->bufferLogged)
+	{
+		trace->stream->tuneTraceProbeId.store(0);
+		return GST_PAD_PROBE_REMOVE;
+	}
+	return GST_PAD_PROBE_OK;
+}
+
 static GstPadProbeReturn InterfacePlayerRDK_DemuxPadProbeCallbackAny(GstPad *pad, GstPadProbeInfo *info, void *_this)
 {
 	GstPadProbeReturn rtn = GST_PAD_PROBE_OK;
@@ -2136,6 +2220,18 @@ static void GstPlayer_OnDemuxPadAddedCb(GstElement* demux, GstPad* newPad, void*
 																	 (GstPadProbeCallback)InterfacePlayerRDK_DemuxPadProbeCallbackAny,
 																	 pInterfacePlayerRDK,
 																	 NULL);
+							if (privatePlayer->gstPrivateContext->IsConfigureToFirstFrameProfileActive())
+							{
+								auto* traceData = new GstTuneTraceProbeData{pInterfacePlayerRDK, stream, i, false, false};
+								stream->tuneTraceProbeId = gst_pad_add_probe(newPad,
+									static_cast<GstPadProbeType>(GST_PAD_PROBE_TYPE_BUFFER | GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM),
+									GstTuneTraceProbeCallback, traceData, GstTuneTraceProbeDataDestroy);
+								if (!stream->tuneTraceProbeId)
+								{
+									delete traceData;
+									MW_LOG_WARN("Unable to add tune trace probe for media type %d", i);
+								}
+							}
 							MW_LOG_WARN("Added probe to qtdemux type[%d] src pad: %s", i, GST_PAD_NAME(newPad));
 						}
 						else
@@ -4182,6 +4278,10 @@ void InterfacePlayerRDK::TearDownCallback(std::function<void(bool, int)> callbac
 void InterfacePlayerRDK::NotifyFirstFrame(int mediaType)
 {
 	PI_PROFILE_SCOPE("InterfacePlayerRDK::NotifyFirstFrame");
+	char firstFrameDetail[96];
+	snprintf(firstFrameDetail, sizeof(firstFrameDetail), "media=%s",
+		gstGetMediaTypeName(static_cast<GstMediaType>(mediaType)));
+	PILogTuneProfileEvent("middleware_first_frame_notification", firstFrameDetail);
 	bool notifyFirstBuffer = false;
 	bool audioOnly = false;
 	bool requireFirstVideoFrameDisplay = false;
@@ -4736,6 +4836,7 @@ static gboolean bus_message(GstBus * bus, GstMessage * msg, InterfacePlayerRDK *
 
 						if(privatePlayer->gstPrivateContext->usingRialtoSink)
 						{
+							PILogTuneProfileEvent("rialto_sink_playing_first_frame_proxy", "not_a_frame_callback");
 							privatePlayer->gstPrivateContext->firstVideoFrameReceived = true;
 							pInterfacePlayerRDK->NotifyFirstFrame(eGST_MEDIATYPE_VIDEO);
 						}
@@ -4772,6 +4873,7 @@ static gboolean bus_message(GstBus * bus, GstMessage * msg, InterfacePlayerRDK *
 					}
 					if(privatePlayer->gstPrivateContext->usingRialtoSink)
 					{
+						PILogTuneProfileEvent("rialto_sink_playing_first_frame_proxy", "not_a_frame_callback");
 						privatePlayer->gstPrivateContext->firstVideoFrameReceived = true;
 						privatePlayer->gstPrivateContext->firstAudioFrameReceived = true;
 						pInterfacePlayerRDK->NotifyFirstFrame(eGST_MEDIATYPE_VIDEO);
@@ -5284,12 +5386,30 @@ static GstBusSyncReply bus_sync_handler(GstBus * bus, GstMessage * msg, Interfac
 	switch(GST_MESSAGE_TYPE(msg))
 	{
 		case GST_MESSAGE_STATE_CHANGED:
-			GstState old_state, new_state;
-			gst_message_parse_state_changed(msg, &old_state, &new_state, NULL);
+		{
+			GstState old_state, new_state, pending_state;
+			gst_message_parse_state_changed(msg, &old_state, &new_state, &pending_state);
 
 			if (GST_MESSAGE_SRC(msg) == GST_OBJECT(privatePlayer->gstPrivateContext->pipeline))
 			{
 				privatePlayer->gstPrivateContext->pipelineState = new_state;
+			}
+			const gchar* sourceName = GST_OBJECT_NAME(msg->src);
+			const bool isPipeline = GST_MESSAGE_SRC(msg) == GST_OBJECT(privatePlayer->gstPrivateContext->pipeline);
+			const bool isRialtoSink = sourceName &&
+				(gst_StartsWith(sourceName, "rialtomsevideosink") || gst_StartsWith(sourceName, "rialtomseaudiosink"));
+			if (isPipeline || isRialtoSink)
+			{
+				char stateDetail[256];
+				snprintf(stateDetail, sizeof(stateDetail), "src=%s old=%s new=%s pending=%s",
+					sourceName ? sourceName : "unknown",
+					gst_element_state_get_name(old_state),
+					gst_element_state_get_name(new_state),
+					gst_element_state_get_name(pending_state));
+				const char* event = isPipeline && old_state == GST_STATE_READY && new_state == GST_STATE_PAUSED
+					? "gst_pipeline_preroll_state"
+					: isPipeline ? "gst_pipeline_state_changed" : "gst_rialto_sink_state_changed";
+				PILogTuneProfileEvent(event, stateDetail);
 			}
 			/* Moved the below code block from bus_message() async handler to bus_sync_handler()
 			 * to avoid a timing case crash when accessing wrong video_sink element after it got deleted during pipeline reconfigure on codec change in mid of playback.
@@ -5422,6 +5542,7 @@ static GstBusSyncReply bus_sync_handler(GstBus * bus, GstMessage * msg, Interfac
 				}
 			}
 			break;
+		}
 
 		case GST_MESSAGE_NEED_CONTEXT:
 
@@ -5439,6 +5560,8 @@ static GstBusSyncReply bus_sync_handler(GstBus * bus, GstMessage * msg, Interfac
 			break;
 		case GST_MESSAGE_ASYNC_DONE:
 
+			PILogTuneProfileEvent("gst_async_done",
+				GST_OBJECT_NAME(msg->src) ? GST_OBJECT_NAME(msg->src) : "unknown");
 			MW_LOG_INFO("Received GST_MESSAGE_ASYNC_DONE message");
 			if (privatePlayer->gstPrivateContext->buffering_in_progress)
 			{
@@ -5446,6 +5569,19 @@ static GstBusSyncReply bus_sync_handler(GstBus * bus, GstMessage * msg, Interfac
 			}
 
 			break;
+
+		case GST_MESSAGE_ELEMENT:
+		{
+			const gchar* sourceName = GST_OBJECT_NAME(msg->src);
+			const GstStructure* structure = gst_message_get_structure(msg);
+			if (sourceName &&
+				(gst_StartsWith(sourceName, "rialtomsevideosink") || gst_StartsWith(sourceName, "rialtomseaudiosink")))
+			{
+				PILogTuneProfileEvent("gst_rialto_element_message",
+					structure ? gst_structure_get_name(structure) : "no_structure");
+			}
+			break;
+		}
 
 		case GST_MESSAGE_STREAM_STATUS:
 
