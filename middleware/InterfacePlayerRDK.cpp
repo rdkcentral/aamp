@@ -522,7 +522,10 @@ void InterfacePlayerRDK::ConfigurePipeline(int format, int audioFormat, int auxF
 		}
 	}
 	/* If buffering is enabled, set the pipeline in Paused state, once sufficient content has been buffered the pipeline will be set to GST_STATE_PLAYING */
-	else if (interfacePlayerPriv->gstPrivateContext->buffering_enabled && format != GST_FORMAT_INVALID && GST_NORMAL_PLAY_RATE == interfacePlayerPriv->gstPrivateContext->rate)
+	/* Rialto video decoder does not expose "queued_frames", so the PAUSED prebuffer stage never waits for frames and only adds an extra
+	 * PAUSED -> ASYNC_DONE -> timer -> PLAYING round trip. Request PLAYING directly; sinks preroll and start on their own. */
+	else if (interfacePlayerPriv->gstPrivateContext->buffering_enabled && !interfacePlayerPriv->gstPrivateContext->usingRialtoSink &&
+			 format != GST_FORMAT_INVALID && GST_NORMAL_PLAY_RATE == interfacePlayerPriv->gstPrivateContext->rate)
 	{
 		MW_LOG_INFO("Setting state to GST_STATE_PAUSED, target state to GST_STATE_PLAYING");
 		char bufferingConfig[128];
@@ -544,7 +547,9 @@ void InterfacePlayerRDK::ConfigurePipeline(int format, int audioFormat, int auxF
 	else
 	{
 		MW_LOG_INFO("Setting state to GST_STATE_PLAYING");
-		PILogTuneProfileEvent("gst_pipeline_state_request", "target=PLAYING reason=normal");
+		PILogTuneProfileEvent("gst_pipeline_state_request",
+			interfacePlayerPriv->gstPrivateContext->usingRialtoSink && interfacePlayerPriv->gstPrivateContext->buffering_enabled ?
+			"target=PLAYING reason=rialto_skip_prebuffer" : "target=PLAYING reason=normal");
 		if (SetStateWithWarnings(interfacePlayerPriv->gstPrivateContext->pipeline, GST_STATE_PLAYING, PI_PLAYER_PROFILE_ACTIVE()) == GST_STATE_CHANGE_FAILURE)
 		{
 			MW_LOG_ERR("InterfacePlayerRDK: GST_STATE_PLAYING failed");
