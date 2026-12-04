@@ -2491,6 +2491,19 @@ TEST_F(PrivAampTests,TeardownStreamTest)
 	p_aamp->TeardownStream(newTune);
 }
 
+/**
+ * @brief A retune skips CC Release, so the cached CC sink handle must be invalidated instead
+ */
+TEST_F(PrivAampTests,TuneHelperRetune_InvalidatesCCHandle)
+{
+	p_aamp->streamerIsActive = true;
+	p_aamp->mbPlayEnabled = true;
+
+	EXPECT_CALL(*g_mockPlayerCCManager, Release(_)).Times(0);
+	EXPECT_CALL(*g_mockPlayerCCManager, InvalidateHandle()).Times(1);
+	p_aamp->TuneHelper(eTUNETYPE_RETUNE, false);
+}
+
 TEST_F(PrivAampTests,TeardownStreamTest_1)
 {
 	p_aamp->TeardownStream(false);
