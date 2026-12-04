@@ -29,7 +29,7 @@ AampTsbMetaData::AampTsbMetaData(const AampTime& position)
 
 AampTime AampTsbMetaData::GetPosition() const
 {
-	AampTime position;
+	AampTime position = mPosition;
 	if (g_mockAampTsbMetaData)
 	{
 		position = g_mockAampTsbMetaData->GetPosition();
@@ -39,6 +39,7 @@ AampTime AampTsbMetaData::GetPosition() const
 
 void AampTsbMetaData::SetPosition(const AampTime& position)
 {
+	mPosition = position;
 	if (g_mockAampTsbMetaData)
 	{
 		g_mockAampTsbMetaData->SetPosition(position);
