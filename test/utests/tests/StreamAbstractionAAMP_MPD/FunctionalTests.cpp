@@ -843,10 +843,74 @@ protected:
 		{
 			return ResolveAdaptationSetForTrack(pMediaStreamContext, period);
 		}
+
+		/**
+		 * @brief Test-only helpers for TsbReader() tests.
+		 */
+		void CallTsbReader()
+		{
+			TsbReader();
+		}
+
+		void SetTuneTypeForTest(TuneType tuneType)
+		{
+			mTuneType = tuneType;
+		}
+
+		void SetAbortTsbReaderForTest(bool abort)
+		{
+			abortTsbReader = abort;
+		}
 	};
 
 	PrivateInstanceAAMP *mPrivateInstanceAAMP;
 	TestableStreamAbstractionAAMP_MPD *mStreamAbstractionAAMP_MPD;
+
+	/**
+	 * @brief Run TsbReader() against a video and an audio reader, bounded by a call budget.
+	 *
+	 * Every reader lookup spends budget; once it is spent the reader loop is aborted, so a
+	 * loop that fails to exit on its own ends the test instead of hanging it.
+	 *
+	 * @param[in] videoReader Reader returned for the video track
+	 * @param[in] audioReader Reader returned for the audio track
+	 * @retval true if TsbReader() exited by itself, false if the budget had to abort it
+	 */
+	bool RunTsbReaderBounded(const std::shared_ptr<AampTsbReader> &videoReader, const std::shared_ptr<AampTsbReader> &audioReader)
+	{
+		constexpr int kReaderLookupBudget = 100;
+		int lookups = 0;
+		bool budgetSpent = false;
+		auto boundedLookup = [this, &lookups, &budgetSpent](const std::shared_ptr<AampTsbReader> &reader)
+		{
+			return [this, &lookups, &budgetSpent, reader](AampMediaType)
+			{
+				if (++lookups > kReaderLookupBudget)
+				{
+					budgetSpent = true;
+					mStreamAbstractionAAMP_MPD->SetAbortTsbReaderForTest(true);
+				}
+				return reader;
+			};
+		};
+
+		// A track with room in its cache never waits for an injection, so nothing blocks in real time
+		for (int mediaType = eMEDIATYPE_VIDEO; mediaType <= eMEDIATYPE_AUDIO; mediaType++)
+		{
+			mStreamAbstractionAAMP_MPD->GetMediaStreamContextForTest(mediaType)->SetCachedFragmentSize(3);
+		}
+		EXPECT_CALL(*g_mockPrivateInstanceAAMP, GetTSBSessionManager()).WillRepeatedly(Return(g_mockTSBSessionManager.get()));
+		EXPECT_CALL(*g_mockPrivateInstanceAAMP, GetState()).WillRepeatedly(Return(eSTATE_PLAYING));
+		EXPECT_CALL(*g_mockTSBSessionManager, GetTsbReader(eMEDIATYPE_VIDEO)).WillRepeatedly(boundedLookup(videoReader));
+		EXPECT_CALL(*g_mockTSBSessionManager, GetTsbReader(eMEDIATYPE_AUDIO)).WillRepeatedly(boundedLookup(audioReader));
+
+		mStreamAbstractionAAMP_MPD->CallTsbReader();
+
+		// The expectations capture locals of this function; clear them before returning
+		testing::Mock::VerifyAndClearExpectations(g_mockTSBSessionManager.get());
+		testing::Mock::VerifyAndClearExpectations(g_mockPrivateInstanceAAMP.get());
+		return !budgetSpent;
+	}
 
 	void SetUp() override
 	{
@@ -4774,6 +4838,58 @@ TEST_F(StreamAbstractionAAMP_MPDTest, Stop_NotifiesVideoTsbWaiters)
 
 	// Execute Stop() - this should trigger NotifyVideoTsbWaiters for the TSB reader thread
 	mStreamAbstractionAAMP_MPD->Stop(false);
+}
+
+/**
+ * @brief The TSB reader leaves for the live edge once every enabled reader is at EOS.
+ *
+ * Oracle: seeking to live at normal rate, with only the video reader enabled and at EOS,
+ * TsbReader() exits and hands over to the FetcherLoop. A reader that Init() did not enable
+ * never gates the exit.
+ */
+TEST_F(StreamAbstractionAAMP_MPDTest, TsbReader_SeekToLiveWithOnlyVideoReaderEnabled_ExitsWhenVideoReaderAtEos)
+{
+	std::shared_ptr<AampTsbDataManager> dataMgr;
+	auto videoReader = std::make_shared<AampTsbReader>(mPrivateInstanceAAMP, dataMgr, eMEDIATYPE_VIDEO, "sessionId");
+	auto audioReader = std::make_shared<AampTsbReader>(mPrivateInstanceAAMP, dataMgr, eMEDIATYPE_AUDIO, "sessionId");
+	videoReader->mTrackEnabled = true;
+	videoReader->mEosReached = true;
+	audioReader->mTrackEnabled = false;
+	audioReader->mEosReached = false;
+
+	mPrivateInstanceAAMP->rate = AAMP_NORMAL_PLAY_RATE;
+	mStreamAbstractionAAMP_MPD->SetupMediaStreamContexts(2);
+	mStreamAbstractionAAMP_MPD->SetTuneTypeForTest(eTUNETYPE_SEEKTOLIVE);
+	mStreamAbstractionAAMP_MPD->SetAbortTsbReaderForTest(false);
+
+	EXPECT_TRUE(RunTsbReaderBounded(videoReader, audioReader)) << "TsbReader did not exit by itself";
+}
+
+/**
+ * @brief At a trick rate a reader at EOS marks its track and the TSB reader exits.
+ *
+ * Oracle: with only the video reader enabled and at EOS, video's eosReached is set and
+ * TsbReader() exits. Only enabled readers are marked: audio is also at EOS but not
+ * enabled, so its eosReached stays clear although the collector's active tracks hold audio.
+ */
+TEST_F(StreamAbstractionAAMP_MPDTest, TsbReader_TrickRateVideoReaderAtEos_MarksOnlyEnabledReaderAndExits)
+{
+	std::shared_ptr<AampTsbDataManager> dataMgr;
+	auto videoReader = std::make_shared<AampTsbReader>(mPrivateInstanceAAMP, dataMgr, eMEDIATYPE_VIDEO, "sessionId");
+	auto audioReader = std::make_shared<AampTsbReader>(mPrivateInstanceAAMP, dataMgr, eMEDIATYPE_AUDIO, "sessionId");
+	videoReader->mTrackEnabled = true;
+	videoReader->mEosReached = true;
+	audioReader->mTrackEnabled = false;
+	audioReader->mEosReached = true;
+
+	mPrivateInstanceAAMP->rate = AAMP_NORMAL_PLAY_RATE * 4;
+	mStreamAbstractionAAMP_MPD->SetupMediaStreamContexts(2);
+	mStreamAbstractionAAMP_MPD->SetTuneTypeForTest(eTUNETYPE_NEW_NORMAL);
+	mStreamAbstractionAAMP_MPD->SetAbortTsbReaderForTest(false);
+
+	EXPECT_TRUE(RunTsbReaderBounded(videoReader, audioReader)) << "TsbReader did not exit by itself";
+	EXPECT_TRUE(mStreamAbstractionAAMP_MPD->GetMediaStreamContextForTest(eMEDIATYPE_VIDEO)->eosReached);
+	EXPECT_FALSE(mStreamAbstractionAAMP_MPD->GetMediaStreamContextForTest(eMEDIATYPE_AUDIO)->eosReached);
 }
 
 TEST_F(StreamAbstractionAAMP_MPDTest, SendAdReservationEvent_NoTSB)
