@@ -456,10 +456,16 @@ bool ContentProtectionFirebolt::AcquireLicenseOpenOrUpdate( std::string clientId
 					{
 						++retryCount;
 						MW_LOG_WARN("ContentProtection license request failed, response for %s : statusCode: %d, reasonCode: %d, so retrying with delay %d, retry count : %u", apiName, *statusCode, *reasonCode, sleepTime, retryCount );
+						char retryDetail[160];
+						snprintf(retryDetail, sizeof(retryDetail),
+							"api=%s attempt=%u status=%d reason=%d backoff_ms=%d",
+							apiName, retryCount, *statusCode, *reasonCode, sleepTime);
+						PILogTuneProfileEvent("license_retry_scheduled", retryDetail);
 						{
 							PI_PROFILE_SCOPE("ContentProtectionFirebolt::retry_backoff");
 							ms_sleep(sleepTime);
 						}
+						PILogTuneProfileEvent("license_retry_backoff_complete", retryDetail);
 					}
 					else
 					{
@@ -716,6 +722,7 @@ bool ContentProtectionFirebolt::OpenDrmSession(std::string& clientId, std::strin
 	// Check if the system is active before proceeding
 	if (!IsActive()) {
 		MW_LOG_ERR("Firebolt is not active (or) channel couldn't be opened");
+		PILogTuneProfileEvent("license_backend_skipped", "api=openDrmSession reason=firebolt_inactive");
 		return false; // Return false if system is not active
 	}
 //	Firebolt::ContentProtection::DRMSession drmSession;
@@ -726,7 +733,6 @@ bool ContentProtectionFirebolt::OpenDrmSession(std::string& clientId, std::strin
 			.openDrmSession(clientId, appId, convertStringToKeySystem(keySystem),
 					licenseRequest, initData);
 	}();
-	PILogTuneProfileEvent("license_backend_response", "api=openDrmSession");
 	if (drmSession)
 	{
 		MW_LOG_WARN("DRM session opened successfully with sessionId: '%s' with Response %s", drmSession->sessionId.c_str(), drmSession->openSessionResponse.c_str());
@@ -754,6 +760,11 @@ bool ContentProtectionFirebolt::OpenDrmSession(std::string& clientId, std::strin
 		  errorCode =  static_cast<int>(drmSession.error());
 		  MW_LOG_ERR("openDrmSession: Firebolt Error: \"%d\"", errorCode);
 	}
+	char responseDetail[128];
+	snprintf(responseDetail, sizeof(responseDetail),
+		"api=openDrmSession result=%s response=%s error=%d",
+		ret ? "success" : "failure", drmSession ? "present" : "absent", ret ? 0 : errorCode);
+	PILogTuneProfileEvent("license_backend_response", responseDetail);
 	return ret;
 }
 bool ContentProtectionFirebolt::UpdateDrmSession(int64_t sessionId, int32_t &errorCode, std::string licenseRequest, std::string initData, std::string &response)
@@ -762,6 +773,7 @@ bool ContentProtectionFirebolt::UpdateDrmSession(int64_t sessionId, int32_t &err
 	// Check if the system is active before proceeding
 	if (!IsActive()) {
 		MW_LOG_ERR("Firebolt is not active (or) channel couldn't be opened");
+		PILogTuneProfileEvent("license_backend_skipped", "api=updateDrmSession reason=firebolt_inactive");
 		return false; // Return false if system is not active
 	}
 
@@ -772,7 +784,6 @@ bool ContentProtectionFirebolt::UpdateDrmSession(int64_t sessionId, int32_t &err
 			.updateDrmSession(std::to_string(sessionId),
 					licenseRequest, initData);
 	}();
-	PILogTuneProfileEvent("license_backend_response", "api=updateDrmSession");
 	if(drmSession)
 	{
 		MW_LOG_INFO("DRM session updated successfully for sessionId: %" PRId64 " with Response %s", sessionId, drmSession.value().c_str());
@@ -808,5 +819,10 @@ bool ContentProtectionFirebolt::UpdateDrmSession(int64_t sessionId, int32_t &err
 		errorCode =  static_cast<int>(drmSession.error());
 		MW_LOG_ERR("updateDrmSession: Firebolt Error: \"%d\"", errorCode);
 	}
+	char responseDetail[128];
+	snprintf(responseDetail, sizeof(responseDetail),
+		"api=updateDrmSession result=%s response=%s error=%d",
+		ret ? "success" : "failure", drmSession ? "present" : "absent", ret ? 0 : errorCode);
+	PILogTuneProfileEvent("license_backend_response", responseDetail);
 	return ret;
 }

@@ -310,6 +310,7 @@ int OCDMSessionAdapter::processDRMKey(DrmData* key, uint32_t timeout)
 	uint16_t keyMessageLength = 0;
 
 	OpenCDMError status = OpenCDMError::ERROR_NONE;
+	bool keyStatusReady = false;
 
 	if (key)
 	{
@@ -332,7 +333,6 @@ int OCDMSessionAdapter::processDRMKey(DrmData* key, uint32_t timeout)
 	}
 
 	if (status == OpenCDMError::ERROR_NONE) {
-		bool keyStatusReady;
 		{
 			PI_PROFILE_SCOPE("OCDMSessionAdapter::key_status_wait");
 			keyStatusReady = m_keyStatusReady.wait(timeout);
@@ -410,7 +410,14 @@ int OCDMSessionAdapter::processDRMKey(DrmData* key, uint32_t timeout)
 			m_eKeyState = KEY_ERROR;
 		}
 	}
+	const int keyStatusValue = static_cast<int>(m_keyStatus);
+	const int keyStateValue = static_cast<int>(m_eKeyState);
 	m_keyStatusWait.signal();
+	char keyStatusDetail[128];
+	snprintf(keyStatusDetail, sizeof(keyStatusDetail),
+		"update_status=%d key_status_ready=%d key_status=%d key_state=%d result=%d",
+		static_cast<int>(status), keyStatusReady, keyStatusValue, keyStateValue, retValue);
+	PILogTuneProfileEvent("ocdm_key_status_result", keyStatusDetail);
 	return retValue;
 }
 

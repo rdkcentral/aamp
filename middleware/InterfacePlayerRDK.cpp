@@ -206,6 +206,7 @@ bool InterfacePlayerRDK::IsPipelinePaused()
 void InterfacePlayerRDK::EnablePendingPlayState()
 {
 	interfacePlayerPriv->gstPrivateContext->pendingPlayState = true;
+	PILogTuneProfileEvent("fragment_cache_hold_begin", "pending_play=1 target=PLAYING");
 }
 
  /**
@@ -274,6 +275,12 @@ void InterfacePlayerRDK::ConfigurePipeline(int format, int audioFormat, int auxF
 #endif
 	PILogTuneProfileEvent("pipeline_configure_begin", pipelineName ? pipelineName : "unnamed");
 	PI_PLAYER_PROFILE_SCOPE("configure_pipeline");
+	for (int i = 0; i < GST_TRACK_COUNT; ++i)
+	{
+		gst_media_stream& stream = interfacePlayerPriv->gstPrivateContext->stream[i];
+		stream.tuneTraceNeedDataLogged.store(false);
+		stream.tuneTraceAppSrcFirstBufferLogged.store(false);
+	}
 	{
 		/* Don't let a new tune start reconfiguring this shared pipeline object while a prior
 		 * tune's TearDownStream() (on another thread) is still confirming resource release. */
@@ -371,6 +378,15 @@ void InterfacePlayerRDK::ConfigurePipeline(int format, int audioFormat, int auxF
 	{
 		interfacePlayerPriv->gstPrivateContext->rate = rate;
 	}
+	char startupConfig[320];
+	snprintf(startupConfig, sizeof(startupConfig),
+		"video_format=%d audio_format=%d aux_format=%d rate=%d rialto=%d pause_on_start=%d prebuffer_enabled=%d frames_to_queue=%d first_frame_required=%d",
+		format, audioFormat, auxFormat, interfacePlayerPriv->gstPrivateContext->rate,
+		interfacePlayerPriv->gstPrivateContext->usingRialtoSink,
+		interfacePlayerPriv->gstPrivateContext->pauseOnStartPlayback,
+		interfacePlayerPriv->gstPrivateContext->buffering_enabled,
+		m_gstConfigParam->framesToQueue, mFirstFrameRequired);
+	PILogTuneProfileEvent("pipeline_startup_config", startupConfig);
 
 	if (interfacePlayerPriv->gstPrivateContext->pipeline == NULL || interfacePlayerPriv->gstPrivateContext->bus == NULL)
 	{
@@ -497,6 +513,7 @@ void InterfacePlayerRDK::ConfigurePipeline(int format, int audioFormat, int auxF
 	if (interfacePlayerPriv->gstPrivateContext->pauseOnStartPlayback && GST_NORMAL_PLAY_RATE == interfacePlayerPriv->gstPrivateContext->rate)
 	{
 		MW_LOG_INFO("Setting state to GST_STATE_PAUSED - pause on playback enabled");
+		PILogTuneProfileEvent("gst_pipeline_state_request", "target=PAUSED reason=pause_on_start");
 		interfacePlayerPriv->gstPrivateContext->paused = true;
 		interfacePlayerPriv->gstPrivateContext->pendingPlayState = false;
 		if (SetStateWithWarnings(interfacePlayerPriv->gstPrivateContext->pipeline, GST_STATE_PAUSED, PI_PLAYER_PROFILE_ACTIVE()) == GST_STATE_CHANGE_FAILURE)
@@ -508,6 +525,11 @@ void InterfacePlayerRDK::ConfigurePipeline(int format, int audioFormat, int auxF
 	else if (interfacePlayerPriv->gstPrivateContext->buffering_enabled && format != GST_FORMAT_INVALID && GST_NORMAL_PLAY_RATE == interfacePlayerPriv->gstPrivateContext->rate)
 	{
 		MW_LOG_INFO("Setting state to GST_STATE_PAUSED, target state to GST_STATE_PLAYING");
+		char bufferingConfig[128];
+		snprintf(bufferingConfig, sizeof(bufferingConfig),
+			"target=PAUSED reason=gstreamer_prebuffering frames_to_queue=%d max_wait_ms=%d",
+			m_gstConfigParam->framesToQueue, DEFAULT_BUFFERING_MAX_MS);
+		PILogTuneProfileEvent("gst_pipeline_state_request", bufferingConfig);
 		interfacePlayerPriv->gstPrivateContext->buffering_target_state = GST_STATE_PLAYING;
 		interfacePlayerPriv->gstPrivateContext->buffering_in_progress = true;
 		interfacePlayerPriv->gstPrivateContext->buffering_timeout_cnt = DEFAULT_BUFFERING_MAX_CNT;
@@ -522,6 +544,7 @@ void InterfacePlayerRDK::ConfigurePipeline(int format, int audioFormat, int auxF
 	else
 	{
 		MW_LOG_INFO("Setting state to GST_STATE_PLAYING");
+		PILogTuneProfileEvent("gst_pipeline_state_request", "target=PLAYING reason=normal");
 		if (SetStateWithWarnings(interfacePlayerPriv->gstPrivateContext->pipeline, GST_STATE_PLAYING, PI_PLAYER_PROFILE_ACTIVE()) == GST_STATE_CHANGE_FAILURE)
 		{
 			MW_LOG_ERR("InterfacePlayerRDK: GST_STATE_PLAYING failed");
@@ -601,7 +624,7 @@ static void GstPlayer_OnFirstVideoFrameCallback(GstElement* object, guint arg0, 
 	PILogTuneProfileEvent("gst_decoder_first_video_frame_callback",
 		GST_OBJECT_NAME(object) ? GST_OBJECT_NAME(object) : "unknown");
 	privatePlayer->gstPrivateContext->firstVideoFrameReceived = true;
-	pInterfacePlayerRDK->NotifyFirstFrame(eGST_MEDIATYPE_VIDEO);
+	pInterfacePlayerRDK->NotifyFirstFrame(eGST_MEDIATYPE_VIDEO, "decoder_video_frame_callback");
 
 }
 
@@ -629,7 +652,7 @@ static void GstPlayer_OnAudioFirstFrameAudDecoder(GstElement* object, guint arg0
 	PILogTuneProfileEvent("gst_decoder_first_audio_frame_callback",
 		GST_OBJECT_NAME(object) ? GST_OBJECT_NAME(object) : "unknown");
 	privatePlayer->gstPrivateContext->firstAudioFrameReceived = true;
-	pInterfacePlayerRDK->NotifyFirstFrame(eGST_MEDIATYPE_AUDIO);
+	pInterfacePlayerRDK->NotifyFirstFrame(eGST_MEDIATYPE_AUDIO, "decoder_audio_frame_callback");
 }
 
 /**
@@ -1954,6 +1977,13 @@ static void gst_need_data(void *source, guint size, void *_this)
 		struct gst_media_stream *stream = &privatePlayer->gstPrivateContext->stream[mediaType];
 		if(stream)
 		{
+			if (PIIsTuneProfileActive() && !stream->tuneTraceNeedDataLogged.exchange(true))
+			{
+				char detail[96];
+				snprintf(detail, sizeof(detail), "media=%s requested_bytes=%u",
+					gstGetMediaTypeName(mediaType), size);
+				PILogTuneProfileEvent("gst_appsrc_first_need_data", detail);
+			}
 			int media = static_cast<int>(mediaType);
 			{
 				PI_PROFILE_CALLOUT("client_callback::NeedData");
@@ -2215,6 +2245,12 @@ static void GstPlayer_OnDemuxPadAddedCb(GstElement* demux, GstPad* newPad, void*
 						if (stream->demuxPad == NULL)
 						{
 							stream->demuxPad = newPad;
+							char padDetail[160];
+							snprintf(padDetail, sizeof(padDetail), "media=%s playbin=%s pad=%s",
+								gstGetMediaTypeName(static_cast<GstMediaType>(i)),
+								GST_OBJECT_NAME(parent) ? GST_OBJECT_NAME(parent) : "unknown",
+								GST_PAD_NAME(newPad) ? GST_PAD_NAME(newPad) : "unknown");
+							PILogTuneProfileEvent("gst_demux_pad_attached", padDetail);
 							stream->demuxProbeId = gst_pad_add_probe(newPad,
 																	 mask,
 																	 (GstPadProbeCallback)InterfacePlayerRDK_DemuxPadProbeCallbackAny,
@@ -3426,11 +3462,19 @@ void InterfacePlayerPriv::ForwardBuffersToAuxPipeline(GstBuffer *buffer, bool pa
 			return;
 		}
 		//MW_LOG_TRACE("Forward audio buffer to auxiliary pipeline!!");
+		gsize fwdBufferSize = gst_buffer_get_size(fwdBuffer);
 		GstFlowReturn ret = PI_PROFILE_GST_CALL("gst_app_src_push_buffer", gst_app_src_push_buffer(GST_APP_SRC(stream->source), fwdBuffer));
 		if (ret != GST_FLOW_OK)
 		{
 			MW_LOG_ERR("gst_app_src_push_buffer error: %d[%s] mediaType %d", ret, gst_flow_get_name (ret), (int)eGST_MEDIATYPE_AUX_AUDIO);
 			assert(false);
+		}
+		else if (PIIsTuneProfileActive() && !stream->tuneTraceAppSrcFirstBufferLogged.exchange(true))
+		{
+			char detail[96];
+			snprintf(detail, sizeof(detail), "media=aux_audio size=%" G_GSIZE_FORMAT,
+				fwdBufferSize);
+			PILogTuneProfileEvent("gst_appsrc_first_buffer_pushed", detail);
 		}
 	}
 }
@@ -3472,6 +3516,7 @@ bool InterfacePlayerRDK::SendHelper(int type, const void *ptr, size_t len, doubl
 
 	bool segmentEventSent = false;
 	bool isFirstBuffer = stream->resetPosition;
+	bool firstAppSrcPushSucceeded = false;
 	// Make sure source element is present before data is injected
 	// If format is FORMAT_INVALID, we don't know what we are doing here
 	pthread_mutex_lock(&stream->sourceLock);
@@ -3610,6 +3655,7 @@ bool InterfacePlayerRDK::SendHelper(int type, const void *ptr, size_t len, doubl
 							GstFlowReturn ret = PI_PROFILE_GST_CALL("gst_app_src_push_buffer", gst_app_src_push_buffer(GST_APP_SRC(stream->source),gstBuffer));
 							if( ret == GST_FLOW_OK )
 							{
+								firstAppSrcPushSucceeded = true;
 								stream->bufferUnderrun = false;
 								if( isFirstBuffer )
 								{
@@ -3659,6 +3705,10 @@ bool InterfacePlayerRDK::SendHelper(int type, const void *ptr, size_t len, doubl
 				{
 					stream->bufferUnderrun = false;
 				}
+				if (ret == GST_FLOW_OK)
+				{
+					firstAppSrcPushSucceeded = true;
+				}
 				
 				// PROFILE_BUCKET_FIRST_BUFFER after successful push of first gst buffer
 				if (isFirstBuffer == true && ret == GST_FLOW_OK)
@@ -3672,6 +3722,16 @@ bool InterfacePlayerRDK::SendHelper(int type, const void *ptr, size_t len, doubl
 	}
 	discontinuity = isFirstBuffer || discontinuity;
 	pthread_mutex_unlock(&stream->sourceLock);
+	if (firstAppSrcPushSucceeded && PIIsTuneProfileActive() &&
+		!stream->tuneTraceAppSrcFirstBufferLogged.exchange(true))
+	{
+		char detail[160];
+		snprintf(detail, sizeof(detail),
+				"media=%s size=%zu pts_s=%.3f dts_s=%.3f duration_ms=%" G_GUINT64_FORMAT " init=%d",
+				gstGetMediaTypeName(mediaType), len, fpts, fdts,
+				duration / GST_MSECOND, initFragment);
+		PILogTuneProfileEvent("gst_appsrc_first_buffer_pushed", detail);
+	}
 	if (isFirstBuffer)
 	{
 		if (!interfacePlayerPriv->gstPrivateContext->using_westerossink && !interfacePlayerPriv->gstPrivateContext->usingRialtoSink)
@@ -4275,12 +4335,16 @@ void InterfacePlayerRDK::TearDownCallback(std::function<void(bool, int)> callbac
 /**
  *  @brief Notify first Audio and Video frame through an idle function
  */
-void InterfacePlayerRDK::NotifyFirstFrame(int mediaType)
+void InterfacePlayerRDK::NotifyFirstFrame(int mediaType, const char* trigger)
 {
 	PI_PROFILE_SCOPE("InterfacePlayerRDK::NotifyFirstFrame");
-	char firstFrameDetail[96];
-	snprintf(firstFrameDetail, sizeof(firstFrameDetail), "media=%s",
-		gstGetMediaTypeName(static_cast<GstMediaType>(mediaType)));
+	char firstFrameDetail[192];
+	snprintf(firstFrameDetail, sizeof(firstFrameDetail),
+		"media=%s trigger=%s rialto=%d pipeline_state=%s",
+		gstGetMediaTypeName(static_cast<GstMediaType>(mediaType)),
+		trigger ? trigger : "unspecified",
+		interfacePlayerPriv->gstPrivateContext->usingRialtoSink,
+		gst_element_state_get_name(interfacePlayerPriv->gstPrivateContext->pipelineState));
 	PILogTuneProfileEvent("middleware_first_frame_notification", firstFrameDetail);
 	bool notifyFirstBuffer = false;
 	bool audioOnly = false;
@@ -4838,14 +4902,14 @@ static gboolean bus_message(GstBus * bus, GstMessage * msg, InterfacePlayerRDK *
 						{
 							PILogTuneProfileEvent("rialto_sink_playing_first_frame_proxy", "not_a_frame_callback");
 							privatePlayer->gstPrivateContext->firstVideoFrameReceived = true;
-							pInterfacePlayerRDK->NotifyFirstFrame(eGST_MEDIATYPE_VIDEO);
+							pInterfacePlayerRDK->NotifyFirstFrame(eGST_MEDIATYPE_VIDEO, "pause_on_start_preroll_step");
 						}
 					}
 					else
 					{
 						MW_LOG_WARN("%s property not present on video_sink", frame_step_on_preroll_prop);
 						privatePlayer->gstPrivateContext->firstVideoFrameReceived = true;
-						pInterfacePlayerRDK->NotifyFirstFrame(eGST_MEDIATYPE_VIDEO);
+						pInterfacePlayerRDK->NotifyFirstFrame(eGST_MEDIATYPE_VIDEO, "pause_on_start_no_step_property");
 					}
 				}
 				if(isPlaybinStateChangeEvent && new_state == GST_STATE_PLAYING)
@@ -4861,7 +4925,7 @@ static gboolean bus_message(GstBus * bus, GstMessage * msg, InterfacePlayerRDK *
 						{
 							MW_LOG_MIL("Audio only playback detected, hence notify first frame");
 							privatePlayer->gstPrivateContext->firstAudioFrameReceived = ret;
-							pInterfacePlayerRDK->NotifyFirstFrame(eGST_MEDIATYPE_AUDIO);
+							pInterfacePlayerRDK->NotifyFirstFrame(eGST_MEDIATYPE_AUDIO, "audio_only_sink_ready");
 						}
 					}
 					if(pInterfacePlayerRDK->m_gstConfigParam->media == eGST_MEDIAFORMAT_PROGRESSIVE)
@@ -4876,14 +4940,14 @@ static gboolean bus_message(GstBus * bus, GstMessage * msg, InterfacePlayerRDK *
 						PILogTuneProfileEvent("rialto_sink_playing_first_frame_proxy", "not_a_frame_callback");
 						privatePlayer->gstPrivateContext->firstVideoFrameReceived = true;
 						privatePlayer->gstPrivateContext->firstAudioFrameReceived = true;
-						pInterfacePlayerRDK->NotifyFirstFrame(eGST_MEDIATYPE_VIDEO);
+						pInterfacePlayerRDK->NotifyFirstFrame(eGST_MEDIATYPE_VIDEO, "rialto_pipeline_playing_proxy");
 					}
 					else if(privatePlayer->gstPrivateContext->firstTuneWithWesterosSinkOff && privatePlayer->socInterface->NotifyVideoFirstFrame())
 					{
 						privatePlayer->gstPrivateContext->firstTuneWithWesterosSinkOff = false;
 						privatePlayer->gstPrivateContext->firstVideoFrameReceived = true;
 						privatePlayer->gstPrivateContext->firstAudioFrameReceived = true;
-						pInterfacePlayerRDK->NotifyFirstFrame(eGST_MEDIATYPE_VIDEO);
+						pInterfacePlayerRDK->NotifyFirstFrame(eGST_MEDIATYPE_VIDEO, "westeros_first_play_proxy");
 					}
 					else if(privatePlayer->socInterface->IsSimulatorFirstFrame())
 					{
@@ -5224,6 +5288,13 @@ static gboolean buffering_timeout (gpointer data)
 			if (G_UNLIKELY(((mediaFormatRet != eGST_MEDIAFORMAT_DASH) && (mediaFormatRet != eGST_MEDIAFORMAT_PROGRESSIVE) && (mediaFormatRet != eGST_MEDIAFORMAT_HLS_MP4))
 						   && (privatePlayer->gstPrivateContext->buffering_timeout_cnt == 0) && (privatePlayer->gstPrivateContext->numberOfVideoBuffersSent > 0)))
 			{
+				char releaseDetail[160];
+				snprintf(releaseDetail, sizeof(releaseDetail),
+					"reason=max_wait_timeout action=retune timeout_ms=%d media=%d queued_frames=%d required_frames=%d video_buffers=%d",
+					DEFAULT_BUFFERING_MAX_MS,
+					mediaFormatRet, frames, pInterfacePlayerRDK->m_gstConfigParam->framesToQueue,
+					privatePlayer->gstPrivateContext->numberOfVideoBuffersSent);
+				PILogTuneProfileEvent("gst_preplay_buffering_release", releaseDetail);
 				MW_LOG_WARN("numberOfVideoBuffersSent %d frames %i", privatePlayer->gstPrivateContext->numberOfVideoBuffersSent, frames);
 				isBufferingTimeoutConditionMet = true;
 				privatePlayer->gstPrivateContext->buffering_in_progress = false;
@@ -5231,6 +5302,14 @@ static gboolean buffering_timeout (gpointer data)
 			}
 			else if (frames == -1 || frames >= pInterfacePlayerRDK->m_gstConfigParam->framesToQueue || privatePlayer->gstPrivateContext->buffering_timeout_cnt-- == 0)
 			{
+				const char* releaseReason = frames == -1 ? "queued_frames_unavailable" :
+					frames >= pInterfacePlayerRDK->m_gstConfigParam->framesToQueue ? "frame_threshold" : "max_wait_timeout";
+				char releaseDetail[192];
+				snprintf(releaseDetail, sizeof(releaseDetail),
+					"reason=%s action=set_target_state queued_frames=%d required_frames=%d video_buffers=%d",
+					releaseReason, frames, pInterfacePlayerRDK->m_gstConfigParam->framesToQueue,
+					privatePlayer->gstPrivateContext->numberOfVideoBuffersSent);
+				PILogTuneProfileEvent("gst_preplay_buffering_release", releaseDetail);
 				uint32_t original_buffering_timeout_cnt = privatePlayer->gstPrivateContext->buffering_timeout_cnt;
 				{
 					std::lock_guard<std::mutex> bufferingLock(privatePlayer->gstPrivateContext->bufferingTimeoutMutex);
@@ -5670,6 +5749,10 @@ void InterfacePlayerRDK::NotifyEOS()
 void InterfacePlayerRDK::NotifyFragmentCachingComplete()
 {
 	PI_PROFILE_SCOPE("InterfacePlayerRDK::NotifyFragmentCachingComplete");
+	if (interfacePlayerPriv->gstPrivateContext->pendingPlayState)
+	{
+		PILogTuneProfileEvent("fragment_cache_hold_end", "pending_play=1 target=PLAYING");
+	}
 	if(interfacePlayerPriv->gstPrivateContext->pendingPlayState)
 	{
 		MW_LOG_MIL("InterfacePlayer: Setting pipeline to PLAYING state ");

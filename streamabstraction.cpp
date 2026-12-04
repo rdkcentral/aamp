@@ -39,6 +39,7 @@
 #include "AampConfig.h"
 #include "SubtecFactory.hpp"
 #include "AampUtils.h"
+#include "PlayerLogManager.h"
 
 // checks if current state is going to use IFRAME ( Fragment/Playlist )
 #define IS_FOR_IFRAME(rate, type) ((type == eTRACK_VIDEO) && (rate != AAMP_NORMAL_PLAY_RATE))
@@ -479,6 +480,10 @@ void  MediaTrack::FlushAudioPositionDuringTrackSwitch(  CachedFragment* cachedFr
 void MediaTrack::UpdateTSAfterFetch(bool IsInitSegment)
 {
 	bool notifyCacheCompleted = false;
+	const char* cacheCompletionReason = nullptr;
+	int cacheDurationSnapshot = 0;
+	int cacheFragmentCountSnapshot = 0;
+	int cacheTargetDurationSnapshot = 0;
 	class StreamAbstractionAAMP* pContext = GetContext();
 	std::unique_lock<std::mutex> lock(mutex);
 
@@ -504,6 +509,10 @@ void MediaTrack::UpdateTSAfterFetch(bool IsInitSegment)
 			AAMPLOG_WARN("##[%s] Caching Complete cacheDuration %d minInitialCacheSeconds %d##",
 						 name, currentInitialCacheDurationSeconds, minInitialCacheSeconds);
 			notifyCacheCompleted = true;
+			cacheCompletionReason = "duration_threshold";
+			cacheDurationSnapshot = currentInitialCacheDurationSeconds;
+			cacheFragmentCountSnapshot = numberOfFragmentsCached;
+			cacheTargetDurationSnapshot = minInitialCacheSeconds;
 			cachingCompleted = true;
 		}
 		else if (sinkBufferIsFull && numberOfFragmentsCached == maxCachedFragmentsPerTrack)
@@ -511,6 +520,10 @@ void MediaTrack::UpdateTSAfterFetch(bool IsInitSegment)
 			AAMPLOG_WARN("## [%s] Cache is Full cacheDuration %d minInitialCacheSeconds %d, aborting caching!##",
 						 name, currentInitialCacheDurationSeconds, minInitialCacheSeconds);
 			notifyCacheCompleted = true;
+			cacheCompletionReason = "sink_buffer_full";
+			cacheDurationSnapshot = currentInitialCacheDurationSeconds;
+			cacheFragmentCountSnapshot = numberOfFragmentsCached;
+			cacheTargetDurationSnapshot = minInitialCacheSeconds;
 			cachingCompleted = true;
 		}
 		else
@@ -567,6 +580,12 @@ void MediaTrack::UpdateTSAfterFetch(bool IsInitSegment)
 	lock.unlock();
 	if(notifyCacheCompleted)
 	{
+		char cacheDetail[192];
+		snprintf(cacheDetail, sizeof(cacheDetail),
+			"track=%s reason=%s cached_s=%d target_s=%d fragments=%d",
+			name, cacheCompletionReason ? cacheCompletionReason : "unknown",
+			cacheDurationSnapshot, cacheTargetDurationSnapshot, cacheFragmentCountSnapshot);
+		PILogTuneProfileEvent("aamp_initial_cache_release", cacheDetail);
 		aamp->NotifyFragmentCachingComplete();
 	}
 }
@@ -3437,6 +3456,9 @@ void MediaTrack::OnSinkBufferFull()
 
 	bool notifyCacheCompleted = false;
 	bool cachingCompletedFlag = false;
+	int cacheDurationSnapshot = 0;
+	int cacheTargetDurationSnapshot = 0;
+	int cacheFragmentCountSnapshot = 0;
 	{
 		{
 			std::lock_guard<std::mutex> guard(mutex);
@@ -3449,15 +3471,23 @@ void MediaTrack::OnSinkBufferFull()
 			aamp->IsFragmentCachingRequired() && !cachingCompletedFlag)
 		{
 			std::lock_guard<std::mutex> guard(mutex);
+			cacheTargetDurationSnapshot = aamp->GetInitialBufferDuration();
 			AAMPLOG_WARN("## [%s] Cache is Full cacheDuration %d minInitialCacheSeconds %d, aborting caching!##",
-						name, currentInitialCacheDurationSeconds, aamp->GetInitialBufferDuration());
+						name, currentInitialCacheDurationSeconds, cacheTargetDurationSnapshot);
 			notifyCacheCompleted = true;
 			cachingCompleted = true;
+			cacheDurationSnapshot = currentInitialCacheDurationSeconds;
+			cacheFragmentCountSnapshot = numberOfFragmentsCached;
 		}
 	}
 
 	if(notifyCacheCompleted)
 	{
+		char cacheDetail[192];
+		snprintf(cacheDetail, sizeof(cacheDetail),
+			"track=%s reason=sink_buffer_full cached_s=%d target_s=%d fragments=%d",
+			name, cacheDurationSnapshot, cacheTargetDurationSnapshot, cacheFragmentCountSnapshot);
+		PILogTuneProfileEvent("aamp_initial_cache_release", cacheDetail);
 		aamp->NotifyFragmentCachingComplete();
 	}
 }

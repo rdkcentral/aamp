@@ -543,7 +543,7 @@ class InterfacePlayerRDK
         	 * @brief Notifies the first frame.
         	 * @param[in] mediaType The type of media.
         	 */
-        	void NotifyFirstFrame(int mediaType);
+                void NotifyFirstFrame(int mediaType, const char* trigger = "unspecified");
         	/**
         	 * @brief Pauses GStreamer.
         	 * @param[in] pause Indicates whether to pause or resume.
