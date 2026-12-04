@@ -648,6 +648,34 @@ BitsPerSecond PlayerInstanceAAMP::GetMaximumBitrate(void)
 	return GETCONFIGVALUE(eAAMPConfig_MaxBitrate);
 }
 
+/* TEMPORARY: crash injection for symbol/stacktrace validation.
+ * Crashes on any rate other than normal play (pause, FF, RW, slow motion).
+ * Remove before release.
+ */
+namespace AampCrashTest
+{
+static bool __attribute__((noinline)) ShouldCrash(float rate)
+{
+	return rate != AAMP_NORMAL_PLAY_RATE;
+}
+
+static void __attribute__((noinline)) CrashLevel2(float rate)
+{
+	AAMPLOG_ERR("AAMP_CRASH_TEST: inducing SIGSEGV rate=%f", rate);
+	volatile int *nullPtr = nullptr;
+	*nullPtr = static_cast<int>(rate);	/* expected frame 0 */
+}
+
+static void __attribute__((noinline)) MaybeCrash(float rate)
+{
+	if (ShouldCrash(rate))
+	{
+		CrashLevel2(rate);
+	}
+	asm volatile("" ::: "memory");	/* keep this frame in the stack */
+}
+}
+
 /**
  *  @brief Set playback rate.
  */
@@ -721,6 +749,8 @@ void PlayerInstanceAAMP::SetRateInternal(float rate,int overshootcorrection)
 			AAMPLOG_WARN("operation is not allowed when player in eSTATE_ERROR state !");
 			return;
 		}
+
+		AampCrashTest::MaybeCrash(rate);
 
 		//convert the incoming rates into acceptable rates
 		if(ISCONFIGSET(eAAMPConfig_RepairIframes))
