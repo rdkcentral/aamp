@@ -71,6 +71,21 @@ using ::testing::ValuesIn;
 using ::testing::WithParamInterface;
 using ::testing::_;
 
+MATCHER_P2(AdEventAtTarget, type, target, "")
+{
+	const uint64_t expectedTarget = target;
+	if (arg->getType() != type)
+	{
+		return false;
+	}
+	if (auto placement = std::dynamic_pointer_cast<AdPlacementEvent>(arg))
+	{
+		return placement->getAbsolutePositionMs() == expectedTarget;
+	}
+	auto reservation = std::dynamic_pointer_cast<AdReservationEvent>(arg);
+	return reservation && reservation->getAbsolutePositionMs() == expectedTarget;
+}
+
 AampConfig *gpGlobalConfig{nullptr};
 
 const std::string session_id {"0259343c-cffc-4659-bcd8-97f9dd36f6b1"};
@@ -269,9 +284,9 @@ public:
 	{
 		ExtractServiceZone(url);
 	}
-	void callDeliverAdEvents(bool immediate)
+	void callDeliverAdEvents(bool immediate, double position = -1)
 	{
-		 DeliverAdEvents(true);
+		DeliverAdEvents(immediate, position);
 	}
 
 	bool callDiscontinuitySeenInAllTracks()
@@ -744,6 +759,65 @@ TEST_F(PrivAampPrivTests,DeliverAdEventsTest_3)
 {
 	AAMPEventObject event(AAMP_EVENT_AD_PLACEMENT_END, session_id);
 	testp_aamp->callDeliverAdEvents(true);
+}
+
+TEST_F(PrivAampPrivTests, AdStartTargetsAlignedToPreviousEnd)
+{
+	testp_aamp->SendAdPlacementEvent(AAMP_EVENT_AD_PLACEMENT_END, "ad1", 10000, 100016, 0, 10000);
+	testp_aamp->SendAdReservationEvent(AAMP_EVENT_AD_RESERVATION_END, "break1", 0, 100016);
+	testp_aamp->SendAdReservationEvent(AAMP_EVENT_AD_RESERVATION_START, "break2", 0, 100000);
+	testp_aamp->SendAdPlacementEvent(AAMP_EVENT_AD_PLACEMENT_START, "ad2", 0, 100000, 0, 10000);
+
+	EXPECT_CALL(*g_mockAampEventManager, SendEvent(_, _)).Times(0);
+	testp_aamp->callDeliverAdEvents(false, 100015);
+	testing::Mock::VerifyAndClearExpectations(g_mockAampEventManager);
+
+	testing::InSequence sequence;
+	EXPECT_CALL(*g_mockAampEventManager, SendEvent(AdEventAtTarget(AAMP_EVENT_AD_PLACEMENT_END, 100016), AAMP_EVENT_ASYNC_MODE));
+	EXPECT_CALL(*g_mockAampEventManager, SendEvent(AdEventAtTarget(AAMP_EVENT_AD_RESERVATION_END, 100016), AAMP_EVENT_ASYNC_MODE));
+	EXPECT_CALL(*g_mockAampEventManager, SendEvent(AdEventAtTarget(AAMP_EVENT_AD_RESERVATION_START, 100016), AAMP_EVENT_ASYNC_MODE));
+	EXPECT_CALL(*g_mockAampEventManager, SendEvent(AdEventAtTarget(AAMP_EVENT_AD_PLACEMENT_START, 100016), AAMP_EVENT_ASYNC_MODE));
+	testp_aamp->callDeliverAdEvents(false, 100016);
+}
+
+TEST_F(PrivAampPrivTests, AdStartAtOrAfterPreviousEndIsUnchanged)
+{
+	testp_aamp->SendAdPlacementEvent(AAMP_EVENT_AD_PLACEMENT_END, "ad1", 10000, 100016, 0, 10000);
+	testp_aamp->SendAdReservationEvent(AAMP_EVENT_AD_RESERVATION_START, "break2", 0, 100016);
+	testp_aamp->SendAdPlacementEvent(AAMP_EVENT_AD_PLACEMENT_START, "ad2", 0, 120000, 0, 10000);
+
+	testing::InSequence sequence;
+	EXPECT_CALL(*g_mockAampEventManager, SendEvent(AdEventAtTarget(AAMP_EVENT_AD_PLACEMENT_END, 100016), AAMP_EVENT_ASYNC_MODE));
+	EXPECT_CALL(*g_mockAampEventManager, SendEvent(AdEventAtTarget(AAMP_EVENT_AD_RESERVATION_START, 100016), AAMP_EVENT_ASYNC_MODE));
+	EXPECT_CALL(*g_mockAampEventManager, SendEvent(AdEventAtTarget(AAMP_EVENT_AD_PLACEMENT_START, 120000), AAMP_EVENT_ASYNC_MODE));
+	testp_aamp->callDeliverAdEvents(false, 120000);
+}
+
+TEST_F(PrivAampPrivTests, AdStartRetainsErrorBoundaryAcrossEarlierReservationEnd)
+{
+	testp_aamp->SendAdPlacementEvent(AAMP_EVENT_AD_PLACEMENT_ERROR, "ad1", 0, 100016, 0, 10000);
+
+	testing::InSequence sequence;
+	EXPECT_CALL(*g_mockAampEventManager, SendEvent(AdEventAtTarget(AAMP_EVENT_AD_PLACEMENT_ERROR, 100016), AAMP_EVENT_ASYNC_MODE));
+	EXPECT_CALL(*g_mockAampEventManager, SendEvent(AdEventAtTarget(AAMP_EVENT_AD_RESERVATION_END, 100000), AAMP_EVENT_ASYNC_MODE));
+	EXPECT_CALL(*g_mockAampEventManager, SendEvent(AdEventAtTarget(AAMP_EVENT_AD_PLACEMENT_START, 100016), AAMP_EVENT_ASYNC_MODE));
+	testp_aamp->callDeliverAdEvents(false, 100016);
+	testp_aamp->SendAdReservationEvent(AAMP_EVENT_AD_RESERVATION_END, "break1", 0, 100000);
+	testp_aamp->SendAdPlacementEvent(AAMP_EVENT_AD_PLACEMENT_START, "ad2", 0, 99990, 0, 10000);
+	testp_aamp->callDeliverAdEvents(false, 100016);
+}
+
+TEST_F(PrivAampPrivTests, AdStartBoundaryResetOnTeardown)
+{
+	testp_aamp->SendAdReservationEvent(AAMP_EVENT_AD_RESERVATION_END, "break1", 0, 100016);
+	testp_aamp->TeardownStream(false);
+	testp_aamp->SendAdReservationEvent(AAMP_EVENT_AD_RESERVATION_START, "break2", 0, 1000);
+	testp_aamp->SendAdPlacementEvent(AAMP_EVENT_AD_PLACEMENT_START, "ad2", 0, 1000, 0, 10000);
+
+	testing::InSequence sequence;
+	EXPECT_CALL(*g_mockAampEventManager, SendEvent(AdEventAtTarget(AAMP_EVENT_AD_RESERVATION_START, 1000), AAMP_EVENT_ASYNC_MODE));
+	EXPECT_CALL(*g_mockAampEventManager, SendEvent(AdEventAtTarget(AAMP_EVENT_AD_PLACEMENT_START, 1000), AAMP_EVENT_ASYNC_MODE));
+	testp_aamp->callDeliverAdEvents(false, 1000);
 }
 
 TEST_F(PrivAampPrivTests,DiscontinuitySeenInAllTracksTest1)

@@ -5725,9 +5725,12 @@ void StreamAbstractionAAMP_MPD::TrackDownloader(int trackIdx, std::string initia
 	double fragmentDuration = 0.0;
 	class MediaStreamContext *pMediaStreamContext = mMediaStreamContext[trackIdx];
 
+	const bool recordingWhileReadingTsb = aamp->GetTSBSessionManager() && pMediaStreamContext->IsLocalTSBInjection() && !aamp->GetLLDashChunkMode();
+
 	//Calling WaitForFreeFragmentAvailable timeout as 0 since waiting for one tracks
 	//init header fetch can slow down fragment downloads for other track
-	if(pMediaStreamContext->WaitForFreeFragmentAvailable(0))
+	//Bypass the playback chunk-cache availability check only for that background-recording path.
+	if(recordingWhileReadingTsb || pMediaStreamContext->WaitForFreeFragmentAvailable(0))
 	{
 		pMediaStreamContext->profileChanged = false;
 		FetchFragment(pMediaStreamContext, std::move(initialization), fragmentDuration, true, getCurlInstanceByMediaType(pMediaStreamContext->mediaType), //CurlContext 0=Video, 1=Audio)

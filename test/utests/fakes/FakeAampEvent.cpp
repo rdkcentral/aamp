@@ -394,13 +394,13 @@ AdResolvedEvent::AdResolvedEvent(bool resolveStatus, const std::string &adId, ui
 }
 
 AdReservationEvent::AdReservationEvent(AAMPEventType evtType, const std::string &breakId, uint64_t position, uint64_t absolutePositionMs, std::string sid, const std::string &reason):
-		AAMPEventObject(evtType, std::move(sid))
+		AAMPEventObject(evtType, std::move(sid)), mAbsolutePositionMs(absolutePositionMs)
 {
 }
 
 uint64_t AdReservationEvent::getAbsolutePositionMs() const
 {
-	return 0;
+	return mAbsolutePositionMs;
 }
 uint64_t AdReservationEvent::getPosition( void ) const { return 0; }
 const std::string &AdReservationEvent::getAdBreakId() const { return mAdBreakId; }
@@ -414,12 +414,12 @@ const std::string &AdResolvedEvent::getErrorCode() const { return mErrorCode; }
 const std::string &AdResolvedEvent::getErrorDescription() const { return mErrorDescription; }
 
 AdPlacementEvent::AdPlacementEvent(AAMPEventType evtType, const std::string &adId, uint32_t position, uint64_t absolutePositionMs, std::string sid, uint32_t offset, uint32_t duration, int errorCode):
-		AAMPEventObject(evtType, std::move(sid))
+		AAMPEventObject(evtType, std::move(sid)), mAbsolutePositionMs(absolutePositionMs)
 {
 }
 const std::string &AdPlacementEvent::getAdId() const { return mAdId; }
 uint32_t AdPlacementEvent::getPosition( void ) const { return 0; }
-uint64_t AdPlacementEvent::getAbsolutePositionMs() const { return 0; }
+uint64_t AdPlacementEvent::getAbsolutePositionMs() const { return mAbsolutePositionMs; }
 int AdPlacementEvent::getErrorCode( void ) const { return 0; }
 
 uint32_t AdPlacementEvent::getOffset() const
