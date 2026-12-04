@@ -25,7 +25,11 @@
 
 #include "DrmSessionManager.h"
 #include "_base64.h"
+#include <atomic>
+#include <chrono>
+#include <functional>
 #include <iostream>
+#include <thread>
 #include "DrmHelper.h"
 #include <inttypes.h>
 #include "PlayerUtils.h"
@@ -37,6 +41,81 @@
 
 #define INVALID_SESSION_SLOT -1
 #define DEFAULT_CDM_WAIT_TIMEOUT_MS 2000
+
+namespace
+{
+std::atomic<unsigned long long> gDrmSessionLockAttemptId{0};
+
+class DrmSessionLockMetrics
+{
+public:
+	DrmSessionLockMetrics(std::mutex& mutex, const char* caller, const void* manager)
+		: mLock(mutex, std::defer_lock),
+		  mCaller(caller),
+		  mManager(manager),
+		  mAttemptId(gDrmSessionLockAttemptId.fetch_add(1, std::memory_order_relaxed) + 1),
+		  mThreadId(static_cast<unsigned long long>(std::hash<std::thread::id>{}(std::this_thread::get_id()))),
+		  mTuneProfileActive(PIIsTuneProfileActive()),
+		  mContended(false),
+		  mAcquired(false),
+		  mWaitNs(0),
+		  mAcquiredAt()
+	{
+	}
+
+	void lock()
+	{
+		const auto waitStart = std::chrono::steady_clock::now();
+		mContended = !mLock.try_lock();
+		if (mContended)
+		{
+			mLock.lock();
+		}
+		mAcquiredAt = std::chrono::steady_clock::now();
+		mWaitNs = std::chrono::duration_cast<std::chrono::nanoseconds>(mAcquiredAt - waitStart).count();
+		mAcquired = true;
+	}
+
+	~DrmSessionLockMetrics()
+	{
+		if (!mAcquired)
+		{
+			return;
+		}
+		const auto releasedAt = std::chrono::steady_clock::now();
+		const auto holdNs = std::chrono::duration_cast<std::chrono::nanoseconds>(releasedAt - mAcquiredAt).count();
+		mLock.unlock();
+
+		MW_LOG_MIL("DRM_SESSION_LOCK_METRIC caller=%s manager=%p attempt=%llu thread=%llu tune_profile_active=%d contended=%d wait_ns=%lld hold_ns=%lld",
+			mCaller, mManager, mAttemptId, mThreadId, mTuneProfileActive, mContended, mWaitNs, static_cast<long long>(holdNs));
+
+		if (mTuneProfileActive && PIIsTuneProfileActive())
+		{
+			std::string detail = "caller=" + std::string(mCaller) +
+				" attempt=" + std::to_string(mAttemptId) +
+				" contended=" + std::to_string(mContended) +
+				" wait_ns=" + std::to_string(mWaitNs) +
+				" hold_ns=" + std::to_string(holdNs);
+			PILogTuneProfileEvent("drm_session_lock", detail.c_str());
+		}
+	}
+
+	DrmSessionLockMetrics(const DrmSessionLockMetrics&) = delete;
+	DrmSessionLockMetrics& operator=(const DrmSessionLockMetrics&) = delete;
+
+private:
+	std::unique_lock<std::mutex> mLock;
+	const char* mCaller;
+	const void* mManager;
+	unsigned long long mAttemptId;
+	unsigned long long mThreadId;
+	bool mTuneProfileActive;
+	bool mContended;
+	bool mAcquired;
+	long long mWaitNs;
+	std::chrono::steady_clock::time_point mAcquiredAt;
+};
+}
 
 /**
  * @brief KeyIdEntries constructor.
@@ -371,7 +450,8 @@ bool DrmSessionManager::IsKeyIdProcessed(std::vector<uint8_t> keyIdArray, bool &
 int DrmSessionManager::getSlotIdForSession(DrmSession* session)
 {
 	int slot = -1;
-	std::lock_guard<std::mutex> guard(mDrmSessionLock);
+	DrmSessionLockMetrics guard(mDrmSessionLock, "getSlotIdForSession", this);
+	guard.lock();
 
 	if (drmSessionContexts != NULL)
 	{
@@ -460,7 +540,7 @@ DrmSession* DrmSessionManager::createDrmSession(int &responseCode, int &err, std
 	}
 
 	// protect createDrmSession multi-thread calls; found during PR 4.0 DRM testing
-	std::unique_lock<std::mutex> guard(mDrmSessionLock, std::defer_lock);
+	DrmSessionLockMetrics guard(mDrmSessionLock, "createDrmSession", this);
 	{
 		PI_PROFILE_SCOPE("DrmSessionManager::create_session_lock_wait");
 		guard.lock();
