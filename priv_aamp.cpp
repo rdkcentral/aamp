@@ -5085,7 +5085,10 @@ void PrivateInstanceAAMP::TeardownStream(bool newTune, bool disableDownloads)
 				AAMPLOG_WARN("CC Release - skipped ");
 				// Release is skipped on retune, but the sink owning the cached CC handle is about to be stopped.
 				// Drop the stale handle so it is not reused after the pipeline is rebuilt.
-				PlayerCCManager::GetInstance()->InvalidateHandle();
+				if (mbPlayEnabled)
+				{
+					PlayerCCManager::GetInstance()->InvalidateHandle();
+				}
 			}
 			if(!mbUsingExternalPlayer)
 			{
