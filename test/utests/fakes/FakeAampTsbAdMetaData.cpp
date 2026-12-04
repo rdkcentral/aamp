@@ -31,7 +31,7 @@ AampTsbAdMetaData::AampTsbAdMetaData(AdType adType, EventType eventType, const A
 
 AampTsbAdMetaData::AdType AampTsbAdMetaData::GetAdType() const
 {
-	AdType type = AdType::PLACEMENT;
+	AdType type = mAdType;
 	if (g_mockAampTsbAdMetaData)
 	{
 		type = g_mockAampTsbAdMetaData->GetAdType();
@@ -41,7 +41,7 @@ AampTsbAdMetaData::AdType AampTsbAdMetaData::GetAdType() const
 
 AampTsbAdMetaData::EventType AampTsbAdMetaData::GetEventType() const
 {
-	EventType type = EventType::START;
+	EventType type = mEventType;
 	if (g_mockAampTsbAdMetaData)
 	{
 		type = g_mockAampTsbAdMetaData->GetEventType();
