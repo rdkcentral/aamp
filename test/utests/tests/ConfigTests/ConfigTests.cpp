@@ -92,6 +92,12 @@ TEST_F(AampConfigTests, NetworkPersonaLoggingDefaultsOffAndCanBeEnabled)
 	EXPECT_TRUE(mAampConfig->GetConfigValue(eAAMPConfig_EnableNetworkPersonaLogging));
 }
 
+TEST_F(AampConfigTests, DeferredTrickplaySpeedChangedEventDefaultsOn)
+{
+	mAampConfig->Initialize();
+	EXPECT_TRUE(mAampConfig->GetConfigValue(eAAMPConfig_DeferTrickplaySpeedChangedEvent));
+}
+
 TEST_F(AampConfigTests, Process)
 {
 	AampConfig aampConfig;

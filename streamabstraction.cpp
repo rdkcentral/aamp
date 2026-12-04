@@ -203,18 +203,32 @@ void MediaTrack::MonitorBufferHealth()
 	bool keepRunning = false;
 	AAMPLOG_INFO("[%s] Start MonitorBufferHealth, downloads %d abort %d delay %ds interval %ds discontinuityTimeout %dms",
 				 name, aamp->DownloadsAreEnabled(), abort, bufferHealthMonitorDelay, bufferHealthMonitorInterval, discontinuityTimeoutValue);
-	if(aamp->DownloadsAreEnabled() && !abort)
+
+	// Sleep until timeout, downloads are disabled or a stop is requested.
+	// The stop flag is checked under the same lock used by StopBufferMonitor()
+	// so a stop request cannot be missed.
+	auto monitorSleep = [this](int timeInMs)
 	{
-		aamp->interruptibleMsSleep(bufferMonitorScheduleTime *1000);
+		if (timeInMs > 0)
+		{
+			std::unique_lock<std::recursive_mutex> aampLock(aamp->mLock);
+			(void)aamp->mDownloadsDisabled.wait_for(aampLock, std::chrono::milliseconds(timeInMs),
+				[this]() { return bufferMonitorStop.load() || !aamp->DownloadsAreEnabled(); });
+		}
+	};
+
+	if(aamp->DownloadsAreEnabled() && !abort && !bufferMonitorStop)
+	{
+		monitorSleep(bufferMonitorScheduleTime *1000);
 		keepRunning = true;
 	}
 	int monitorInterval = bufferHealthMonitorInterval  * 1000;
 	std::unique_lock<std::mutex> lock(mutex, std::defer_lock);
-	while(keepRunning && !abort)
+	while(keepRunning && !abort && !bufferMonitorStop)
 	{
-		aamp->interruptibleMsSleep(monitorInterval);
+		monitorSleep(monitorInterval);
 		lock.lock();
-		if (aamp->DownloadsAreEnabled() && !abort)
+		if (aamp->DownloadsAreEnabled() && !abort && !bufferMonitorStop)
 		{
 			bufferStatus = GetBufferStatus();
 			if (bufferStatus != prevBufferStatus)
@@ -571,6 +585,10 @@ void MediaTrack::UpdateTSAfterFetch()
 	//this should never HIT
 	assert(numberOfFragmentsCached <= mCachedFragmentSize);
 
+	if (eTRACK_VIDEO == type && !mCachedFragment[fragmentIdxToFetch].initFragment)
+	{
+		aamp->NotifyVideoFragmentCached();
+	}
 	fragmentIdxToFetch = (fragmentIdxToFetch+1) % mCachedFragmentSize;
 
 	AAMPLOG_DEBUG("[%s] updated fragmentIdxToFetch [%d] numberOfFragmentsCached [%d]",
@@ -625,7 +643,7 @@ bool MediaTrack::WaitForFreeFragmentAvailable( int timeoutMs)
 /**
  *  @brief Wait until a cached fragment is injected.
  */
-bool MediaTrack::WaitForCachedFragmentInjected(int timeoutMs)
+bool MediaTrack::WaitForCachedFragmentInjected(int timeoutMs, const std::atomic<bool> *cancel, uint32_t minFreeFragments)
 {
 	bool ret = true;
 	if(abort)
@@ -633,21 +651,26 @@ bool MediaTrack::WaitForCachedFragmentInjected(int timeoutMs)
 		ret = false;
 	}
 	std::unique_lock<std::mutex> lock(mutex);
-	if (ret && (numberOfFragmentsCached == mCachedFragmentSize))
+	auto hasFreeFragments = [this, minFreeFragments] {
+		return static_cast<size_t>(numberOfFragmentsCached) + minFreeFragments <= mCachedFragmentSize;
+	};
+	if (ret && !hasFreeFragments())
 	{
+		// AbortWaitForCachedFragmentInjected() releases waiters that are already waiting
+		const uint32_t abortCount = fragmentInjectedWaitAbortCount;
+		auto released = [this, abortCount, cancel, &hasFreeFragments] { // Predicate to avoid spurious wake ups
+			return hasFreeFragments() || abort || fragmentInjectedWaitAbortCount != abortCount ||
+				(cancel && cancel->load());
+		};
 		if (timeoutMs >= 0)
 		{
 			AAMPLOG_DEBUG("[%s] waiting for fragmentInjected condition (timeout %dms)", name, timeoutMs);
-			fragmentInjected.wait_for(lock, std::chrono::milliseconds(timeoutMs), [this] { // Predicate to avoid spurious wake ups
-				return numberOfFragmentsCached < mCachedFragmentSize || abort;
-			});
+			fragmentInjected.wait_for(lock, std::chrono::milliseconds(timeoutMs), released);
 		}
 		else
 		{
 			AAMPLOG_DEBUG("[%s] waiting for fragmentInjected condition", name);
-			fragmentInjected.wait(lock, [this] { // Predicate to avoid spurious wake ups
-				return numberOfFragmentsCached < mCachedFragmentSize || abort;
-			});
+			fragmentInjected.wait(lock, released);
 			AAMPLOG_DEBUG("[%s] wait complete for fragmentInjected", name);
 		}
 		if (abort)
@@ -655,9 +678,9 @@ bool MediaTrack::WaitForCachedFragmentInjected(int timeoutMs)
 			AAMPLOG_DEBUG("[%s] abort set, returning false", name);
 			ret = false;
 		}
-		else if (numberOfFragmentsCached == mCachedFragmentSize)
+		else if (!hasFreeFragments())
 		{
-			AAMPLOG_DEBUG("[%s] cache still full (%d/%zu), returning false", name, numberOfFragmentsCached, mCachedFragmentSize);
+			AAMPLOG_DEBUG("[%s] cache still full (%d/%zu, %u free slots needed), returning false", name, numberOfFragmentsCached, mCachedFragmentSize, minFreeFragments);
 			ret = false;
 		}
 	}
@@ -758,6 +781,7 @@ void MediaTrack::AbortWaitForCachedFragmentInjected()
 {
 	std::lock_guard<std::mutex> guard(mutex);
 	AAMPLOG_TRACE("[%s] signal fragmentInjected condition", name);
+	fragmentInjectedWaitAbortCount++;
 	fragmentInjected.notify_all();
 }
 
@@ -1160,6 +1184,10 @@ void MediaTrack::ProcessAndInjectFragment(CachedFragment *cachedFragment, bool f
 			InjectFragmentInternal(cachedFragment, fragmentDiscarded, cachedFragment->discontinuity);
 		}
 	}
+	if (eTRACK_VIDEO == type && !cachedFragment->initFragment && !fragmentDiscarded)
+	{
+		aamp->NotifyVideoFragmentInjected();
+	}
 	if (eTRACK_VIDEO == type && pContext && pContext->GetProfileCount())
 	{
 		pContext->NotifyBitRateUpdate(cachedFragment->profileIndex, cachedFragment->cacheFragStreamInfo, cachedFragment->position);
@@ -1337,6 +1365,7 @@ void MediaTrack::StartInjectLoop()
 			abort = false;
 			abortInject = false;
 			discontinuityProcessed = false;
+			bufferMonitorStop = false;
 
 			fragmentInjectorThreadID = std::thread(&MediaTrack::RunInjectLoop, this);
 			AAMPLOG_INFO("Thread created for RunInjectLoop [%zx]", GetPrintableThreadID(fragmentInjectorThreadID));
@@ -1528,6 +1557,8 @@ void MediaTrack::StopInjectLoop()
 		fragmentInjectorThreadID.join();
 		AAMPLOG_INFO("Fragment injector thread joined");
 	}
+    //Monitor started in the injector, stop it here
+	StopBufferMonitor();
 }
 
 /**
@@ -1647,9 +1678,18 @@ void MediaTrack::FlushFetchedFragments()
 /**
  * @brief Flushes all cached fragments
  * Flushes all media fragments and resets all relevant counters
- * Only intended for use on subtitle streams
+ * Acquires the track mutex; callers already holding it must use FlushFragmentsLocked()
  */
 void MediaTrack::FlushFragments()
+{
+	std::lock_guard<std::mutex> guard(mutex);
+	FlushFragmentsLocked();
+}
+
+/**
+ * @brief Flushes all cached fragments with the track mutex already held by the caller
+ */
+void MediaTrack::FlushFragmentsLocked()
 {
 	AAMPLOG_WARN("[%s]", name);
 	for (size_t i = 0; i < mCachedFragmentSize; i++)
@@ -1658,7 +1698,6 @@ void MediaTrack::FlushFragments()
 	}
 	fragmentIdxToInject = 0;
 	fragmentIdxToFetch = 0;
-	std::lock_guard<std::mutex> guard(mutex);
 	numberOfFragmentsCached = 0;
 
 	// All fragment-injected/fetched duration counters live under mTrackParamsMutex.
@@ -1712,17 +1751,28 @@ MediaTrack::MediaTrack(TrackType type, PrivateInstanceAAMP* aamp, const char* na
 
 
 /**
+ * @brief Stop and join the buffer monitor thread
+ */
+void MediaTrack::StopBufferMonitor()
+{
+	if (bufferMonitorThreadID.joinable())
+	{
+		{
+			// Set under the lock the monitor waits on so the request cannot be missed
+			std::lock_guard<std::recursive_mutex> guard(aamp->mLock);
+			bufferMonitorStop = true;
+			aamp->mDownloadsDisabled.notify_all();
+		}
+		bufferMonitorThreadID.join();
+		AAMPLOG_TRACE("joined bufferMonitorThreadID");
+	}
+}
+
+/**
  *  @brief MediaTrack Destructor
  */
 MediaTrack::~MediaTrack()
 {
-	if (bufferMonitorThreadID.joinable())
-	{
-		bufferMonitorThreadID.join();
-		{
-			AAMPLOG_TRACE("joined bufferMonitorThreadID");
-		}
-	}
 	if ((UpdateSubtitleClockTaskStarted) && (type == eTRACK_SUBTITLE))
 	{
 		AAMPLOG_TRACE("joining subtitleClockThreadID for UpdateSubtitleClockTask");
@@ -1869,13 +1919,13 @@ int StreamAbstractionAAMP::GetDesiredProfile(bool getMidProfile)
 			desiredProfileIndex = aamp->mhAbrManager.getInitialProfileIndex(getMidProfile);
 		}
 		profileIdxForBandwidthNotification = desiredProfileIndex;
-		MediaTrack *video = GetMediaTrack(eTRACK_VIDEO);
-		if(video)
+		MediaTrack *abrTrack = GetMediaTrack(GetPrimaryTrackType());
+		if(abrTrack)
 		{
 			StreamInfo* streamInfo = GetStreamInfo(profileIdxForBandwidthNotification);
 			if(streamInfo != NULL)
 			{
-				video->SetCurrentBandWidth( streamInfo->bandwidthBitsPerSecond);
+				abrTrack->SetCurrentBandWidth( streamInfo->bandwidthBitsPerSecond);
 			}
 			else
 			{
@@ -1926,8 +1976,8 @@ void StreamAbstractionAAMP::NotifyBitRateUpdate(int profileIndex, const StreamIn
 			bool lGetBWIndex = false;
 			if(aamp->IsTuneTypeNew && ((cacheFragStreamInfo.bandwidthBitsPerSecond == streamInfo->bandwidthBitsPerSecond) || !aamp->CheckABREnabled()))
 			{
-				MediaTrack *video = GetMediaTrack(eTRACK_VIDEO);
-				AAMPLOG_MIL("NotifyBitRateUpdate: Max BitRate: %" BITSPERSECOND_FORMAT ", timetotop: %f", cacheFragStreamInfo.bandwidthBitsPerSecond, video->GetTotalInjectedDuration());
+				MediaTrack *abrTrack = GetMediaTrack(GetPrimaryTrackType());
+				AAMPLOG_MIL("NotifyBitRateUpdate: Max BitRate: %" BITSPERSECOND_FORMAT ", timetotop: %f", cacheFragStreamInfo.bandwidthBitsPerSecond, abrTrack->GetTotalInjectedDuration());
 				aamp->IsTuneTypeNew = false;
 				lGetBWIndex = true;
 			}
@@ -1997,7 +2047,7 @@ void StreamAbstractionAAMP::UpdateProfileBasedOnFragmentDownloaded(void)
 		// a) Check if network bandwidth changed from starting bw
 		// b) Check if netwwork bandwidth is different from persisted bandwidth( needed for first time reporting)
 		// find the profile for the newbandwidth
-		desiredProfileIndex = GetMediaTrack(eTRACK_VIDEO)->GetProfileIndexForBW(mTsbBandwidth);
+		desiredProfileIndex = GetMediaTrack(GetPrimaryTrackType())->GetProfileIndexForBW(mTsbBandwidth);
 		mCurrentBandwidth = mTsbBandwidth;
 		StreamInfo* streamInfo = GetStreamInfo(profileIdxForBandwidthNotification);
 		if (profileIdxForBandwidthNotification != desiredProfileIndex)
@@ -2005,7 +2055,7 @@ void StreamAbstractionAAMP::UpdateProfileBasedOnFragmentDownloaded(void)
 			if(streamInfo != NULL)
 			{
 				profileIdxForBandwidthNotification = desiredProfileIndex;
-				GetMediaTrack(eTRACK_VIDEO)->SetCurrentBandWidth( streamInfo->bandwidthBitsPerSecond );
+				GetMediaTrack(GetPrimaryTrackType())->SetCurrentBandWidth( streamInfo->bandwidthBitsPerSecond );
 				mBitrateReason = eAAMP_BITRATE_CHANGE_BY_FOG_ABR;
 			}
 			else
@@ -2034,9 +2084,9 @@ void StreamAbstractionAAMP::UpdateRampUpOrDownProfileReason(void)
  */
 void StreamAbstractionAAMP::GetDesiredProfileOnBuffer(int currProfileIndex, int &newProfileIndex)
 {
-	MediaTrack *video = GetMediaTrack(eTRACK_VIDEO);
+	MediaTrack *abrTrack = GetMediaTrack(GetPrimaryTrackType());
 
-	double bufferValue = GetBufferValue(video);
+	double bufferValue = GetBufferValue(abrTrack);
 	double minBufferNeeded ;
 	if(bufferValue > 0)
 	{
@@ -2046,7 +2096,7 @@ void StreamAbstractionAAMP::GetDesiredProfileOnBuffer(int currProfileIndex, int 
 		}
 		else
 		{
-			minBufferNeeded = video->fragmentDurationSeconds + aamp->mNetworkTimeoutMs/1000;
+			minBufferNeeded = abrTrack->fragmentDurationSeconds + aamp->mNetworkTimeoutMs/1000;
 		}
 		aamp->mhAbrManager.GetDesiredProfileOnBuffer(currProfileIndex,newProfileIndex,bufferValue,minBufferNeeded);
 	}
@@ -2063,8 +2113,8 @@ void StreamAbstractionAAMP::GetDesiredProfileOnBuffer(int currProfileIndex, int 
  */
 void StreamAbstractionAAMP::GetDesiredProfileOnSteadyState(int currProfileIndex, int &newProfileIndex, long nwBandwidth)
 {
-	MediaTrack *video = GetMediaTrack(eTRACK_VIDEO);
-	double bufferValue = GetBufferValue(video);
+	MediaTrack *abrTrack = GetMediaTrack(GetPrimaryTrackType());
+	double bufferValue = GetBufferValue(abrTrack);
 	//long currBandwidth = GetStreamInfo(currProfileIndex)->bandwidthBitsPerSecond;
 	if(bufferValue > 0 && currProfileIndex == newProfileIndex)
 	{
@@ -2087,7 +2137,7 @@ void StreamAbstractionAAMP::GetDesiredProfileOnSteadyState(int currProfileIndex,
 		// steady state ,with no ABR cache available to determine actual bandwidth
 		// this state can happen due to timeouts
 		// Adding delta check: When bandwidth is higher than currentprofile bandwidth but insufficient to download both audio and video simultaneously, a delta less than 2000 kbps indicates a need for steady state rampdown.
-		if(bufferValue < mABRMinBuffer && !video->IsInjectionAborted())
+		if(bufferValue < mABRMinBuffer && !abrTrack->IsInjectionAborted())
 		{
 			if(aamp->GetLLDashServiceData()->lowLatencyMode || nwBandwidth == -1)
 			{
@@ -2216,11 +2266,11 @@ double StreamAbstractionAAMP::GetBufferValue(MediaTrack *track)
 int StreamAbstractionAAMP::GetDesiredProfileBasedOnCache(void)
 {
 	int desiredProfileIndex = currentProfileIndex;
-	MediaTrack *video = GetMediaTrack(eTRACK_VIDEO);
-	if(video != NULL)
+	MediaTrack *abrTrack = GetMediaTrack(GetPrimaryTrackType());
+	if(abrTrack != NULL)
 	{
-		double bufferValue = GetBufferValue(video);
-		if(aamp->GetLLDashServiceData()->lowLatencyMode && bufferValue < AAMP_LLDABR_MIN_BUFFER_VALUE && !video->IsLocalTSBInjection())
+		double bufferValue = GetBufferValue(abrTrack);
+		if(aamp->GetLLDashServiceData()->lowLatencyMode && bufferValue < AAMP_LLDABR_MIN_BUFFER_VALUE && !abrTrack->IsLocalTSBInjection())
 		{
 			//InsufficientBufferRule: Buffer is empty
 			AAMPLOG_WARN("Switch to index 0; buffer is about to drain :Buffer %lf !!",bufferValue);
@@ -2298,7 +2348,7 @@ int StreamAbstractionAAMP::GetDesiredProfileBasedOnCache(void)
 	}
 	else
 	{
-		AAMPLOG_WARN("video is null");  //CID:84160 - Null Returns
+		AAMPLOG_WARN("ABR track is null");  //CID:84160 - Null Returns
 	}
 	return desiredProfileIndex;
 }
@@ -2310,7 +2360,7 @@ bool StreamAbstractionAAMP::RampDownProfile(int http_error)
 {
 	bool ret = false;
 	int desiredProfileIndex = currentProfileIndex;
-	MediaTrack *video = GetMediaTrack(eTRACK_VIDEO);
+	MediaTrack *abrTrack = GetMediaTrack(GetPrimaryTrackType());
 	if (this->UseIframeTrack())
 	{
 		//We use only second last and lowest profiles for iframes
@@ -2324,9 +2374,9 @@ bool StreamAbstractionAAMP::RampDownProfile(int http_error)
 			AAMPLOG_WARN("lowestIframeProfile Invalid - Stream does not has an iframe track!! ");
 		}
 	}
-	else if (video)
+	else if (abrTrack)
 	{
-		double bufferValue = GetBufferValue(video);
+		double bufferValue = GetBufferValue(abrTrack);
 		if (bufferValue <= 2.0 )
 		{ // panic mode - jump directly to lowest profile
 			AAMPLOG_WARN("rampdown to lowest profile as buffer near zero");
@@ -2383,20 +2433,20 @@ bool StreamAbstractionAAMP::RampDownProfile(int http_error)
 			AAMPLOG_DEBUG(" profileIdxForBandwidthNotification updated to %d ",  profileIdxForBandwidthNotification);
 			ret = true;
 			long newBW = GetStreamInfo(profileIdxForBandwidthNotification)->bandwidthBitsPerSecond;
-			if(video)
+			if(abrTrack)
 			{
-				video->SetCurrentBandWidth( newBW );
+				abrTrack->SetCurrentBandWidth( newBW );
 				aamp->mhAbrManager.ResetCurrentlyAvailableBandwidth();
 				mBitrateReason = eAAMP_BITRATE_CHANGE_BY_RAMPDOWN;
 
 				// Send abr notification
-				video->ABRProfileChanged();
+				abrTrack->ABRProfileChanged();
 				mABRLowBufferCounter = 0 ;
 				mABRHighBufferCounter = 0;
 			}
 			else
 			{
-				AAMPLOG_WARN("Video is null");
+				AAMPLOG_WARN("ABR track is null");
 			}
 		}
 		else
@@ -2506,14 +2556,14 @@ void StreamAbstractionAAMP::CheckForProfileChange(void)
 
 		case ABRMode::ABR_MANAGER:
 		{
-			MediaTrack *video = GetMediaTrack(eTRACK_VIDEO);
-			if(video != NULL)
+			MediaTrack *abrTrack = GetMediaTrack(GetPrimaryTrackType());
+			if(abrTrack != NULL)
 			{
 				UpdateProfileBasedOnFragmentCache();
 			}
 			else
 			{
-				AAMPLOG_WARN("Video is null");  //CID:82070 - Null Returns
+				AAMPLOG_WARN("ABR track is null");  //CID:82070 - Null Returns
 			}
 			break;
 		}
@@ -2600,9 +2650,9 @@ bool StreamAbstractionAAMP::CheckIfPlayerRunningDry()
 bool StreamAbstractionAAMP::UpdateProfileBasedOnFragmentCache()
 {
 	bool retVal = false;
-	MediaTrack *video = GetMediaTrack(eTRACK_VIDEO);
+	MediaTrack *abrTrack = GetMediaTrack(GetPrimaryTrackType());
 	int desiredProfileIndex = currentProfileIndex;
-	double totalFetchedDuration = video->GetTotalFetchedDuration();
+	double totalFetchedDuration = abrTrack->GetTotalFetchedDuration();
 	const BitsPerSecond availBW = aamp->mhAbrManager.GetCurrentlyAvailableBandwidth();
 	aamp->UpdatePersistBandwidth(availBW);
 	bool checkProfileChange = aamp->mhAbrManager.CheckProfileChange(totalFetchedDuration,currentProfileIndex,availBW);
@@ -2645,9 +2695,9 @@ bool StreamAbstractionAAMP::UpdateProfileBasedOnFragmentCache()
 		this->currentProfileIndex = desiredProfileIndex;
 		profileIdxForBandwidthNotification = desiredProfileIndex;
 		AAMPLOG_DEBUG(" profileIdxForBandwidthNotification updated to %d ",  profileIdxForBandwidthNotification);
-		video->ABRProfileChanged();
+		abrTrack->ABRProfileChanged();
 		long newBW = GetStreamInfo(profileIdxForBandwidthNotification)->bandwidthBitsPerSecond;
-		video->SetCurrentBandWidth(newBW);
+		abrTrack->SetCurrentBandWidth(newBW);
 		aamp->mhAbrManager.ResetCurrentlyAvailableBandwidth();
 		mABRLowBufferCounter = 0 ;
 		mABRHighBufferCounter = 0;
@@ -3052,12 +3102,11 @@ bool StreamAbstractionAAMP::IsEOSReached()
  */
 double StreamAbstractionAAMP::GetLastInjectedFragmentPosition()
 {
-	// We get the position of video, we use video position for most of our position related things
-	MediaTrack *video = GetMediaTrack(eTRACK_VIDEO);
+	MediaTrack *primary = GetMediaTrack(GetPrimaryTrackType());
 	double pos = 0;
-	if (video)
+	if (primary)
 	{
-		pos = video->GetTotalInjectedDuration();
+		pos = primary->GetTotalInjectedDuration();
 	}
 	AAMPLOG_INFO("Last Injected fragment Position : %f", pos);
 	return pos;

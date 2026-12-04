@@ -33,12 +33,12 @@ static int PLAYERID_CNTR = 0;
 PrivateInstanceAAMP::PrivateInstanceAAMP(AampConfig *config) :
 	profiler(),
 	licenceFromManifest(false),
-	previousAudioType(eAUDIO_UNKNOWN),
 	isPreferredDRMConfigured(false),
 	mFogTSBEnabled(false),
 	mLiveOffset(AAMP_LIVE_OFFSET),
 	seek_pos_seconds(-1),
 	rate(0),
+	mSinkPaused(false),
 	subtitles_muted(true),
 	subscribedTags(),
 	httpHeaderResponses(),
@@ -117,6 +117,7 @@ PrivateInstanceAAMP::PrivateInstanceAAMP(AampConfig *config) :
 	mIsInbandCC(true),
 	bitrateList(),
 	userProfileStatus(false),
+	mAudioOnlyPb(false),
 	mCurrentAudioTrackIndex(-1),
 	mCurrentTextTrackIndex(-1),
 	mEncryptedPeriodFound(false),
@@ -137,9 +138,10 @@ PrivateInstanceAAMP::PrivateInstanceAAMP(AampConfig *config) :
 	mLocalAAMPTsb(false),
 	mVideoFormat(),
 	mAudioFormat(),
-	mPreviousAudioType(),
+	mPreviousAudioType(FORMAT_UNKNOWN),
 	mCurlShared(),
 	mIsChunkMode(false),
+	mLocalAAMPTsbFromConfig(false),
 	mLatencyMonitor(std::make_unique<AampLatencyMonitor>(this))
 {
 	mbPlayEnabled = true;
@@ -280,6 +282,57 @@ void PrivateInstanceAAMP::NotifySpeedChanged(float rate, bool changeState)
 	{
 		g_mockPrivateInstanceAAMP->NotifySpeedChanged(rate, changeState);
 	}
+}
+
+bool PrivateInstanceAAMP::RejectUnsupportedTrickplayRate(float requestedRate)
+{
+	bool reject = false;
+	if (g_mockPrivateInstanceAAMP != nullptr)
+	{
+		reject = g_mockPrivateInstanceAAMP->RejectUnsupportedTrickplayRate(requestedRate);
+	}
+	return reject;
+}
+
+bool PrivateInstanceAAMP::ArmDeferredSpeedChangedEvent(bool defer)
+{
+	if (g_mockPrivateInstanceAAMP != nullptr)
+	{
+		return g_mockPrivateInstanceAAMP->ArmDeferredSpeedChangedEvent(defer);
+	}
+	return false;
+}
+
+void PrivateInstanceAAMP::NotifySpeedChangedDeferred(float rate, bool changeState)
+{
+	if (g_mockPrivateInstanceAAMP != nullptr)
+	{
+		g_mockPrivateInstanceAAMP->NotifySpeedChangedDeferred(rate, changeState);
+	}
+}
+
+void PrivateInstanceAAMP::SendDeferredSpeedChangedEventIfExpired()
+{
+}
+
+void PrivateInstanceAAMP::SendSpeedChangedEvent(float rate)
+{
+}
+
+void PrivateInstanceAAMP::NotifyVideoFragmentCached()
+{
+}
+
+void PrivateInstanceAAMP::NotifyVideoFragmentInjected()
+{
+}
+
+void PrivateInstanceAAMP::StartTrickplayTransitionProfile(float fromRate, float toRate, long long startMs)
+{
+}
+
+void PrivateInstanceAAMP::MarkTrickplayTransition(TrickplayTransitionStage stage)
+{
 }
 
 void PrivateInstanceAAMP::NotifyReservationComplete(const std::string& reservationId)
@@ -739,7 +792,7 @@ bool PrivateInstanceAAMP::IsTuneCompleted()
 	return false;
 }
 
-void PrivateInstanceAAMP::SendWatermarkSessionUpdateEvent(uint32_t sessionHandle, uint32_t status, const std::string &system)
+void PrivateInstanceAAMP::SendWatermarkSessionUpdateEvent(const std::string& sessionHandle, uint32_t status, const std::string &system)
 {
 	return;
 }

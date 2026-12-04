@@ -538,6 +538,115 @@ TEST_F(PrivAampPrivTests, NotifyEOSReachedFastForwardAampTsbTest)
 }
 
 /**
+ * @brief A deferred speed changed event is sent once, when the first video fragment at the new rate is injected.
+ */
+TEST_F(PrivAampPrivTests, DeferredSpeedChanged_SentOnFirstFragmentInjected)
+{
+	constexpr float kRate = 4.0;
+	EXPECT_CALL(*g_mockAampConfig, IsConfigSet(_)).WillRepeatedly(Return(false));
+	EXPECT_CALL(*g_mockAampConfig, IsConfigSet(eAAMPConfig_DeferTrickplaySpeedChangedEvent)).WillRepeatedly(Return(true));
+
+	EXPECT_TRUE(testp_aamp->ArmDeferredSpeedChangedEvent(true));
+	EXPECT_CALL(*g_mockAampEventManager, SendEvent(SpeedChanged(kRate), _)).Times(0);
+	testp_aamp->NotifySpeedChangedDeferred(kRate, false);
+	::testing::Mock::VerifyAndClearExpectations(g_mockAampEventManager.get());
+
+	EXPECT_CALL(*g_mockAampEventManager, SendEvent(SpeedChanged(kRate), _)).Times(1);
+	testp_aamp->NotifyVideoFragmentInjected();
+	// Only the first fragment releases the event
+	testp_aamp->NotifyVideoFragmentInjected();
+}
+
+/**
+ * @brief The deferral is not armed when the config is not set.
+ */
+TEST_F(PrivAampPrivTests, DeferredSpeedChanged_ConfigNotSet_NotDeferred)
+{
+	constexpr float kRate = 4.0;
+	EXPECT_CALL(*g_mockAampConfig, IsConfigSet(_)).WillRepeatedly(Return(false));
+
+	EXPECT_FALSE(testp_aamp->ArmDeferredSpeedChangedEvent(true));
+	EXPECT_CALL(*g_mockAampEventManager, SendEvent(SpeedChanged(kRate), _)).Times(1);
+	testp_aamp->NotifySpeedChanged(kRate, false);
+}
+
+/**
+ * @brief Returning to normal play before the first trickplay fragment is injected drops the pending event.
+ *
+ * The first fragment injected after the return to normal play must not release the event of the
+ * rate that was left; only the speed changed event of the new rate is sent.
+ */
+TEST_F(PrivAampPrivTests, DeferredSpeedChanged_ReturnToNormalPlayBeforeInjection_DropsPendingEvent)
+{
+	EXPECT_CALL(*g_mockAampConfig, IsConfigSet(_)).WillRepeatedly(Return(false));
+	EXPECT_CALL(*g_mockAampConfig, IsConfigSet(eAAMPConfig_DeferTrickplaySpeedChangedEvent)).WillRepeatedly(Return(true));
+
+	EXPECT_TRUE(testp_aamp->ArmDeferredSpeedChangedEvent(true));
+	testp_aamp->NotifySpeedChangedDeferred(4.0, false);
+
+	// SetRate(1): not a deferred rate change, but it still has to drop the event pending for 4x
+	EXPECT_FALSE(testp_aamp->ArmDeferredSpeedChangedEvent(false));
+	EXPECT_CALL(*g_mockAampEventManager, SendEvent(SpeedChanged(4.0), _)).Times(0);
+	EXPECT_CALL(*g_mockAampEventManager, SendEvent(SpeedChanged(AAMP_NORMAL_PLAY_RATE), _)).Times(1);
+	testp_aamp->NotifyVideoFragmentInjected();
+	testp_aamp->NotifySpeedChanged(AAMP_NORMAL_PLAY_RATE, false);
+}
+
+/**
+ * @brief A newer speed change supersedes a pending deferred event.
+ */
+TEST_F(PrivAampPrivTests, DeferredSpeedChanged_NewerSpeedChange_DropsPendingEvent)
+{
+	EXPECT_CALL(*g_mockAampConfig, IsConfigSet(_)).WillRepeatedly(Return(false));
+	EXPECT_CALL(*g_mockAampConfig, IsConfigSet(eAAMPConfig_DeferTrickplaySpeedChangedEvent)).WillRepeatedly(Return(true));
+
+	EXPECT_TRUE(testp_aamp->ArmDeferredSpeedChangedEvent(true));
+	testp_aamp->NotifySpeedChangedDeferred(4.0, false);
+
+	EXPECT_CALL(*g_mockAampEventManager, SendEvent(SpeedChanged(4.0), _)).Times(0);
+	EXPECT_CALL(*g_mockAampEventManager, SendEvent(SpeedChanged(0.0), _)).Times(1);
+	testp_aamp->NotifySpeedChanged(0, false);
+	testp_aamp->NotifyVideoFragmentInjected();
+}
+
+/**
+ * @brief A state changed listener can call back into the player while a speed change is being notified.
+ *
+ * NotifySpeedChanged() changes the state, which delivers AAMP_EVENT_STATE_CHANGED synchronously on the
+ * caller's (main) thread. An application handling it may change the rate or stop playback, which arms or
+ * cancels the deferred speed changed event. That must not deadlock on the deferral's lock.
+ */
+TEST_F(PrivAampPrivTests, DeferredSpeedChanged_StateChangedListenerReentersPlayer_DoesNotDeadlock)
+{
+	EXPECT_CALL(*g_mockAampConfig, IsConfigSet(_)).WillRepeatedly(Return(false));
+	testp_aamp->SetState(eSTATE_PAUSED, false);
+
+	EXPECT_CALL(*g_mockAampEventManager, IsEventListenerAvailable(AAMP_EVENT_STATE_CHANGED)).WillRepeatedly(Return(true));
+	TestablePrivAamp *player = testp_aamp;
+	EXPECT_CALL(*g_mockAampEventManager, SendEvent(AnEventOfType(AAMP_EVENT_STATE_CHANGED), AAMP_EVENT_SYNC_MODE))
+		.WillOnce([player](const AAMPEventPtr &, AAMPEventMode) {
+			// What a rate change or stop requested from the listener does first
+			(void)player->ArmDeferredSpeedChangedEvent(false);
+		});
+	EXPECT_CALL(*g_mockAampEventManager, SendEvent(SpeedChanged(AAMP_NORMAL_PLAY_RATE), _)).Times(1);
+
+	auto done = std::make_shared<std::promise<void>>();
+	std::future<void> finished = done->get_future();
+	std::thread([player, done] {
+		player->NotifySpeedChanged(AAMP_NORMAL_PLAY_RATE, true);
+		done->set_value();
+	}).detach();
+
+	if (finished.wait_for(std::chrono::seconds(5)) != std::future_status::ready)
+	{
+		// The notifying thread is stuck holding the player; leak it rather than delete it under that thread
+		testp_aamp = nullptr;
+		FAIL() << "NotifySpeedChanged() deadlocked when the state changed listener re-entered the player";
+	}
+	EXPECT_EQ(testp_aamp->GetState(), eSTATE_PLAYING);
+}
+
+/**
  * @brief Change the language while playing live with AAMP TSB enabled.
  */
 TEST_F(PrivAampPrivTests, SetPreferredLanguagesPlayingLiveAampTsbTest)
@@ -4479,6 +4588,64 @@ TEST_F(PrivAampTests,SendSupportedSpeedsChangedEventTest)
 	p_aamp->SendSupportedSpeedsChangedEvent(FALSE);
 }
 
+/**
+ * @brief Rates that are not trick play are never rejected, even without trickplay support.
+ *
+ * Oracle: normal play, pause and slow motion are not trick play, and progressive content changes rate
+ * in the pipeline, so none of them is rejected and no speed is reported.
+ */
+TEST_F(PrivAampTests, RejectUnsupportedTrickplayRate_NotTrickPlay_NotRejected)
+{
+	p_aamp->mIsIframeTrackPresent = false;
+	p_aamp->mMediaFormat = eMEDIAFORMAT_DASH;
+	EXPECT_CALL(*g_mockAampEventManager, SendEvent(AnEventOfType(AAMP_EVENT_SPEED_CHANGED), _)).Times(0);
+
+	EXPECT_FALSE(p_aamp->RejectUnsupportedTrickplayRate(AAMP_NORMAL_PLAY_RATE));
+	EXPECT_FALSE(p_aamp->RejectUnsupportedTrickplayRate(AAMP_RATE_PAUSE));
+	EXPECT_FALSE(p_aamp->RejectUnsupportedTrickplayRate(AAMP_SLOWMOTION_RATE));
+
+	p_aamp->mMediaFormat = eMEDIAFORMAT_PROGRESSIVE;
+	EXPECT_FALSE(p_aamp->RejectUnsupportedTrickplayRate(4.0f));
+}
+
+/**
+ * @brief A trick rate is accepted when the stream abstraction reports trickplay support.
+ */
+TEST_F(PrivAampTests, RejectUnsupportedTrickplayRate_TrickplaySupported_NotRejected)
+{
+	p_aamp->mIsIframeTrackPresent = true;
+	p_aamp->mMediaFormat = eMEDIAFORMAT_DASH;
+	EXPECT_CALL(*g_mockAampEventManager, SendEvent(AnEventOfType(AAMP_EVENT_SPEED_CHANGED), _)).Times(0);
+
+	EXPECT_FALSE(p_aamp->RejectUnsupportedTrickplayRate(4.0f));
+	EXPECT_FALSE(p_aamp->RejectUnsupportedTrickplayRate(-16.0f));
+}
+
+/**
+ * @brief An unsupported trick rate is rejected and the unchanged speed is reported without a state change.
+ *
+ * Oracle: the application is told the speed the player is still at (the current rate while playing,
+ * 0 while paused), and the player state is not changed, since the requested rate was not applied.
+ */
+TEST_F(PrivAampTests, RejectUnsupportedTrickplayRate_Unsupported_ReportsUnchangedSpeedWithoutStateChange)
+{
+	p_aamp->mIsIframeTrackPresent = false;
+	p_aamp->mMediaFormat = eMEDIAFORMAT_DASH;
+	p_aamp->rate = AAMP_NORMAL_PLAY_RATE;
+	const AAMPPlayerState stateBefore = p_aamp->GetState();
+
+	p_aamp->mSinkPaused = false;
+	EXPECT_CALL(*g_mockAampEventManager, SendEvent(SpeedChanged(AAMP_NORMAL_PLAY_RATE), _)).Times(1);
+	EXPECT_TRUE(p_aamp->RejectUnsupportedTrickplayRate(4.0f));
+
+	p_aamp->mSinkPaused = true;
+	EXPECT_CALL(*g_mockAampEventManager, SendEvent(SpeedChanged(AAMP_RATE_PAUSE), _)).Times(1);
+	EXPECT_TRUE(p_aamp->RejectUnsupportedTrickplayRate(4.0f));
+
+	EXPECT_EQ(p_aamp->GetState(), stateBefore);
+	EXPECT_FLOAT_EQ(p_aamp->rate, AAMP_NORMAL_PLAY_RATE);
+}
+
 TEST_F(PrivAampTests,SendBlockedEventTest)
 {
 	p_aamp->SendBlockedEvent("SAMPLE","streamCheck");
@@ -4486,7 +4653,19 @@ TEST_F(PrivAampTests,SendBlockedEventTest)
 
 TEST_F(PrivAampTests,SendWatermarkSessionUpdateEventTest)
 {
-	p_aamp->SendWatermarkSessionUpdateEvent(100,200,"SystemString");
+	const std::string sessionHandle = "4d1cb20e-48f0-4b81-9dd9-7d82ab9ba12f";
+	WatermarkSessionUpdateEventPtr sentEvent;
+	EXPECT_CALL(*g_mockAampEventManager, SendEvent(AnEventOfType(AAMP_EVENT_WATERMARK_SESSION_UPDATE), AAMP_EVENT_ASYNC_MODE))
+		.WillOnce([&sentEvent](const AAMPEventPtr &event, AAMPEventMode) {
+			sentEvent = std::dynamic_pointer_cast<WatermarkSessionUpdateEvent>(event);
+		});
+
+	p_aamp->SendWatermarkSessionUpdateEvent(sessionHandle, 200, "SystemString");
+
+	ASSERT_NE(sentEvent, nullptr);
+	EXPECT_EQ(sentEvent->getSessionHandle(), sessionHandle);
+	EXPECT_EQ(sentEvent->getStatus(), 200u);
+	EXPECT_EQ(sentEvent->getSystem(), "SystemString");
 }
 
 TEST_F(PrivAampTests,IsTuneCompletedTest)
@@ -4577,6 +4756,64 @@ TEST_F(PrivAampTests,SetAlternateContentsTest)
 	EXPECT_CALL(*g_MockPrivateCDAIObjectMPD, SetAlternateContents(_, _, _)).Times(0);
 	EXPECT_CALL(*g_mockAampEventManager, SendEvent(AdResolved(false, "adstringId", "1051-2", "A configuration issue prevents player from handling ads"), _));
 	p_aamp->SetAlternateContents("adBraeakId","adstringId","http://sampleurl.com");
+}
+
+// Before tune (no CDAI object yet), cancelling a VOD break must drop both its queued
+// registration and its queued alternate content, so the replay at tune neither registers
+// nor resolves it.  The other break is left queued for replay.
+TEST_F(PrivAampTests, CancelVodAdBreak_PreTune_RemovesQueuedBreakAndAlternateContent)
+{
+	EXPECT_CALL(*g_mockAampConfig, IsConfigSet(eAAMPConfig_EnableClientDai))
+		.WillRepeatedly(Return(true));
+	EXPECT_CALL(*g_mockAampEventManager, SendEvent(_, _)).Times(0);
+	ASSERT_EQ(p_aamp->mCdaiObject, nullptr);
+
+	p_aamp->RegisterVodAdBreak("brkA", 30.0, 15.0, "midroll");
+	p_aamp->RegisterVodAdBreak("brkB", 30.0, 20.0, "midroll");
+	p_aamp->SetAlternateContents("brkA", "brkA:ad", "http://ads.example.com/a.mpd");
+	p_aamp->SetAlternateContents("brkB", "brkB:ad", "http://ads.example.com/b.mpd");
+
+	p_aamp->CancelVodAdBreak("brkA");
+
+	ASSERT_EQ(p_aamp->mPendingVodAdBreaks.size(), 1u);
+	EXPECT_EQ(p_aamp->mPendingVodAdBreaks[0].breakId, "brkB");
+	ASSERT_EQ(p_aamp->mPendingAlternateContents.size(), 1u);
+	EXPECT_EQ(p_aamp->mPendingAlternateContents[0].adBreakId, "brkB");
+	EXPECT_EQ(p_aamp->mPendingAlternateContents[0].adId, "brkB:ad");
+	EXPECT_EQ(p_aamp->mPendingAlternateContents[0].url, "http://ads.example.com/b.mpd");
+}
+
+// Alternate content queued before the break is registered (PPJS calls setAlternateContent
+// first) is also dropped when the break is cancelled before tune.
+TEST_F(PrivAampTests, CancelVodAdBreak_PreTune_AlternateContentQueuedBeforeRegistration)
+{
+	EXPECT_CALL(*g_mockAampConfig, IsConfigSet(eAAMPConfig_EnableClientDai))
+		.WillRepeatedly(Return(true));
+
+	p_aamp->SetAlternateContents("brkA", "brkA:ad", "http://ads.example.com/a.mpd");
+	p_aamp->RegisterVodAdBreak("brkA", 0.0, 15.0, "preroll");
+
+	p_aamp->CancelVodAdBreak("brkA");
+
+	EXPECT_TRUE(p_aamp->mPendingVodAdBreaks.empty());
+	EXPECT_TRUE(p_aamp->mPendingAlternateContents.empty());
+}
+
+// Cancelling an unknown break before tune leaves both pending queues untouched.
+TEST_F(PrivAampTests, CancelVodAdBreak_PreTune_UnknownBreak_QueuesUntouched)
+{
+	EXPECT_CALL(*g_mockAampConfig, IsConfigSet(eAAMPConfig_EnableClientDai))
+		.WillRepeatedly(Return(true));
+
+	p_aamp->RegisterVodAdBreak("brkA", 30.0, 15.0, "midroll");
+	p_aamp->SetAlternateContents("brkA", "brkA:ad", "http://ads.example.com/a.mpd");
+
+	p_aamp->CancelVodAdBreak("brkUnknown");
+
+	ASSERT_EQ(p_aamp->mPendingVodAdBreaks.size(), 1u);
+	EXPECT_EQ(p_aamp->mPendingVodAdBreaks[0].breakId, "brkA");
+	ASSERT_EQ(p_aamp->mPendingAlternateContents.size(), 1u);
+	EXPECT_EQ(p_aamp->mPendingAlternateContents[0].adBreakId, "brkA");
 }
 
 
@@ -7163,7 +7400,7 @@ TEST_F(PrivAampTests, GetFileTest_EnableLowBWTimeoutOnNotLowestProfile)
 	EXPECT_CALL(*g_mockStreamAbstractionAAMP, IsCurrentProfileLowest()).WillOnce(Return(false));
 	EXPECT_CALL(*g_mockCurl, curl_easy_setopt_ptr( mCurlEasyHandle, CURLOPT_PROGRESSDATA, _))
 		.WillOnce(Invoke([lowBWTimeoutValue](void* handle, CURLoption option, const void* param) -> CURLcode {
-			const CurlProgressCbContext* ctx = static_cast<const CurlProgressCbContext*>(param);
+			const CurlCallbackContext* ctx = static_cast<const CurlCallbackContext*>(param);
 			EXPECT_EQ(ctx->lowBWTimeout, lowBWTimeoutValue);
 			return CURLE_OK;
 		}));
@@ -7199,13 +7436,287 @@ TEST_F(PrivAampTests, GetFileTest_DisableLowBWTimeoutOnLowestProfile)
 	EXPECT_CALL(*g_mockStreamAbstractionAAMP, IsCurrentProfileLowest()).WillOnce(Return(true));
 	EXPECT_CALL(*g_mockCurl, curl_easy_setopt_ptr( mCurlEasyHandle, CURLOPT_PROGRESSDATA, _))
 		.WillOnce(Invoke([](void* handle, CURLoption option, const void* param) -> CURLcode {
-			const CurlProgressCbContext* ctx = static_cast<const CurlProgressCbContext*>(param);
+			const CurlCallbackContext* ctx = static_cast<const CurlCallbackContext*>(param);
 			EXPECT_EQ(ctx->lowBWTimeout, 0);
 			return CURLE_OK;
 		}));
 
 	int http_error{-1};
 	p_aamp->GetFile("remoteurl", mType, gBuff, effectiveUrl, http_error);
+}
+
+/**
+ * @brief Capture the shared callback data pointer configured by GetFile.
+ */
+struct GetFileCallbackDataCapture
+{
+	const void *sharedData = nullptr;
+	bool sawWriteData = false;
+	bool sawHeaderData = false;
+	bool sawProgressData = false;
+	bool allCallbackDataMatches = true;
+
+	void Capture(CURLoption option, const void *data)
+	{
+		switch (option)
+		{
+			case CURLOPT_WRITEDATA:
+				sawWriteData = true;
+				break;
+			case CURLOPT_HEADERDATA:
+				sawHeaderData = true;
+				break;
+			case CURLOPT_PROGRESSDATA:
+				sawProgressData = true;
+				break;
+			default:
+				return;
+		}
+
+		if (!data)
+		{
+			allCallbackDataMatches = false;
+		}
+		if (!sharedData)
+		{
+			sharedData = data;
+		}
+		else if (sharedData != data)
+		{
+			allCallbackDataMatches = false;
+		}
+	}
+
+	CurlCallbackContext *GetContext() const
+	{
+		return const_cast<CurlCallbackContext *>(
+			static_cast<const CurlCallbackContext *>(sharedData));
+	}
+};
+
+static void SetUpGetFileAudioTest(PrivateInstanceAAMP *aamp, CURL *curlHandle)
+{
+	// These GetFile tests deliberately do not assert the http_error output. In L1 the fakes report a
+	// connect time of 0 and IsCurlTimeoutFailure() is always true, so GetFile ends up mapping the final
+	// code to OPERATION_TIMEOUT_CONNECTIVITY_AAMP whatever the attempt returned. They assert the return
+	// value, the number of curl_easy_perform calls and the shared context state instead.
+	aamp->mpStreamAbstractionAAMP = g_mockStreamAbstractionAAMP.get();
+	aamp->EnableDownloads();
+	aamp->curl[eCURLINSTANCE_AUDIO] = curlHandle;
+	aamp->curlDLTimeout[eCURLINSTANCE_AUDIO] = 2000;
+
+	EXPECT_CALL(*g_mockAampConfig, GetConfigValue(Matcher<AAMPConfigSettingInt>(_)))
+		.WillRepeatedly(Return(0));
+	EXPECT_CALL(*g_mockAampConfig, GetConfigValue(Matcher<AAMPConfigSettingFloat>(_)))
+		.WillRepeatedly(Return(0.0));
+	EXPECT_CALL(*g_mockAampConfig, GetConfigValue(Matcher<AAMPConfigSettingString>(_)))
+		.WillRepeatedly(Return(""));
+
+	EXPECT_CALL(*g_mockCurl, curl_easy_setopt_str(curlHandle, _, _))
+		.WillRepeatedly(Return(CURLE_OK));
+	EXPECT_CALL(*g_mockCurl, curl_easy_setopt_long(curlHandle, _, _))
+		.WillRepeatedly(Return(CURLE_OK));
+}
+
+/**
+ * @brief Verify GetFile registers one non-null context for all curl callbacks.
+ */
+TEST_F(PrivAampTests, GetFileTest_UsesSharedContextForCurlCallbacks)
+{
+	SetUpGetFileAudioTest(p_aamp, mCurlEasyHandle);
+
+	std::vector<uint8_t> buffer;
+	GetFileCallbackDataCapture callbackData;
+	EXPECT_CALL(*g_mockCurl, curl_easy_setopt_ptr(mCurlEasyHandle, _, _))
+		.WillRepeatedly(Invoke([&callbackData](CURL *, CURLoption option, const void *data) {
+			callbackData.Capture(option, data);
+			return CURLE_OK;
+		}));
+	EXPECT_CALL(*g_mockCurl, curl_easy_perform(mCurlEasyHandle))
+		.WillOnce(Invoke([&buffer](CURL *) {
+			buffer.push_back(0x41);
+			return CURLE_OK;
+		}));
+	EXPECT_CALL(*g_mockAampCurlStore, GetCurlResponseCode(mCurlEasyHandle))
+		.WillOnce(Return(200));
+
+	std::string effectiveUrl;
+	int http_error{-1};
+	const bool result = p_aamp->GetFile("https://example.com/audio", eMEDIATYPE_AUDIO,
+		buffer, effectiveUrl, http_error, nullptr, nullptr, eCURLINSTANCE_AUDIO);
+
+	EXPECT_TRUE(result);
+	EXPECT_TRUE(callbackData.sawWriteData);
+	EXPECT_TRUE(callbackData.sawHeaderData);
+	EXPECT_TRUE(callbackData.sawProgressData);
+	EXPECT_TRUE(callbackData.allCallbackDataMatches);
+}
+
+/**
+ * @brief Verify a stalled audio attempt retries with clean shared progress state.
+ */
+TEST_F(PrivAampTests, GetFileTest_StallRetryResetsSharedProgressContext)
+{
+	SetUpGetFileAudioTest(p_aamp, mCurlEasyHandle);
+
+	GetFileCallbackDataCapture callbackData;
+	EXPECT_CALL(*g_mockCurl, curl_easy_setopt_ptr(mCurlEasyHandle, _, _))
+		.WillRepeatedly(Invoke([&callbackData](CURL *, CURLoption option, const void *data) {
+			callbackData.Capture(option, data);
+			return CURLE_OK;
+		}));
+	EXPECT_CALL(*g_mockAampCurlStore, GetCurlResponseCode(mCurlEasyHandle))
+		.WillOnce(Return(200));
+
+	std::vector<uint8_t> buffer;
+	int performCalls = 0;
+	int firstProgressResult = 0;
+	bool retryStateWasClean = false;
+	EXPECT_CALL(*g_mockCurl, curl_easy_perform(mCurlEasyHandle))
+		.Times(2)
+		.WillOnce(Invoke([&](CURL *) {
+			++performCalls;
+			CurlCallbackContext *context = callbackData.GetContext();
+			EXPECT_NE(context, nullptr);
+			if (!context)
+			{
+				return CURLE_ABORTED_BY_CALLBACK;
+			}
+
+			context->stallTimeout = 1;
+			context->downloadSize = 16.0;
+			context->downloadUpdatedTime = NOW_STEADY_TS_MS - 2000;
+			firstProgressResult = p_aamp->HandleSSLProgressCallback(
+				context, 16.0, 16.0, 0.0, 0.0);
+			EXPECT_EQ(firstProgressResult, 1);
+			EXPECT_EQ(context->abortReason, eCURL_ABORT_REASON_STALL_TIMEDOUT);
+
+			context->downloadNow = 123.0;
+			context->downloadNowUpdatedTime = NOW_STEADY_TS_MS - 1000;
+			context->dlStarted = false;
+			return CURLE_ABORTED_BY_CALLBACK;
+		}))
+		.WillOnce(Invoke([&](CURL *) {
+			++performCalls;
+			CurlCallbackContext *context = callbackData.GetContext();
+			EXPECT_NE(context, nullptr);
+			if (!context)
+			{
+				return CURLE_WRITE_ERROR;
+			}
+
+			retryStateWasClean =
+				context->abortReason == eCURL_ABORT_REASON_NONE &&
+				context->downloadSize == -1.0 &&
+				context->downloadUpdatedTime == -1 &&
+				context->downloadNow == -1.0 &&
+				context->downloadNowUpdatedTime == -1 &&
+				context->dlStarted;
+			buffer.push_back(0x41);
+			return CURLE_OK;
+		}));
+
+	std::string effectiveUrl;
+	int http_error{-1};
+	const bool result = p_aamp->GetFile("https://example.com/audio", eMEDIATYPE_AUDIO,
+		buffer, effectiveUrl, http_error, nullptr, nullptr, eCURLINSTANCE_AUDIO);
+
+	EXPECT_TRUE(result);
+	EXPECT_EQ(performCalls, 2);
+	EXPECT_EQ(firstProgressResult, 1);
+	EXPECT_TRUE(retryStateWasClean);
+}
+
+/**
+ * @brief Preserve a write-callback error instead of retrying it as a progress timeout.
+ */
+TEST_F(PrivAampTests, GetFileTest_PreservesWriteCallbackFailureWithoutRetry)
+{
+	SetUpGetFileAudioTest(p_aamp, mCurlEasyHandle);
+
+	GetFileCallbackDataCapture callbackData;
+	EXPECT_CALL(*g_mockCurl, curl_easy_setopt_ptr(mCurlEasyHandle, _, _))
+		.WillRepeatedly(Invoke([&callbackData](CURL *, CURLoption option, const void *data) {
+			callbackData.Capture(option, data);
+			return CURLE_OK;
+		}));
+
+	int performCalls = 0;
+	EXPECT_CALL(*g_mockCurl, curl_easy_perform(mCurlEasyHandle))
+		.Times(1)
+		.WillOnce(Invoke([&](CURL *) {
+			++performCalls;
+			CurlCallbackContext *context = callbackData.GetContext();
+			EXPECT_NE(context, nullptr);
+			if (context)
+			{
+				context->abortReason = eCURL_ABORT_REASON_CHUNKED_PARSER_ERROR;
+			}
+			return CURLE_WRITE_ERROR;
+		}));
+
+	std::vector<uint8_t> buffer;
+	std::string effectiveUrl;
+	int http_error{-1};
+	const bool result = p_aamp->GetFile("https://example.com/audio", eMEDIATYPE_AUDIO,
+		buffer, effectiveUrl, http_error, nullptr, nullptr, eCURLINSTANCE_AUDIO);
+
+	// Not retried: with the fakes every code is a "timeout", so a retry would show up as extra perform calls
+	EXPECT_FALSE(result);
+	EXPECT_EQ(performCalls, 1);
+}
+
+/**
+ * @brief Treat a stall after chunk injection as partial success without replaying chunks.
+ */
+TEST_F(PrivAampTests, GetFileTest_StallAfterChunkInjectionReturnsPartialSuccess)
+{
+	SetUpGetFileAudioTest(p_aamp, mCurlEasyHandle);
+
+	GetFileCallbackDataCapture callbackData;
+	EXPECT_CALL(*g_mockCurl, curl_easy_setopt_ptr(mCurlEasyHandle, _, _))
+		.WillRepeatedly(Invoke([&callbackData](CURL *, CURLoption option, const void *data) {
+			callbackData.Capture(option, data);
+			return CURLE_OK;
+		}));
+
+	int performCalls = 0;
+	int progressResult = 0;
+	EXPECT_CALL(*g_mockCurl, curl_easy_perform(mCurlEasyHandle))
+		.Times(1)
+		.WillOnce(Invoke([&](CURL *) {
+			++performCalls;
+			CurlCallbackContext *context = callbackData.GetContext();
+			EXPECT_NE(context, nullptr);
+			if (!context)
+			{
+				return CURLE_ABORTED_BY_CALLBACK;
+			}
+
+			context->stallTimeout = 1;
+			context->downloadSize = 8.0;
+			context->downloadUpdatedTime = NOW_STEADY_TS_MS - 2000;
+			progressResult = p_aamp->HandleSSLProgressCallback(
+				context, 8.0, 8.0, 0.0, 0.0);
+			EXPECT_EQ(progressResult, 1);
+			EXPECT_EQ(context->abortReason, eCURL_ABORT_REASON_STALL_TIMEDOUT);
+
+			context->chunkInjectionUsed = true;
+			context->bufferOffset = 1;
+			context->buffer.push_back(0x42);
+			return CURLE_ABORTED_BY_CALLBACK;
+		}));
+
+	std::vector<uint8_t> buffer;
+	std::string effectiveUrl;
+	int http_error{-1};
+	const bool result = p_aamp->GetFile("https://example.com/audio", eMEDIATYPE_AUDIO,
+		buffer, effectiveUrl, http_error, nullptr, nullptr, eCURLINSTANCE_AUDIO);
+
+	EXPECT_TRUE(result);
+	EXPECT_EQ(performCalls, 1);
+	EXPECT_EQ(progressResult, 1);
+	EXPECT_EQ(buffer.size(), 1u);
 }
 
 #if defined(CURL_HTTP_VERSION_3ONLY) || defined(AAMP_HTTP3_SUPPORTED)

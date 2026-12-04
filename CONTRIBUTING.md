@@ -30,8 +30,8 @@ All contributions must follow the coding standards and architectural principles 
 - [Custom Copilot Instructions](.github/copilot-instructions.md)
 - [C++ Coding Standards](.github/instructions/cpp.instructions.md)
 - [Architecture & Design](.github/instructions/aamp.instructions.md)
-- [Testing Requirements](.github/instructions/testing.instructions.md)
-- [Legacy C++ Refactoring Patterns](.github/instructions/legacy-cpp-patterns.instructions.md)
+- [Testing Requirements](.github/skills/aamp-l1-testing/SKILL.md)
+- [Legacy C++ Refactoring Policy](.github/instructions/cpp.instructions.md)
 
 ## Pull Request Process
 
