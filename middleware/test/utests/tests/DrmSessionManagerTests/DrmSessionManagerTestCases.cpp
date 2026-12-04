@@ -19,6 +19,13 @@
 
 #include <gtest/gtest.h>
 #include <gmock/gmock.h>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <functional>
+#include <map>
+#include <mutex>
+#include <thread>
 #include <vector>
 #include <memory>
 #include "DrmSessionManager.h"
@@ -43,6 +50,177 @@ using ::testing::Invoke;
 
 // Forward declarations for fakes
 extern MockOpenCdmSessionAdapter *g_mockOpenCdmSessionAdapter;
+
+class InitializingDrmSession : public DrmSession
+{
+public:
+	explicit InitializingDrmSession(const std::string& systemId)
+		: DrmSession(systemId)
+	{
+	}
+
+	void generateDRMSession(const uint8_t*, uint32_t, std::string&) override {}
+	DrmData* generateKeyRequest(std::string&, uint32_t) override { return nullptr; }
+	int processDRMKey(DrmData*, uint32_t) override { return 0; }
+	KeyState getState() override { return KEY_INIT; }
+	void clearDecryptContext() override {}
+};
+
+class ReadyDrmSession : public DrmSession
+{
+public:
+	ReadyDrmSession(const std::string& systemId, std::function<void()> onGetState)
+		: DrmSession(systemId)
+		, mOnGetState(std::move(onGetState))
+	{
+	}
+
+	void generateDRMSession(const uint8_t*, uint32_t, std::string&) override {}
+	DrmData* generateKeyRequest(std::string&, uint32_t) override { return nullptr; }
+	int processDRMKey(DrmData*, uint32_t) override { return 0; }
+	KeyState getState() override
+	{
+		if (mOnGetState)
+		{
+			mOnGetState();
+		}
+		return KEY_READY;
+	}
+	void clearDecryptContext() override {}
+
+private:
+	std::function<void()> mOnGetState;
+};
+
+class NoopDrmCallbacks : public DrmCallbacks
+{
+public:
+	void Individualization(const std::string&) override {}
+	void LicenseRenewal(DrmHelperPtr, void*) override {}
+};
+
+class BlockingInitializationDrmSession : public DrmSession
+{
+public:
+	explicit BlockingInitializationDrmSession(const std::string& systemId)
+		: DrmSession(systemId)
+		, mEntered(false)
+		, mReleased(false)
+	{
+	}
+
+	void generateDRMSession(const uint8_t*, uint32_t, std::string&) override
+	{
+		std::unique_lock<std::mutex> lock(mMutex);
+		mEntered = true;
+		mCondition.notify_all();
+		mCondition.wait(lock, [&]() { return mReleased; });
+	}
+	DrmData* generateKeyRequest(std::string&, uint32_t) override { return nullptr; }
+	int processDRMKey(DrmData*, uint32_t) override { return 0; }
+	KeyState getState() override { return KEY_INIT; }
+	void clearDecryptContext() override {}
+
+	bool WaitUntilEntered()
+	{
+		std::unique_lock<std::mutex> lock(mMutex);
+		return mCondition.wait_for(lock, std::chrono::seconds(2),
+				[&]() { return mEntered; });
+	}
+
+	void AllowInitializationToReturn()
+	{
+		{
+			std::lock_guard<std::mutex> lock(mMutex);
+			mReleased = true;
+		}
+		mCondition.notify_all();
+	}
+
+private:
+	std::mutex mMutex;
+	std::condition_variable mCondition;
+	bool mEntered;
+	bool mReleased;
+};
+
+class BlockingCallbackDrmSession : public DrmSession
+{
+public:
+	BlockingCallbackDrmSession(const std::string& systemId,
+			std::function<void()> callback)
+		: DrmSession(systemId)
+		, mCallback(std::move(callback))
+		, mEntered(false)
+		, mAllowCallback(false)
+		, mCallbackDone(false)
+		, mAllowReturn(false)
+	{
+	}
+
+	void generateDRMSession(const uint8_t*, uint32_t, std::string&) override {}
+	DrmData* generateKeyRequest(std::string&, uint32_t) override { return nullptr; }
+	int processDRMKey(DrmData*, uint32_t) override
+	{
+		{
+			std::unique_lock<std::mutex> lock(mMutex);
+			mEntered = true;
+			mCondition.notify_all();
+			mCondition.wait(lock, [&]() { return mAllowCallback; });
+		}
+		mCallback();
+		{
+			std::unique_lock<std::mutex> lock(mMutex);
+			mCallbackDone = true;
+			mCondition.notify_all();
+			mCondition.wait(lock, [&]() { return mAllowReturn; });
+		}
+		return -1;
+	}
+	KeyState getState() override { return KEY_ERROR; }
+	void clearDecryptContext() override {}
+
+	bool WaitUntilEntered()
+	{
+		std::unique_lock<std::mutex> lock(mMutex);
+		return mCondition.wait_for(lock, std::chrono::seconds(2),
+				[&]() { return mEntered; });
+	}
+
+	void AllowCallback()
+	{
+		{
+			std::lock_guard<std::mutex> lock(mMutex);
+			mAllowCallback = true;
+		}
+		mCondition.notify_all();
+	}
+
+	bool WaitUntilCallbackDone()
+	{
+		std::unique_lock<std::mutex> lock(mMutex);
+		return mCondition.wait_for(lock, std::chrono::seconds(2),
+				[&]() { return mCallbackDone; });
+	}
+
+	void AllowOperationReturn()
+	{
+		{
+			std::lock_guard<std::mutex> lock(mMutex);
+			mAllowReturn = true;
+		}
+		mCondition.notify_all();
+	}
+
+private:
+	std::function<void()> mCallback;
+	std::mutex mMutex;
+	std::condition_variable mCondition;
+	bool mEntered;
+	bool mAllowCallback;
+	bool mCallbackDone;
+	bool mAllowReturn;
+};
 
 /**
  * @brief Testable DrmSessionManager that provides controlled access to protected members for testing
@@ -76,8 +254,32 @@ public:
 		}
 	}
 
+	void MarkSlotPrimary(int slot)
+	{
+		std::lock_guard<std::mutex> guard(cachedKeyMutex);
+		cachedKeyIDs[slot].isPrimaryKeyId = true;
+	}
+
+	bool SlotHasFailedEntries(int slot)
+	{
+		std::lock_guard<std::mutex> guard(cachedKeyMutex);
+		return cachedKeyIDs[slot].isFailedKeyEntries;
+	}
+
+	std::vector<uint8_t> GetCachedKeyId(int slot)
+	{
+		std::lock_guard<std::mutex> guard(cachedKeyMutex);
+		if (cachedKeyIDs[slot].data.empty())
+		{
+			return {};
+		}
+		return cachedKeyIDs[slot].data.front().keyId;
+	}
+
 	// Expose drmSessionContexts for test setup
 	using DrmSessionManager::drmSessionContexts;
+	using DrmSessionManager::InvokeLicenseDataCb;
+	using DrmSessionManager::clearSessionData;
 
 private:
 	int mMaxSessions;
@@ -580,6 +782,818 @@ TEST_F(DrmSessionManagerComplexTests, DrmSessionContext_DefaultConstructor_Initi
 
 	EXPECT_TRUE(context.data.empty());
 	EXPECT_EQ(context.drmSession, nullptr);
+	EXPECT_EQ(context.reservationState.load(), DrmSessionReservationState::Available);
+	EXPECT_EQ(context.reservationGeneration.load(), 0);
+}
+
+TEST_F(DrmSessionManagerComplexTests, DrmSessionContext_ReservationGenerationRejectsStaleToken)
+{
+	DrmSessionContext context;
+	const std::vector<uint8_t> firstKey = {0x01, 0x02};
+	const std::vector<uint8_t> secondKey = {0x03, 0x04};
+
+	const auto first = context.BeginReservation(1, firstKey, "drm-system");
+	ASSERT_TRUE(context.IsReservationCurrent(first, 1));
+	EXPECT_FALSE(context.IsReservationCurrent(first, 2));
+	ASSERT_TRUE(context.CompleteReservation(first, 1));
+
+	const auto second = context.BeginReservation(1, secondKey, "drm-system");
+	EXPECT_GT(second.generation, first.generation);
+	EXPECT_FALSE(context.IsReservationCurrent(first, 1));
+	EXPECT_TRUE(context.IsReservationCurrent(second, 1));
+
+	context.InvalidateReservation();
+	EXPECT_FALSE(context.IsReservationCurrent(second, 1));
+	EXPECT_EQ(context.reservationState.load(), DrmSessionReservationState::Available);
+}
+
+TEST_F(DrmSessionManagerComplexTests, LegacyLicenseCallback_AdaptsRequestContextToSlot)
+{
+	int calledSlot = -1;
+	int responseCode = 0;
+	int cdmError = 0;
+	mDrmSessionManager->RegisterLicenseDataCb(
+		[&calledSlot](int&, DrmHelperPtr, int sessionSlot, int&,
+				GstMediaType, void*, bool) {
+			calledSlot = sessionSlot;
+			return KEY_READY;
+		});
+
+	const DrmSessionRequestContext requestContext{{1, 42}};
+	EXPECT_EQ(mDrmSessionManager->InvokeLicenseDataCb(responseCode, nullptr,
+			requestContext, cdmError, static_cast<GstMediaType>(0), nullptr, false),
+			KEY_READY);
+	EXPECT_EQ(calledSlot, 1);
+}
+
+TEST_F(DrmSessionManagerComplexTests, ContextualLicenseCallback_ReceivesReservationGeneration)
+{
+	uint64_t receivedGeneration = 0;
+	int responseCode = 0;
+	int cdmError = 0;
+	mDrmSessionManager->RegisterLicenseRequestCb(
+		[&receivedGeneration](int&, DrmHelperPtr,
+				const DrmSessionRequestContext& requestContext, int&,
+				GstMediaType, void*, bool) {
+			receivedGeneration = requestContext.reservation.generation;
+			return KEY_PENDING;
+		});
+
+	const DrmSessionRequestContext requestContext{{2, 99}};
+	EXPECT_EQ(mDrmSessionManager->InvokeLicenseDataCb(responseCode, nullptr,
+			requestContext, cdmError, static_cast<GstMediaType>(0), nullptr, false),
+			KEY_PENDING);
+	EXPECT_EQ(receivedGeneration, 99);
+}
+
+TEST_F(DrmSessionManagerComplexTests, StaleLicenseAndRenewalCannotAffectReusedSlot)
+{
+	static const std::string systemId = "com.widevine.alpha";
+	const std::vector<uint8_t> keyA{0xA1, 0xA2};
+	const std::vector<uint8_t> keyB{0xB1, 0xB2};
+	auto helperA = CreateMockDrmHelper(systemId);
+	auto helperB = CreateMockDrmHelper(systemId);
+
+	auto configureHelper = [](const std::shared_ptr<MockDrmHelper>& helper,
+			const std::vector<uint8_t>& keyId)
+	{
+		ON_CALL(*helper, getKeys(_))
+			.WillByDefault(Invoke([keyId](std::map<int, std::vector<uint8_t>>& keys)
+			{
+				keys[0] = keyId;
+			}));
+		ON_CALL(*helper, getKey(_))
+			.WillByDefault(Invoke([keyId](std::vector<uint8_t>& key)
+			{
+				key = keyId;
+			}));
+		ON_CALL(*helper, createInitData(_))
+			.WillByDefault(Invoke([](std::vector<uint8_t>& initData)
+			{
+				initData = {0x01};
+			}));
+	};
+	configureHelper(helperA, keyA);
+	configureHelper(helperB, keyB);
+
+	InitializingDrmSession* sessionA = new InitializingDrmSession(systemId);
+	InitializingDrmSession* sessionB = new InitializingDrmSession(systemId);
+	NiceMock<MockDrmSessionFactory> sessionFactory;
+	g_MockDrmSessionFactory = &sessionFactory;
+	EXPECT_CALL(sessionFactory, GetDrmSession(_, _))
+		.WillOnce(Return(sessionA))
+		.WillOnce(Return(sessionB));
+
+	for (int slot = 1; slot < maxDrmSessions; ++slot)
+	{
+		mDrmSessionManager->MarkSlotPrimary(slot);
+	}
+	mDrmSessionManager->RegisterProfilingUpdateCb([]() {});
+	mDrmSessionManager->RegisterHandleContentProtectionCb(
+			[](DrmHelperPtr, int, const std::vector<uint8_t>&, int)
+			{
+				return std::string();
+			});
+
+	std::mutex callbackMutex;
+	std::condition_variable callbackCondition;
+	int callbackCount = 0;
+	bool requestAEnteredCallback = false;
+	bool releaseRequestA = false;
+	uint64_t generationA = 0;
+	uint64_t generationB = 0;
+	DrmSessionIdentityToken identityA{-1, 0};
+	bool identityCapturedForRenewal = false;
+	bool challengeSessionAcquired = false;
+	mDrmSessionManager->RegisterLicenseRequestCb(
+			[&](int&, DrmHelperPtr, const DrmSessionRequestContext& requestContext,
+					int&, GstMediaType, void*, bool)
+			{
+				std::unique_lock<std::mutex> lock(callbackMutex);
+				const int invocation = ++callbackCount;
+				if (invocation == 1)
+				{
+					generationA = requestContext.reservation.generation;
+					// Model renewal scheduling and challenge-session acquisition.
+					identityCapturedForRenewal =
+							mDrmSessionManager->GetSessionIdentity(sessionA, identityA);
+					DrmSession* challengeSession = nullptr;
+					challengeSessionAcquired = identityCapturedForRenewal &&
+							mDrmSessionManager->AcquireSessionForIdentity(
+									identityA, challengeSession);
+					if (challengeSessionAcquired)
+					{
+						challengeSession->ReleaseAfterUse();
+					}
+					requestAEnteredCallback = true;
+					callbackCondition.notify_all();
+					callbackCondition.wait(lock, [&]() { return releaseRequestA; });
+				}
+				else
+				{
+					generationB = requestContext.reservation.generation;
+				}
+				return invocation == 1 ? KEY_ERROR : KEY_READY;
+			});
+
+	NoopDrmCallbacks callbacks;
+	DrmSession* resultA = nullptr;
+	int responseCodeA = 0;
+	int errorA = 0;
+	std::thread requestA([&]()
+	{
+		resultA = mDrmSessionManager->createDrmSession(responseCodeA, errorA,
+				helperA, &callbacks, 0, nullptr);
+	});
+
+	bool callbackEntered = false;
+	{
+		std::unique_lock<std::mutex> lock(callbackMutex);
+		callbackEntered = callbackCondition.wait_for(lock, std::chrono::seconds(2),
+				[&]() { return requestAEnteredCallback; });
+	}
+
+	DrmSession* resultB = nullptr;
+	if (callbackEntered)
+	{
+		mDrmSessionManager->setSessionMgrState(SessionMgrState::eSESSIONMGR_INACTIVE);
+		mDrmSessionManager->setSessionMgrState(SessionMgrState::eSESSIONMGR_ACTIVE);
+		int responseCodeB = 0;
+		int errorB = 0;
+		resultB = mDrmSessionManager->createDrmSession(responseCodeB, errorB,
+				helperB, &callbacks, 0, nullptr);
+	}
+
+	{
+		std::lock_guard<std::mutex> lock(callbackMutex);
+		releaseRequestA = true;
+	}
+	callbackCondition.notify_all();
+	requestA.join();
+
+	EXPECT_TRUE(callbackEntered);
+	if (callbackEntered)
+	{
+		EXPECT_EQ(resultB, sessionB);
+		EXPECT_NE(generationA, generationB);
+		EXPECT_EQ(resultA, nullptr);
+		EXPECT_TRUE(identityCapturedForRenewal);
+		EXPECT_TRUE(challengeSessionAcquired);
+		EXPECT_EQ(mDrmSessionManager->GetCachedKeyId(0), keyB);
+		EXPECT_FALSE(mDrmSessionManager->SlotHasFailedEntries(0));
+		EXPECT_EQ(mDrmSessionManager->GetDrmSessionFromSlot(0), sessionB);
+
+		// A stale response must fail to acquire A; the current B identity remains usable.
+		DrmSessionIdentityToken identityB{-1, 0};
+		EXPECT_TRUE(mDrmSessionManager->GetSessionIdentity(sessionB, identityB));
+		EXPECT_NE(identityA.generation, identityB.generation);
+		DrmSession* responseSession = nullptr;
+		EXPECT_FALSE(mDrmSessionManager->AcquireSessionForIdentity(
+				identityA, responseSession));
+		EXPECT_EQ(responseSession, nullptr);
+		EXPECT_TRUE(mDrmSessionManager->AcquireSessionForIdentity(
+				identityB, responseSession));
+		EXPECT_EQ(responseSession, sessionB);
+		if (responseSession != nullptr)
+		{
+			responseSession->ReleaseAfterUse();
+		}
+	}
+
+	mDrmSessionManager->clearSessionData();
+	g_MockDrmSessionFactory = nullptr;
+}
+
+TEST_F(DrmSessionManagerComplexTests, ReadySessionReuseDoesNotHoldSlotLockWhileWaitingForSecurityManagerLock)
+{
+	const std::vector<uint8_t> keyId{0x01, 0x02, 0x03};
+	static const std::string systemId = "com.widevine.alpha";
+	std::mutex gateMutex;
+	std::condition_variable gateCondition;
+	bool stateReached = false;
+	bool securityLockHeld = false;
+	bool allowStateReturn = false;
+	bool attemptSlotLock = false;
+	bool renewalAcquiredSlot = false;
+	const int slot = 0;
+
+	auto session = std::make_shared<ReadyDrmSession>(systemId, [&]()
+	{
+		std::unique_lock<std::mutex> lock(gateMutex);
+		stateReached = true;
+		gateCondition.notify_all();
+		gateCondition.wait(lock, [&]() { return allowStateReturn; });
+	});
+	SetDrmSessionInSlot(slot, session);
+	mDrmSessionManager->drmSessionContexts[slot].data = keyId;
+
+	KeyIdEntries cachedKeys;
+	KeyIdEntry cachedKey;
+	cachedKey.keyId = keyId;
+	cachedKey.isFailedKeyId = false;
+	cachedKeys.data.push_back(cachedKey);
+	mDrmSessionManager->AddKeyIdEntryToCache(slot, cachedKeys);
+	mDrmSessionManager->RegisterHandleContentProtectionCb(
+		[](DrmHelperPtr, int, const std::vector<uint8_t>&, int) { return std::string(); });
+
+	auto helper = CreateMockDrmHelper(systemId);
+	EXPECT_CALL(*helper, getKeys(_))
+		.WillOnce(Invoke([&](std::map<int, std::vector<uint8_t>>& keys)
+		{
+			keys[0] = keyId;
+		}));
+	EXPECT_CALL(*helper, getKey(_))
+		.WillOnce(Invoke([&](std::vector<uint8_t>& result) { result = keyId; }));
+
+	std::thread renewal([&]()
+	{
+		// Model a renewal response that holds the pool lock before taking the slot lock.
+		std::unique_lock<std::mutex> securityLock(
+			mDrmSessionManager->mContentSecurityManagerSessionMutex);
+		{
+			std::unique_lock<std::mutex> lock(gateMutex);
+			securityLockHeld = true;
+			gateCondition.notify_all();
+			gateCondition.wait(lock, [&]() { return attemptSlotLock; });
+		}
+
+		const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+		while (std::chrono::steady_clock::now() < deadline)
+		{
+			if (mDrmSessionManager->drmSessionContexts[slot].sessionMutex.try_lock())
+			{
+				renewalAcquiredSlot = true;
+				mDrmSessionManager->drmSessionContexts[slot].sessionMutex.unlock();
+				break;
+			}
+			std::this_thread::yield();
+		}
+	});
+
+	NoopDrmCallbacks callbacks;
+	DrmSession* result = nullptr;
+	std::thread create([&]()
+	{
+		int responseCode = 0;
+		int error = 0;
+		result = mDrmSessionManager->createDrmSession(responseCode, error,
+				helper, &callbacks, 0, nullptr);
+	});
+
+	bool reachedSynchronizationPoint = false;
+	{
+		std::unique_lock<std::mutex> lock(gateMutex);
+		reachedSynchronizationPoint = gateCondition.wait_for(lock,
+				std::chrono::seconds(2), [&]()
+				{
+					return stateReached && securityLockHeld;
+				});
+		allowStateReturn = true;
+		attemptSlotLock = true;
+	}
+	gateCondition.notify_all();
+
+	create.join();
+	renewal.join();
+
+	EXPECT_TRUE(reachedSynchronizationPoint);
+	EXPECT_TRUE(renewalAcquiredSlot);
+	EXPECT_EQ(result, session.get());
+}
+
+TEST_F(DrmSessionManagerComplexTests, PrepareForDestructionWaitsForPinnedInitialization)
+{
+	const int slot = 0;
+	static const std::string systemId = "com.widevine.alpha";
+	const std::vector<uint8_t> keyId{0x11, 0x22};
+	auto session = std::make_shared<BlockingInitializationDrmSession>(systemId);
+	SetDrmSessionInSlot(slot, session);
+	const auto token = mDrmSessionManager->drmSessionContexts[slot].BeginReservation(
+			slot, keyId, systemId);
+
+	auto helper = CreateMockDrmHelper(systemId);
+	EXPECT_CALL(*helper, createInitData(_))
+		.WillOnce(Invoke([](std::vector<uint8_t>& initData) { initData = {0x01}; }));
+
+	std::atomic<bool> teardownDone{false};
+	KeyState initializeResult = KEY_ERROR;
+	int error = 0;
+	std::string customData;
+	std::thread initializer([&]()
+	{
+		initializeResult = mDrmSessionManager->initializeDrmSession(helper, slot,
+				error, customData, token);
+	});
+
+	const bool initializationEntered = session->WaitUntilEntered();
+	std::thread teardown([&]()
+	{
+		session->PrepareForDestruction();
+		teardownDone.store(true);
+	});
+
+	bool destructionStarted = false;
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+	while (std::chrono::steady_clock::now() < deadline)
+	{
+		if (!session->AcquireForUse())
+		{
+			destructionStarted = true;
+			break;
+		}
+		session->ReleaseAfterUse();
+		std::this_thread::yield();
+	}
+	const bool teardownReturnedWhileInitializationBlocked = teardownDone.load();
+	session->AllowInitializationToReturn();
+	initializer.join();
+	teardown.join();
+
+	EXPECT_TRUE(initializationEntered);
+	EXPECT_TRUE(destructionStarted);
+	EXPECT_FALSE(teardownReturnedWhileInitializationBlocked);
+	EXPECT_TRUE(teardownDone.load());
+	EXPECT_EQ(initializeResult, KEY_INIT);
+}
+
+TEST_F(DrmSessionManagerComplexTests, ResizeDrainsExternalStorageUsersAndKeepsAdmissionClosed)
+{
+	std::mutex gateMutex;
+	std::condition_variable gateCondition;
+	bool operationEntered = false;
+	bool releaseOperation = false;
+	std::thread operation([&]()
+	{
+		DrmSessionManager::ScopedStorageOperation storageOperation(
+				*mDrmSessionManager, false);
+		if (!storageOperation)
+		{
+			return;
+		}
+		std::unique_lock<std::mutex> lock(gateMutex);
+		operationEntered = true;
+		gateCondition.notify_all();
+		gateCondition.wait(lock, [&]() { return releaseOperation; });
+	});
+
+	bool admittedOperationEntered = false;
+	{
+		std::unique_lock<std::mutex> lock(gateMutex);
+		admittedOperationEntered = gateCondition.wait_for(lock,
+				std::chrono::seconds(2), [&]() { return operationEntered; });
+	}
+	if (!admittedOperationEntered)
+	{
+		{
+			std::lock_guard<std::mutex> lock(gateMutex);
+			releaseOperation = true;
+		}
+		gateCondition.notify_all();
+		operation.join();
+		ADD_FAILURE() << "Storage operation was not admitted";
+		return;
+	}
+
+	std::atomic<bool> resizeCallbackCalled{false};
+	bool callbackObservedClosedAdmission = false;
+	std::thread resize([&]()
+	{
+		mDrmSessionManager->UpdateMaxDRMSessions(maxDrmSessions + 1, [&]()
+		{
+			DrmSessionManager::ScopedStorageOperation probe(
+					*mDrmSessionManager, false);
+			callbackObservedClosedAdmission = !static_cast<bool>(probe);
+			resizeCallbackCalled.store(true);
+		});
+	});
+
+	bool resizeGateClosed = false;
+	const auto deadline = std::chrono::steady_clock::now() +
+			std::chrono::seconds(2);
+	while (std::chrono::steady_clock::now() < deadline)
+	{
+		DrmSessionManager::ScopedStorageOperation probe(*mDrmSessionManager, false);
+		if (!probe)
+		{
+			resizeGateClosed = true;
+			break;
+		}
+		std::this_thread::yield();
+	}
+	const bool callbackRanBeforeDrain = resizeCallbackCalled.load();
+	{
+		std::lock_guard<std::mutex> lock(gateMutex);
+		releaseOperation = true;
+	}
+	gateCondition.notify_all();
+	operation.join();
+	resize.join();
+
+	EXPECT_TRUE(resizeGateClosed);
+	EXPECT_FALSE(callbackRanBeforeDrain);
+	EXPECT_TRUE(resizeCallbackCalled.load());
+	EXPECT_TRUE(callbackObservedClosedAdmission);
+	DrmSessionManager::ScopedStorageOperation operationAfterResize(
+			*mDrmSessionManager, false);
+	EXPECT_TRUE(static_cast<bool>(operationAfterResize));
+}
+
+TEST_F(DrmSessionManagerComplexTests, ResizeWaitsForInFlightRenewalIdentityLookup)
+{
+	const int slot = 0;
+	auto* session = new InitializingDrmSession("com.widevine.alpha");
+	{
+		std::lock_guard<std::mutex> lock(
+				mDrmSessionManager->drmSessionContexts[slot].sessionMutex);
+		auto& context = mDrmSessionManager->drmSessionContexts[slot];
+		context.drmSession = session;
+		context.sessionIdentityGeneration.store(1, std::memory_order_release);
+		context.sessionIdentityValid.store(true, std::memory_order_release);
+	}
+
+	std::mutex gateMutex;
+	std::condition_variable gateCondition;
+	bool renewalEntered = false;
+	bool releaseRenewal = false;
+	bool identityMatched = false;
+	std::thread renewal([&]()
+	{
+		DrmSessionManager::ScopedStorageOperation storageOperation(
+				*mDrmSessionManager, false);
+		if (!storageOperation)
+		{
+			return;
+		}
+		DrmSessionIdentityToken identity{-1, 0};
+		identityMatched = mDrmSessionManager->GetSessionIdentity(session, identity) &&
+				identity.slot == slot && identity.generation == 1;
+		std::unique_lock<std::mutex> lock(gateMutex);
+		renewalEntered = true;
+		gateCondition.notify_all();
+		gateCondition.wait(lock, [&]() { return releaseRenewal; });
+	});
+
+	bool admittedRenewal = false;
+	{
+		std::unique_lock<std::mutex> lock(gateMutex);
+		admittedRenewal = gateCondition.wait_for(lock, std::chrono::seconds(2),
+				[&]() { return renewalEntered; });
+	}
+	if (!admittedRenewal)
+	{
+		{
+			std::lock_guard<std::mutex> lock(gateMutex);
+			releaseRenewal = true;
+		}
+		gateCondition.notify_all();
+		renewal.join();
+		ADD_FAILURE() << "Renewal identity lookup did not start";
+		return;
+	}
+
+	std::atomic<bool> resizeDone{false};
+	std::thread resize([&]()
+	{
+		mDrmSessionManager->UpdateMaxDRMSessions(maxDrmSessions + 1);
+		resizeDone.store(true);
+	});
+	bool resizeGateClosed = false;
+	const auto deadline = std::chrono::steady_clock::now() +
+			std::chrono::seconds(2);
+	while (std::chrono::steady_clock::now() < deadline)
+	{
+		DrmSessionManager::ScopedStorageOperation probe(*mDrmSessionManager, false);
+		if (!probe)
+		{
+			resizeGateClosed = true;
+			break;
+		}
+		std::this_thread::yield();
+	}
+	const bool resizeCompletedBeforeRenewal = resizeDone.load();
+	{
+		std::lock_guard<std::mutex> lock(gateMutex);
+		releaseRenewal = true;
+	}
+	gateCondition.notify_all();
+	renewal.join();
+	resize.join();
+
+	EXPECT_TRUE(identityMatched);
+	EXPECT_TRUE(resizeGateClosed);
+	EXPECT_FALSE(resizeCompletedBeforeRenewal);
+	EXPECT_TRUE(resizeDone.load());
+}
+
+TEST_F(DrmSessionManagerComplexTests, ManagerDestructionWaitsForAdmittedStorageUsers)
+{
+	DrmSessionManager* manager = mDrmSessionManager.get();
+	std::mutex gateMutex;
+	std::condition_variable gateCondition;
+	bool operationEntered = false;
+	bool releaseOperation = false;
+	std::thread operation([&]()
+	{
+		DrmSessionManager::ScopedStorageOperation storageOperation(*manager, false);
+		if (!storageOperation)
+		{
+			return;
+		}
+		std::unique_lock<std::mutex> lock(gateMutex);
+		operationEntered = true;
+		gateCondition.notify_all();
+		gateCondition.wait(lock, [&]() { return releaseOperation; });
+	});
+
+	bool admittedOperationEntered = false;
+	{
+		std::unique_lock<std::mutex> lock(gateMutex);
+		admittedOperationEntered = gateCondition.wait_for(lock,
+				std::chrono::seconds(2), [&]() { return operationEntered; });
+	}
+	if (!admittedOperationEntered)
+	{
+		{
+			std::lock_guard<std::mutex> lock(gateMutex);
+			releaseOperation = true;
+		}
+		gateCondition.notify_all();
+		operation.join();
+		ADD_FAILURE() << "Storage operation was not admitted";
+		return;
+	}
+
+	std::atomic<bool> destructionDone{false};
+	std::thread destruction([&]()
+	{
+		mDrmSessionManager.reset();
+		destructionDone.store(true);
+	});
+
+	bool shutdownClosedAdmission = false;
+	const auto deadline = std::chrono::steady_clock::now() +
+			std::chrono::seconds(2);
+	while (std::chrono::steady_clock::now() < deadline)
+	{
+		DrmSessionManager::ScopedStorageOperation probe(*manager, false);
+		if (!probe)
+		{
+			shutdownClosedAdmission = true;
+			break;
+		}
+		std::this_thread::yield();
+	}
+	const bool destroyedBeforeDrain = destructionDone.load();
+	{
+		std::lock_guard<std::mutex> lock(gateMutex);
+		releaseOperation = true;
+	}
+	gateCondition.notify_all();
+	operation.join();
+	destruction.join();
+
+	EXPECT_TRUE(shutdownClosedAdmission);
+	EXPECT_FALSE(destroyedBeforeDrain);
+	EXPECT_TRUE(destructionDone.load());
+	EXPECT_EQ(mDrmSessionManager, nullptr);
+}
+
+TEST_F(DrmSessionManagerComplexTests, ManagerDestructionWaitsForBlockedCreateCallback)
+{
+	static const std::string systemId = "com.widevine.alpha";
+	const std::vector<uint8_t> keyId{0x31, 0x32};
+	auto helper = CreateMockDrmHelper(systemId);
+	EXPECT_CALL(*helper, getKeys(_))
+		.WillOnce(Invoke([&](std::map<int, std::vector<uint8_t>>& keys)
+		{
+			keys[0] = keyId;
+		}));
+	EXPECT_CALL(*helper, getKey(_))
+		.WillRepeatedly(Invoke([&](std::vector<uint8_t>& key)
+		{
+			key = keyId;
+		}));
+	EXPECT_CALL(*helper, createInitData(_))
+		.WillOnce(Invoke([](std::vector<uint8_t>& initData)
+		{
+			initData = {0x01};
+		}));
+
+	auto* session = new InitializingDrmSession(systemId);
+	NiceMock<MockDrmSessionFactory> sessionFactory;
+	g_MockDrmSessionFactory = &sessionFactory;
+	EXPECT_CALL(sessionFactory, GetDrmSession(_, _)).WillOnce(Return(session));
+	for (int slot = 1; slot < maxDrmSessions; ++slot)
+	{
+		mDrmSessionManager->MarkSlotPrimary(slot);
+	}
+	mDrmSessionManager->RegisterProfilingUpdateCb([]() {});
+	mDrmSessionManager->RegisterHandleContentProtectionCb(
+			[](DrmHelperPtr, int, const std::vector<uint8_t>&, int)
+			{
+				return std::string();
+			});
+
+	std::mutex callbackMutex;
+	std::condition_variable callbackCondition;
+	bool callbackEntered = false;
+	bool releaseCallback = false;
+	mDrmSessionManager->RegisterLicenseRequestCb(
+			[&](int&, DrmHelperPtr, const DrmSessionRequestContext&, int&,
+					GstMediaType, void*, bool)
+			{
+				std::unique_lock<std::mutex> lock(callbackMutex);
+				callbackEntered = true;
+				callbackCondition.notify_all();
+				callbackCondition.wait(lock, [&]() { return releaseCallback; });
+				return KEY_READY;
+			});
+
+	NoopDrmCallbacks callbacks;
+	std::atomic<DrmSession*> createResult{nullptr};
+	std::thread create([&]()
+	{
+		int responseCode = 0;
+		int error = 0;
+		createResult.store(mDrmSessionManager->createDrmSession(responseCode,
+				error, helper, &callbacks, 0, nullptr));
+	});
+
+	bool reachedLicenseCallback = false;
+	{
+		std::unique_lock<std::mutex> lock(callbackMutex);
+		reachedLicenseCallback = callbackCondition.wait_for(lock,
+				std::chrono::seconds(2), [&]() { return callbackEntered; });
+	}
+	if (!reachedLicenseCallback)
+	{
+		{
+			std::lock_guard<std::mutex> lock(callbackMutex);
+			releaseCallback = true;
+		}
+		callbackCondition.notify_all();
+		create.join();
+		g_MockDrmSessionFactory = nullptr;
+		ADD_FAILURE() << "Create did not reach the blocked license callback";
+		return;
+	}
+
+	DrmSessionManager* manager = mDrmSessionManager.get();
+	std::atomic<bool> destructionDone{false};
+	std::thread destruction([&]()
+	{
+		mDrmSessionManager.reset();
+		destructionDone.store(true);
+	});
+
+	bool shutdownClosedAdmission = false;
+	const auto deadline = std::chrono::steady_clock::now() +
+			std::chrono::seconds(2);
+	while (std::chrono::steady_clock::now() < deadline)
+	{
+		DrmSessionManager::ScopedStorageOperation probe(*manager, false);
+		if (!probe)
+		{
+			shutdownClosedAdmission = true;
+			break;
+		}
+		std::this_thread::yield();
+	}
+	const bool destroyedBeforeCallbackReturned = destructionDone.load();
+	{
+		std::lock_guard<std::mutex> lock(callbackMutex);
+		releaseCallback = true;
+	}
+	callbackCondition.notify_all();
+	create.join();
+	destruction.join();
+	g_MockDrmSessionFactory = nullptr;
+
+	EXPECT_TRUE(shutdownClosedAdmission);
+	EXPECT_FALSE(destroyedBeforeCallbackReturned);
+	EXPECT_TRUE(destructionDone.load());
+	EXPECT_EQ(createResult.load(), nullptr);
+	EXPECT_EQ(mDrmSessionManager, nullptr);
+}
+
+TEST_F(DrmSessionManagerComplexTests, ClearSessionDataReleasesSlotLockWhilePinnedCallbackDrains)
+{
+	const int slot = 0;
+	static const std::string systemId = "com.widevine.alpha";
+	std::atomic<bool> callbackReturned{false};
+	std::atomic<bool> callbackFoundIdentity{true};
+	DrmSession* session = nullptr;
+	auto callbackSession = std::make_unique<BlockingCallbackDrmSession>(systemId, [&]()
+	{
+		DrmSessionIdentityToken identity{-1, 0};
+		callbackFoundIdentity.store(
+				mDrmSessionManager->GetSessionIdentity(session, identity));
+		callbackReturned.store(true);
+	});
+	session = callbackSession.get();
+	{
+		std::lock_guard<std::mutex> lock(
+				mDrmSessionManager->drmSessionContexts[slot].sessionMutex);
+		mDrmSessionManager->drmSessionContexts[slot].drmSession = session;
+		mDrmSessionManager->drmSessionContexts[slot].sessionIdentityGeneration.store(1);
+		mDrmSessionManager->drmSessionContexts[slot].sessionIdentityValid.store(true);
+	}
+	callbackSession.release();
+
+	std::atomic<bool> operationStarted{false};
+	std::thread pinnedOperation([&]()
+	{
+		if (session->AcquireForUse())
+		{
+			operationStarted.store(true);
+			session->processDRMKey(nullptr, 0);
+			session->ReleaseAfterUse();
+		}
+	});
+	const bool operationEntered = static_cast<BlockingCallbackDrmSession*>(session)
+			->WaitUntilEntered();
+	if (!operationEntered)
+	{
+		pinnedOperation.join();
+		mDrmSessionManager->clearSessionData();
+		ADD_FAILURE() << "Pinned DRM operation did not start";
+		return;
+	}
+
+	std::atomic<bool> teardownDone{false};
+	std::thread teardown([&]()
+	{
+		mDrmSessionManager->clearSessionData();
+		teardownDone.store(true);
+	});
+
+	bool destructionStarted = false;
+	const auto deadline = std::chrono::steady_clock::now() +
+			std::chrono::seconds(2);
+	while (std::chrono::steady_clock::now() < deadline)
+	{
+		if (!session->AcquireForUse())
+		{
+			destructionStarted = true;
+			break;
+		}
+		session->ReleaseAfterUse();
+		std::this_thread::yield();
+	}
+	static_cast<BlockingCallbackDrmSession*>(session)->AllowCallback();
+	const bool callbackCompleted = static_cast<BlockingCallbackDrmSession*>(session)
+			->WaitUntilCallbackDone();
+	static_cast<BlockingCallbackDrmSession*>(session)->AllowOperationReturn();
+	pinnedOperation.join();
+	teardown.join();
+
+	EXPECT_TRUE(operationEntered);
+	EXPECT_TRUE(operationStarted.load());
+	EXPECT_TRUE(destructionStarted);
+	EXPECT_TRUE(callbackCompleted);
+	EXPECT_TRUE(callbackReturned.load());
+	EXPECT_FALSE(callbackFoundIdentity.load());
+	EXPECT_TRUE(teardownDone.load());
 }
 
 /**

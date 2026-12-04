@@ -24,6 +24,7 @@
  */
 #include "AampDRMLicManager.h"
 #include "priv_aamp.h"   
+#include <memory>
 #include "DrmHelper.h"
 #include <pthread.h>
 #include "downloader/AampCurlStore.h"
@@ -52,9 +53,15 @@
 static void  registerCb(AampDRMLicenseManager* _this, DrmSessionManager* instance)
 {
 	/* Register the callback for acquire license data */
-	instance->RegisterLicenseDataCb([_this](int &responseCode, const std::shared_ptr<DrmHelper>& drmHelper, int sessionSlot, int &cdmError, int streamType,void *metaDataPtr, bool isLicenseRenewal = false ) -> KeyState {
-			return _this->acquireLicense(responseCode, drmHelper, sessionSlot, cdmError,
-					(AampMediaType)streamType,metaDataPtr, false);
+	instance->RegisterLicenseRequestCb([_this](int &responseCode, const std::shared_ptr<DrmHelper>& drmHelper,
+			const DrmSessionRequestContext& requestContext, int &cdmError, int streamType,
+			void *metaDataPtr, bool isLicenseRenewal) -> KeyState {
+			const int sessionSlot = requestContext.hasSessionIdentity
+					? requestContext.sessionIdentity.slot
+					: requestContext.reservation.slot;
+			return _this->acquireLicense(responseCode, drmHelper,
+					sessionSlot, cdmError,
+					(AampMediaType)streamType, metaDataPtr, isLicenseRenewal, &requestContext);
 			});
 
 	/** Profiler update callback */
@@ -105,7 +112,8 @@ void getConfigs(DrmSessionManager *mDrmSessionManager , PrivateInstanceAAMP *aam
 			aampInstance->mConfig->IsConfigSet(eAAMPConfig_EnablePROutputProtection),
 			aampInstance->mConfig->IsConfigSet(eAAMPConfig_PropagateURIParam),
 			aampInstance->mIsFakeTune,
-			aampInstance->mConfig->IsConfigSet(eAAMPConfig_WideVineKIDWorkaround));
+			aampInstance->mConfig->IsConfigSet(eAAMPConfig_WideVineKIDWorkaround),
+			aampInstance->mConfig->IsConfigSet(eAAMPConfig_UseFireboltSDK));
 			
 }
 /**
@@ -120,6 +128,8 @@ AampDRMLicenseManager::AampDRMLicenseManager(int maxDrmSessions, PrivateInstance
     registerCb(this, mDrmSessionManager);
     getConfigs(mDrmSessionManager, aampInstance);
     mLicenseDownloader = new AampCurlDownloader[mMaxDRMSessions];
+	mLicenseRenewalThreads.resize(mMaxDRMSessions);
+	mLicenseRenewalQueues.resize(mMaxDRMSessions);
     mLicensePrefetcher = new AampLicensePreFetcher(aampInstance);
     ContentSecurityManager::UseFireboltSDK(aampInstance->mConfig->IsConfigSet(eAAMPConfig_UseFireboltSDK));
     mLicensePrefetcher->Init();
@@ -131,10 +141,15 @@ AampDRMLicenseManager::AampDRMLicenseManager(int maxDrmSessions, PrivateInstance
  */
 AampDRMLicenseManager::~AampDRMLicenseManager()
 {
+	ShutdownAndDrainOperations();
 	StopWatermarkWorker();
 	SAFE_DELETE(mLicensePrefetcher);
-	SAFE_DELETE(mDrmSessionManager);
+	if (mDrmSessionManager != nullptr)
+	{
+		mDrmSessionManager->ShutdownAndDrain();
+	}
 	releaseLicenseRenewalThreads();
+	SAFE_DELETE(mDrmSessionManager);
 	for(int i = 0 ; i < mMaxDRMSessions;i++)  
 	{
 		mLicenseDownloader[i].Release();
@@ -142,19 +157,74 @@ AampDRMLicenseManager::~AampDRMLicenseManager()
 	SAFE_DELETE_ARRAY( mLicenseDownloader );
 }
 
+AampDRMLicenseManager::ScopedOperation::ScopedOperation(
+		AampDRMLicenseManager& manager)
+	: mManager(manager), mActive(manager.BeginOperation())
+{
+}
+
+AampDRMLicenseManager::ScopedOperation::~ScopedOperation()
+{
+	if (mActive)
+	{
+		mManager.EndOperation();
+	}
+}
+
+bool AampDRMLicenseManager::BeginOperation()
+{
+	std::lock_guard<std::mutex> lock(mOperationMutex);
+	if (mShuttingDown.load(std::memory_order_acquire))
+	{
+		return false;
+	}
+	++mActiveOperations;
+	return true;
+}
+
+void AampDRMLicenseManager::EndOperation()
+{
+	{
+		std::lock_guard<std::mutex> lock(mOperationMutex);
+		--mActiveOperations;
+	}
+	mOperationCondition.notify_all();
+}
+
+void AampDRMLicenseManager::ShutdownAndDrainOperations()
+{
+	{
+		std::lock_guard<std::mutex> lock(mOperationMutex);
+		mShuttingDown.store(true, std::memory_order_release);
+	}
+	setLicenseRequestAbort(true);
+	std::unique_lock<std::mutex> lock(mOperationMutex);
+	mOperationCondition.wait(lock, [this]() { return mActiveOperations == 0; });
+}
+
 /**
  *  @brief Clean up the license renewal threads created.
  */
 void AampDRMLicenseManager::releaseLicenseRenewalThreads()
 {
-        for(int i = 0 ; i < mLicenseRenewalThreads.size(); i++)
-        {
-                if(mLicenseRenewalThreads[i].joinable())
-                {
-                        mLicenseRenewalThreads[i].join();
-                }
-        }
-        mLicenseRenewalThreads.clear();
+	{
+		std::lock_guard<std::mutex> lock(mLicenseRenewalMutex);
+		mStopLicenseRenewalWorkers = true;
+	}
+	mLicenseRenewalCondition.notify_all();
+	for (auto& worker : mLicenseRenewalThreads)
+	{
+		if (worker.joinable())
+		{
+			worker.join();
+		}
+	}
+	{
+		std::lock_guard<std::mutex> lock(mLicenseRenewalMutex);
+		mLicenseRenewalThreads.clear();
+		mLicenseRenewalQueues.clear();
+		mStopLicenseRenewalWorkers = false;
+	}
 }
 
 /**
@@ -167,14 +237,35 @@ void AampDRMLicenseManager::setLicenseRequestAbort(bool isAbort)
 	licenseRequestAbort.store(isAbort, std::memory_order_release);
 }
 
-void AampDRMLicenseManager::licenseRenewalThread(std::shared_ptr<DrmHelper> drmHelper, int sessionSlot, PrivateInstanceAAMP* aampInstance)
+void AampDRMLicenseManager::licenseRenewalThread(std::shared_ptr<DrmHelper> drmHelper,
+		DrmSessionIdentityToken sessionIdentity, PrivateInstanceAAMP* aampInstance)
 {
+	ScopedOperation operation(*this);
+	if (!operation)
+	{
+		return;
+	}
+	DrmSessionManager::ScopedStorageOperation storageOperation(
+			*mDrmSessionManager, false);
+	if (!storageOperation)
+	{
+		AAMPLOG_INFO("Skipping renewal for slot %d while DRM storage is closing or resizing",
+				sessionIdentity.slot);
+		return;
+	}
 	bool isSecClientError = false;
 	//isSecClientError = true; //for secmanager
 	DrmMetaDataEventPtr e = std::make_shared<DrmMetaDataEvent>(AAMP_TUNE_FAILURE_UNKNOWN, "", 0, 0, isSecClientError, aampInstance->GetSessionId());
 	int cdmError = -1;
 	int responseCode = -1;
-	KeyState code = acquireLicense(responseCode, std::move(drmHelper), sessionSlot, cdmError,  eMEDIATYPE_LICENCE,(void*)e.get() ,true);
+	DrmSessionRequestContext requestContext;
+	requestContext.reservation = {sessionIdentity.slot, sessionIdentity.generation};
+	requestContext.sessionIdentity = sessionIdentity;
+	requestContext.hasSessionIdentity = true;
+	requestContext.securityManagerSessionLockHeld = false;
+	KeyState code = acquireLicense(responseCode, std::move(drmHelper),
+			sessionIdentity.slot, cdmError, eMEDIATYPE_LICENCE,
+			static_cast<void*>(&e), true, &requestContext);
 	if (code != KEY_READY)
 	{
 		aampInstance->SendAnomalyEvent(ANOMALY_WARNING, "License Renewal failed due to Key State %d", code);
@@ -182,31 +273,75 @@ void AampDRMLicenseManager::licenseRenewalThread(std::shared_ptr<DrmHelper> drmH
 	}
 	else
 	{
-		AAMPLOG_INFO("License Renewal Done for sessionSlot : %d",sessionSlot);
+		AAMPLOG_INFO("License Renewal Done for sessionSlot : %d", sessionIdentity.slot);
 	}
 }
+
+void AampDRMLicenseManager::licenseRenewalWorker(int sessionSlot)
+{
+	for (;;)
+	{
+		LicenseRenewalRequest request;
+		{
+			std::unique_lock<std::mutex> lock(mLicenseRenewalMutex);
+			mLicenseRenewalCondition.wait(lock, [this, sessionSlot]()
+			{
+				return mStopLicenseRenewalWorkers ||
+						!mLicenseRenewalQueues[sessionSlot].empty();
+			});
+			if (mStopLicenseRenewalWorkers)
+			{
+				return;
+			}
+			request = std::move(mLicenseRenewalQueues[sessionSlot].front());
+			mLicenseRenewalQueues[sessionSlot].pop_front();
+		}
+		licenseRenewalThread(std::move(request.drmHelper),
+				request.sessionIdentity, request.aampInstance);
+	}
+}
+
 void AampDRMLicenseManager::renewLicense(std::shared_ptr<DrmHelper> drmHelper, void* userData, PrivateInstanceAAMP* aampInstance)
 {
-	DrmSession* session = static_cast<DrmSession*>(userData);
-	int sessionSlot = mDrmSessionManager->getSlotIdForSession(session);
-	if (sessionSlot >= 0)
+	ScopedOperation operation(*this);
+	if (!operation)
 	{
-		if(mLicenseRenewalThreads.size() == 0)
+		return;
+	}
+	DrmSessionManager::ScopedStorageOperation storageOperation(
+			*mDrmSessionManager, false);
+	if (!storageOperation)
+	{
+		return;
+	}
+	DrmSessionIdentityToken sessionIdentity{-1, 0};
+	DrmSession* session = static_cast<DrmSession*>(userData);
+	if (mDrmSessionManager->GetSessionIdentity(session, sessionIdentity))
+	{
+		const int sessionSlot = sessionIdentity.slot;
+		if (sessionSlot < 0 || sessionSlot >= mMaxDRMSessions)
 		{
-			mLicenseRenewalThreads.resize(mMaxDRMSessions);
+			AAMPLOG_ERR("Renewal session slot %d is outside configured range", sessionSlot);
+			return;
 		}
-		if(mLicenseRenewalThreads[sessionSlot].joinable())
+		std::lock_guard<std::mutex> lock(mLicenseRenewalMutex);
+		if (mStopLicenseRenewalWorkers ||
+				mLicenseRenewalThreads.size() != static_cast<size_t>(mMaxDRMSessions) ||
+				mLicenseRenewalQueues.size() != static_cast<size_t>(mMaxDRMSessions))
 		{
-			mLicenseRenewalThreads[sessionSlot].join();
+			return;
 		}
 		try
 		{
-			mLicenseRenewalThreads[sessionSlot] = std::thread([this, drmHelper, sessionSlot, aampInstance] 
+			if (!mLicenseRenewalThreads[sessionSlot].joinable())
 			{
-				this->licenseRenewalThread(std::move(drmHelper), sessionSlot, aampInstance);
-			});
-
-			AAMPLOG_INFO("Thread created for LicenseRenewal [%zx]", GetPrintableThreadID(mLicenseRenewalThreads[sessionSlot]));
+				mLicenseRenewalThreads[sessionSlot] = std::thread(
+						&AampDRMLicenseManager::licenseRenewalWorker, this,
+						sessionSlot);
+			}
+			mLicenseRenewalQueues[sessionSlot].push_back(
+					{std::move(drmHelper), sessionIdentity, aampInstance});
+			mLicenseRenewalCondition.notify_all();
 		}
 		catch(const std::exception& e)
 		{
@@ -215,16 +350,39 @@ void AampDRMLicenseManager::renewLicense(std::shared_ptr<DrmHelper> drmHelper, v
 	}
 	else
 	{
-		aampInstance->SendAnomalyEvent(ANOMALY_WARNING, "Failed to renew license as slot not available");
-		AAMPLOG_ERR("Failed to renew license as the requested DRM session slot is not available");
+		aampInstance->SendAnomalyEvent(ANOMALY_WARNING,
+				"Failed to renew license as the originating DRM session is no longer available");
+		AAMPLOG_ERR("Failed to renew license as the originating DRM session is no longer current");
 	}
 }
 /**
  * @brief sent license challenge to the DRM server and provide the response to CDM
  */
 KeyState AampDRMLicenseManager::acquireLicense( int& responseCode, const std::shared_ptr<DrmHelper>& drmHelper, int sessionSlot, int &cdmError,
-	 AampMediaType streamType, void *metaDataPtr,  bool isLicenseRenewal)
+	 AampMediaType streamType, void *metaDataPtr, bool isLicenseRenewal,
+	 const DrmSessionRequestContext* requestContext)
 {
+	ScopedOperation operation(*this);
+	if (!operation)
+	{
+		return KEY_ERROR;
+	}
+	DrmSessionManager::ScopedStorageOperation storageOperation(
+			*mDrmSessionManager, false);
+	if (!storageOperation)
+	{
+		return KEY_ERROR;
+	}
+	std::unique_lock<std::mutex> secOperationGuard(
+			mDrmSessionManager->mContentSecurityManagerSessionMutex, std::defer_lock);
+	bool usesSecurityManager = aampInstance->mConfig->IsConfigSet(eAAMPConfig_UseSecManager) ||
+			aampInstance->mConfig->IsConfigSet(eAAMPConfig_UseFireboltSDK);
+	if (usesSecurityManager &&
+			(requestContext == nullptr || !requestContext->securityManagerSessionLockHeld))
+	{
+		secOperationGuard.lock();
+	}
+
 	DrmMetaDataEventPtr* eventHandlePtr = static_cast<DrmMetaDataEventPtr*>(metaDataPtr);
 	DrmMetaDataEventPtr& eventHandle = *eventHandlePtr;
 
@@ -245,17 +403,60 @@ KeyState AampDRMLicenseManager::acquireLicense( int& responseCode, const std::sh
 	}
 	else
 	{
-                std::lock_guard<std::mutex> guard(mDrmSessionManager->drmSessionContexts[sessionSlot].sessionMutex);
+		ChallengeInfo challengeInfo;
+		DrmSession *drmSession = nullptr;
+		if (requestContext != nullptr && requestContext->hasSessionIdentity)
+		{
+			if (requestContext->sessionIdentity.slot == sessionSlot)
+			{
+				mDrmSessionManager->AcquireSessionForIdentity(
+						requestContext->sessionIdentity, drmSession);
+			}
+		}
+		else
+		{
+			auto& sessionContext = mDrmSessionManager->drmSessionContexts[sessionSlot];
+			std::lock_guard<std::mutex> guard(sessionContext.sessionMutex);
+			if (requestContext == nullptr ||
+					sessionContext.IsReservationCurrent(requestContext->reservation, sessionSlot))
+			{
+				drmSession = sessionContext.drmSession;
+				if (drmSession != nullptr && !drmSession->AcquireForUse())
+				{
+					drmSession = nullptr;
+				}
+			}
+		}
+
+		if (drmSession == nullptr)
+		{
+			AAMPLOG_WARN("DRM session reservation is no longer current for slot %d", sessionSlot);
+			eventHandle->setFailure(AAMP_TUNE_DRM_SELF_ABORT);
+			code = KEY_ERROR;
+		}
+		else
+		{
 		/**
 		 * Generate a License challenge from the CDM
 		 */
 		AAMPLOG_INFO("Request to generate license challenge to the aampDRMSession(CDM)");
 
-		ChallengeInfo challengeInfo;
-		challengeInfo.data.reset(mDrmSessionManager->drmSessionContexts[sessionSlot].drmSession->generateKeyRequest(challengeInfo.url, drmHelper->licenseGenerateTimeout()));
-		code = mDrmSessionManager->drmSessionContexts[sessionSlot].drmSession->getState();
+		challengeInfo.data.reset(drmSession->generateKeyRequest(challengeInfo.url, drmHelper->licenseGenerateTimeout()));
+		code = drmSession->getState();
+		drmSession->ReleaseAfterUse();
 
-		if (code != KEY_PENDING)
+		const bool renewalIdentityCurrent =
+				requestContext == nullptr || !requestContext->hasSessionIdentity ||
+				mDrmSessionManager->IsSessionIdentityCurrent(
+						requestContext->sessionIdentity);
+		if (!renewalIdentityCurrent)
+		{
+			AAMPLOG_WARN("Discarding license challenge for a stale DRM session in slot %d",
+					sessionSlot);
+			eventHandle->setFailure(AAMP_TUNE_DRM_SELF_ABORT);
+			code = KEY_ERROR;
+		}
+		else if (code != KEY_PENDING)
 		{
 			AAMPLOG_ERR("Error in getting license challenge : Key State %d ", code);
 			if(!isLicenseRenewal)
@@ -345,6 +546,15 @@ KeyState AampDRMLicenseManager::acquireLicense( int& responseCode, const std::sh
 					aampInstance->profiler.ProfileBegin(PROFILE_BUCKET_LA_NETWORK);
 				}
 				bool isContentMetadataAvailable = configureLicenseServerParameters(drmHelper, licenseRequest, licenseServerProxy, challengeInfo, aampInstance);
+				if (requestContext != nullptr && requestContext->hasSessionIdentity &&
+						!mDrmSessionManager->IsSessionIdentityCurrent(
+								requestContext->sessionIdentity))
+				{
+					AAMPLOG_WARN("Aborting license request for stale DRM session in slot %d",
+							sessionSlot);
+					eventHandle->setFailure(AAMP_TUNE_DRM_SELF_ABORT);
+					return KEY_ERROR;
+				}
 				if (isContentMetadataAvailable)
 				{
 					eventHandle->setSecclientError(true);
@@ -360,6 +570,14 @@ KeyState AampDRMLicenseManager::acquireLicense( int& responseCode, const std::sh
 						std::string sessionToken = getAccessToken(tokenError);
 						if( !sessionToken.empty() )
 						{
+							if (requestContext != nullptr &&
+									requestContext->hasSessionIdentity &&
+									!mDrmSessionManager->IsSessionIdentityCurrent(
+											requestContext->sessionIdentity))
+							{
+								eventHandle->setFailure(AAMP_TUNE_DRM_SELF_ABORT);
+								return KEY_ERROR;
+							}
 							AAMPLOG_INFO("Requesting License with new access token");
 							challengeInfo.accessToken = std::move(sessionToken);
 							httpResponseCode = httpExtendedStatusCode = -1;
@@ -389,15 +607,29 @@ KeyState AampDRMLicenseManager::acquireLicense( int& responseCode, const std::sh
 				}
 			}
 		}
+		}
 	}
-
 	if (code == KEY_PENDING)
 	{
-		code = handleLicenseResponse(responseCode, std::move(drmHelper), sessionSlot, cdmError, httpResponseCode, httpExtendedStatusCode, std::move(licenseResponse), eventHandle,  isLicenseRenewal);
+		if (requestContext != nullptr && requestContext->hasSessionIdentity &&
+				!mDrmSessionManager->IsSessionIdentityCurrent(
+						requestContext->sessionIdentity))
+		{
+			AAMPLOG_WARN("Discarding license response for stale DRM session in slot %d",
+					sessionSlot);
+			eventHandle->setFailure(AAMP_TUNE_DRM_SELF_ABORT);
+			return KEY_ERROR;
+		}
+		code = handleLicenseResponse(responseCode, std::move(drmHelper), sessionSlot, cdmError,
+				httpResponseCode, httpExtendedStatusCode, std::move(licenseResponse),
+				eventHandle, isLicenseRenewal, requestContext);
 	}
 	return code;
 }
-KeyState AampDRMLicenseManager::handleLicenseResponse(int &responseCode,std::shared_ptr<DrmHelper> drmHelper, int sessionSlot, int &cdmError, int32_t httpResponseCode, int32_t httpExtendedStatusCode, shared_ptr<DrmData> licenseResponse, DrmMetaDataEventPtr eventHandle,  bool isLicenseRenewal)
+KeyState AampDRMLicenseManager::handleLicenseResponse(int &responseCode,std::shared_ptr<DrmHelper> drmHelper, int sessionSlot, int &cdmError,
+		int32_t httpResponseCode, int32_t httpExtendedStatusCode, shared_ptr<DrmData> licenseResponse,
+		DrmMetaDataEventPtr eventHandle, bool isLicenseRenewal,
+		const DrmSessionRequestContext* requestContext)
 {
 	if (!drmHelper->isExternalLicense())
 	{
@@ -461,7 +693,7 @@ KeyState AampDRMLicenseManager::handleLicenseResponse(int &responseCode,std::sha
 					{
 						eventHandle->setFailure(AAMP_TUNE_AUTHORIZATION_FAILURE);
 					}
-					AAMPLOG_WARN("DRM session for %s, Authorization failed", mDrmSessionManager->drmSessionContexts[sessionSlot].drmSession->getKeySystem().c_str());
+					AAMPLOG_WARN("DRM session in slot %d, Authorization failed", sessionSlot);
 				}
 				else if(CONTENT_SECURITY_MANAGER_DRM_FAILURE == httpResponseCode && CONTENT_SECURITY_MANAGER_SERVICE_TIMEOUT == httpExtendedStatusCode)
 				{
@@ -478,7 +710,7 @@ KeyState AampDRMLicenseManager::handleLicenseResponse(int &responseCode,std::sha
 				{
 					eventHandle->setFailure(AAMP_TUNE_AUTHORIZATION_FAILURE);
 				}
-				AAMPLOG_WARN("DRM session for %s, Authorization failed",mDrmSessionManager->drmSessionContexts[sessionSlot].drmSession->getKeySystem().c_str());
+				AAMPLOG_WARN("DRM session in slot %d, Authorization failed", sessionSlot);
 
 			}
 			else if (IsCurlTimeoutFailure ( httpResponseCode ))
@@ -500,12 +732,30 @@ KeyState AampDRMLicenseManager::handleLicenseResponse(int &responseCode,std::sha
 			return KEY_ERROR;
 		}
 	}
-      return processLicenseResponse(std::move(drmHelper), sessionSlot, cdmError, std::move(licenseResponse), std::move(eventHandle), isLicenseRenewal);
-      return processLicenseResponse(std::move(drmHelper), sessionSlot, cdmError, std::move(licenseResponse), std::move(eventHandle), isLicenseRenewal);
+      return processLicenseResponse(std::move(drmHelper), sessionSlot, cdmError,
+			  std::move(licenseResponse), std::move(eventHandle), isLicenseRenewal,
+			  requestContext);
 }
 KeyState AampDRMLicenseManager::processLicenseResponse(std::shared_ptr<DrmHelper> drmHelper, int sessionSlot, int &cdmError,
-		shared_ptr<DrmData> licenseResponse, DrmMetaDataEventPtr eventHandle, bool isLicenseRenewal)
+		shared_ptr<DrmData> licenseResponse, DrmMetaDataEventPtr eventHandle,
+		bool isLicenseRenewal, const DrmSessionRequestContext* requestContext)
 {
+	ScopedOperation operation(*this);
+	if (!operation)
+	{
+		if (eventHandle)
+		{
+			eventHandle->setFailure(AAMP_TUNE_DRM_SELF_ABORT);
+		}
+		return KEY_ERROR;
+	}
+	DrmSessionManager::ScopedStorageOperation storageOperation(
+			*mDrmSessionManager, false);
+	if (!storageOperation)
+	{
+		eventHandle->setFailure(AAMP_TUNE_DRM_SELF_ABORT);
+		return KEY_ERROR;
+	}
 	/**
 	 * Provide the acquired License response from the DRM license server to the CDM.
 	 * For DRMs with external license acquisition, we will provide a NULL response
@@ -517,14 +767,63 @@ KeyState AampDRMLicenseManager::processLicenseResponse(std::shared_ptr<DrmHelper
 		aampInstance->profiler.ProfileBegin(PROFILE_BUCKET_LA_POSTPROC);
 	}
 
-	cdmError = mDrmSessionManager->drmSessionContexts[sessionSlot].drmSession->processDRMKey(licenseResponse.get(), drmHelper->keyProcessTimeout());
+	DrmSession *drmSession = nullptr;
+	if (requestContext != nullptr && requestContext->hasSessionIdentity)
+	{
+		if (requestContext->sessionIdentity.slot == sessionSlot)
+		{
+			mDrmSessionManager->AcquireSessionForIdentity(
+					requestContext->sessionIdentity, drmSession);
+		}
+	}
+	else
+	{
+		auto &sessionContext = mDrmSessionManager->drmSessionContexts[sessionSlot];
+		std::lock_guard<std::mutex> sessionGuard(sessionContext.sessionMutex);
+		if (requestContext == nullptr ||
+				sessionContext.IsReservationCurrent(requestContext->reservation, sessionSlot))
+		{
+			drmSession = sessionContext.drmSession;
+		}
+		if (drmSession != nullptr && !drmSession->AcquireForUse())
+		{
+			drmSession = nullptr;
+		}
+	}
+
+	KeyState code = KEY_ERROR;
+	if (drmSession == nullptr)
+	{
+		AAMPLOG_WARN("DRM session is unavailable while processing the license response for slot %d", sessionSlot);
+		cdmError = -1;
+		if (requestContext != nullptr && requestContext->hasSessionIdentity &&
+				!mDrmSessionManager->IsSessionIdentityCurrent(
+						requestContext->sessionIdentity))
+		{
+			eventHandle->setFailure(AAMP_TUNE_DRM_SELF_ABORT);
+		}
+	}
+
+	if (drmSession != nullptr)
+	{
+		cdmError = drmSession->processDRMKey(licenseResponse.get(), drmHelper->keyProcessTimeout());
+		code = drmSession->getState();
+		drmSession->ReleaseAfterUse();
+	}
 
 	if(!isLicenseRenewal)
 	{
 		aampInstance->profiler.ProfileEnd(PROFILE_BUCKET_LA_POSTPROC);
 	}
-
-	KeyState code = mDrmSessionManager->drmSessionContexts[sessionSlot].drmSession->getState();
+	if (requestContext != nullptr && requestContext->hasSessionIdentity &&
+			!mDrmSessionManager->IsSessionIdentityCurrent(
+					requestContext->sessionIdentity))
+	{
+		AAMPLOG_WARN("Discarding result from stale DRM session response in slot %d",
+				sessionSlot);
+		eventHandle->setFailure(AAMP_TUNE_DRM_SELF_ABORT);
+		code = KEY_ERROR;
+	}
 
 	if (code == KEY_ERROR)
 	{
@@ -833,6 +1132,11 @@ void AampDRMLicenseManager::ContentProtectionDataUpdate(PrivateInstanceAAMP* aam
  */
 void AampDRMLicenseManager::SetCommonKeyDuration(int keyDuration)
 {
+	ScopedOperation operation(*this);
+	if (!operation)
+	{
+		return;
+	}
 	mLicensePrefetcher->SetCommonKeyDuration(keyDuration);
 }
 
@@ -844,6 +1148,11 @@ void AampDRMLicenseManager::SetCommonKeyDuration(int keyDuration)
  */
 void AampDRMLicenseManager::Stop()
 {
+	ScopedOperation operation(*this);
+	if (!operation)
+	{
+		return;
+	}
 	mLicensePrefetcher->Term();
 }
 /**
@@ -853,6 +1162,11 @@ void AampDRMLicenseManager::Stop()
  */
 void AampDRMLicenseManager::SetLicenseFetcher(AampLicenseFetcher *fetcherInstance)
 {
+	ScopedOperation operation(*this);
+	if (!operation)
+	{
+		return;
+	}
 	mLicensePrefetcher->SetLicenseFetcher(fetcherInstance);
 }
 
@@ -864,6 +1178,11 @@ void AampDRMLicenseManager::SetLicenseFetcher(AampLicenseFetcher *fetcherInstanc
  */
 void AampDRMLicenseManager::SetSendErrorOnFailure(bool sendErrorOnFailure)
 {
+	ScopedOperation operation(*this);
+	if (!operation)
+	{
+		return;
+	}
 	mLicensePrefetcher->SetSendErrorOnFailure(sendErrorOnFailure);
 }
 
@@ -880,6 +1199,11 @@ void AampDRMLicenseManager::SetSendErrorOnFailure(bool sendErrorOnFailure)
  */
 bool AampDRMLicenseManager::QueueContentProtection(std::shared_ptr<DrmHelper> drmHelper, std::string periodId, uint32_t adapIdx, AampMediaType type, bool isVssPeriod)
 {
+	ScopedOperation operation(*this);
+	if (!operation)
+	{
+		return false;
+	}
 	return mLicensePrefetcher->QueueContentProtection(std::move(drmHelper), std::move(periodId), adapIdx, type, isVssPeriod);
 }
 
@@ -1422,7 +1746,17 @@ void AampDRMLicenseManager::QueueProtectionEvent(std::shared_ptr<DrmHelper> drmH
  */
 void AampDRMLicenseManager::setPlaybackSpeedState(bool live, double currentLatency, bool livepoint , double liveOffsetMs,int speed, double positionMs, bool firstFrameSeen)
 {
+	ScopedOperation taskOperation(*this);
+	if (!taskOperation)
+	{
+		return;
+	}
 	if (!EnqueueWatermarkTask([this, live, currentLatency, livepoint, liveOffsetMs, speed, positionMs, firstFrameSeen]() {
+		ScopedOperation taskOperation(*this);
+		if (!taskOperation)
+		{
+			return;
+		}
 		mDrmSessionManager->setPlaybackSpeedState(live, currentLatency, livepoint, liveOffsetMs, speed, positionMs, firstFrameSeen);
 	}))
 	{
@@ -1435,7 +1769,17 @@ void AampDRMLicenseManager::setPlaybackSpeedState(bool live, double currentLaten
  */
 void AampDRMLicenseManager::hideWatermarkOnDetach(void)
 {
+	ScopedOperation taskOperation(*this);
+	if (!taskOperation)
+	{
+		return;
+	}
 	if (!EnqueueWatermarkTask([this]() {
+		ScopedOperation taskOperation(*this);
+		if (!taskOperation)
+		{
+			return;
+		}
 		mDrmSessionManager->hideWatermarkOnDetach();
 	}))
 	{
@@ -1448,7 +1792,17 @@ void AampDRMLicenseManager::hideWatermarkOnDetach(void)
  */
 void AampDRMLicenseManager::setVideoMute(bool live, double currentLatency, bool livepoint , double liveOffsetMs,bool isVideoOnMute, double positionMs)
 {
+	ScopedOperation operation(*this);
+	if (!operation)
+	{
+		return;
+	}
 	if (!EnqueueWatermarkTask([this, live, currentLatency, livepoint, liveOffsetMs, isVideoOnMute, positionMs]() {
+		ScopedOperation operation(*this);
+		if (!operation)
+		{
+			return;
+		}
 		mDrmSessionManager->setVideoMute(live, currentLatency, livepoint, liveOffsetMs, isVideoOnMute, positionMs);
 	}))
 	{
@@ -1458,7 +1812,17 @@ void AampDRMLicenseManager::setVideoMute(bool live, double currentLatency, bool 
 
 void AampDRMLicenseManager::setVideoWindowSize(int width, int height)
 {
+	ScopedOperation operation(*this);
+	if (!operation)
+	{
+		return;
+	}
 	if (!EnqueueWatermarkTask([this, width, height]() {
+		ScopedOperation operation(*this);
+		if (!operation)
+		{
+			return;
+		}
 		mDrmSessionManager->setVideoWindowSize(width, height);
 	}))
 	{
@@ -1536,10 +1900,25 @@ void AampDRMLicenseManager::StopWatermarkWorker()
  */
 void AampDRMLicenseManager::UpdateMaxDRMSessions(int maxSessions)
 {
-	mDrmSessionManager->UpdateMaxDRMSessions(maxSessions);
-	SAFE_DELETE_ARRAY( mLicenseDownloader );
-    mLicenseDownloader = new AampCurlDownloader[maxSessions];
-    mLicenseRenewalThreads.resize(maxSessions);
+	ScopedOperation operation(*this);
+	if (!operation)
+	{
+		return;
+	}
+	std::unique_ptr<AampCurlDownloader[]> newLicenseDownloader(
+			new AampCurlDownloader[maxSessions]);
+	std::vector<std::thread> newRenewalThreads(maxSessions);
+	std::vector<std::deque<LicenseRenewalRequest>> newRenewalQueues(maxSessions);
+	mDrmSessionManager->UpdateMaxDRMSessions(maxSessions, [this, maxSessions,
+			&newLicenseDownloader, &newRenewalThreads, &newRenewalQueues]()
+	{
+		releaseLicenseRenewalThreads();
+		SAFE_DELETE_ARRAY(mLicenseDownloader);
+		mLicenseDownloader = newLicenseDownloader.release();
+		mLicenseRenewalThreads.swap(newRenewalThreads);
+		mLicenseRenewalQueues.swap(newRenewalQueues);
+		mMaxDRMSessions = maxSessions;
+	});
 }
 
 /**
@@ -1549,17 +1928,25 @@ void AampDRMLicenseManager::UpdateMaxDRMSessions(int maxSessions)
  */
 void AampDRMLicenseManager::clearDrmSession(bool forceClearSession)
 {
+	ScopedOperation operation(*this);
+	if (!operation)
+	{
+		return;
+	}
+	DrmSessionManager::ScopedStorageOperation storageOperation(
+			*mDrmSessionManager, true);
+	if (!storageOperation)
+	{
+		return;
+	}
 	mDrmSessionManager->clearDrmSession(forceClearSession);
 	for (int i = 0; i < mMaxDRMSessions; i++)
 	{
 		bool isFailedKeyEntries = mDrmSessionManager->getFailedKeyIdStatus(i);
-		if ((mDrmSessionManager->drmSessionContexts != NULL && (isFailedKeyEntries || forceClearSession)))
+		if (isFailedKeyEntries || forceClearSession)
 		{
-			if (mDrmSessionManager->drmSessionContexts[i].drmSession != NULL)
-			{
-				AAMPLOG_INFO("Clearing Session %d, isFailedKeyEntries=%d, forceClearSession=%d", i, isFailedKeyEntries, forceClearSession);
-				mLicenseDownloader[i].Clear();
-			}
+			AAMPLOG_INFO("Clearing Session %d, isFailedKeyEntries=%d, forceClearSession=%d", i, isFailedKeyEntries, forceClearSession);
+			mLicenseDownloader[i].Clear();
 		}
 	}
 }
@@ -1569,6 +1956,11 @@ void AampDRMLicenseManager::clearDrmSession(bool forceClearSession)
  */
 void AampDRMLicenseManager::clearFailedKeyIds()
 {
+	ScopedOperation operation(*this);
+	if (!operation)
+	{
+		return;
+	}
 	mDrmSessionManager->clearFailedKeyIds();
 }
 
@@ -1577,11 +1969,21 @@ void AampDRMLicenseManager::clearFailedKeyIds()
  */
 void AampDRMLicenseManager::setSessionMgrState(SessionMgrState state)
 {
+	ScopedOperation operation(*this);
+	if (!operation)
+	{
+		return;
+	}
 	mDrmSessionManager->setSessionMgrState(state);
 }
 
 SessionMgrState AampDRMLicenseManager::getSessionMgrState()
 {
+	ScopedOperation operation(*this);
+	if (!operation)
+	{
+		return SessionMgrState::eSESSIONMGR_INACTIVE;
+	}
 	if(mDrmSessionManager)
 	{
 	    return mDrmSessionManager->getSessionMgrState();
@@ -1596,6 +1998,11 @@ SessionMgrState AampDRMLicenseManager::getSessionMgrState()
  */
 void AampDRMLicenseManager::notifyCleanup()
 {
+	ScopedOperation operation(*this);
+	if (!operation)
+	{
+		return;
+	}
 	mDrmSessionManager->notifyCleanup();
 }
 /**
@@ -1603,6 +2010,11 @@ void AampDRMLicenseManager::notifyCleanup()
  */
 DrmSession* AampDRMLicenseManager::createDrmSession( std::shared_ptr<DrmHelper> drmHelper, DrmCallbacks* aampInstance, DrmMetaDataEventPtr eventHandle, int streamTypeIn)
 {
+	ScopedOperation operation(*this);
+	if (!operation)
+	{
+		return nullptr;
+	}
 	int err = -1;
 	void *ptr= static_cast<void*>(&eventHandle);
 	int responseCode =-1;
@@ -1630,6 +2042,11 @@ DrmSession * AampDRMLicenseManager::createDrmSession(
 		DrmCallbacks* aamp, DrmMetaDataEventPtr eventHandle, const unsigned char* contentMetadataPtr,
 		 bool isPrimarySession)
 {
+	ScopedOperation operation(*this);
+	if (!operation)
+	{
+		return nullptr;
+	}
 	int err = -1;
 	void *ptr= static_cast<void*>(&eventHandle);
 	int responseCode =-1;

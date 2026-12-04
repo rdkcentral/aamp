@@ -24,7 +24,6 @@
 
 #include "DrmSession.h"
 #include "PlayerLogManager.h"
-#include <chrono>
 
 /**
  * @brief Constructor for DrmSession.
@@ -76,21 +75,33 @@ void DrmSession::ReleaseAfterUse()
 }
 
 /**
- * @brief DELIA-70726 fix: Block deletion of this session until any decrypt()
- *        call already in progress (having acquired the guard) has finished.
+ * @brief Block deletion of this session until any operation already in progress
+ *        (having acquired the guard) has finished.
  */
-void DrmSession::PrepareForDestruction(uint32_t timeoutMs)
+void DrmSession::PrepareForDestruction()
+{
+	BeginDestruction();
+	WaitForDestruction();
+}
+
+void DrmSession::BeginDestruction()
+{
+	{
+		std::lock_guard<std::mutex> markLock(mLifecycleMutex);
+		mMarkedForDestruction = true;
+	}
+	abortKeyWait();
+}
+
+void DrmSession::WaitForDestruction()
 {
 	std::unique_lock<std::mutex> lock(mLifecycleMutex);
-	mMarkedForDestruction = true;
 	if (mActiveOperations > 0)
 	{
-		MW_LOG_WARN("DrmSession::PrepareForDestruction : waiting for %d in-flight decrypt operation(s) to complete before delete", mActiveOperations);
-		mLifecycleCV.wait_for(lock, std::chrono::milliseconds(timeoutMs), [this]() { return mActiveOperations == 0; });
-		if (mActiveOperations > 0)
-		{
-			MW_LOG_ERR("DrmSession::PrepareForDestruction : timed out waiting for in-flight decrypt operation(s); proceeding with destruction");
-		}
+		MW_LOG_WARN("DrmSession::PrepareForDestruction : waiting for %d in-flight DRM operation(s) to complete before delete", mActiveOperations);
+		// OpenCDM exposes no supported cancellation for a blocked update; freeing
+		// the session before its pin is released would risk use-after-free.
+		mLifecycleCV.wait(lock, [this]() { return mActiveOperations == 0; });
 	}
 }
 

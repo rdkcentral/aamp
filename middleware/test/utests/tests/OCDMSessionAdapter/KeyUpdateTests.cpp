@@ -25,11 +25,17 @@
 #include "MockOpenCdm.h"
 #include "PlayerUtils.h"
 #include <cstring>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <mutex>
+#include <thread>
 
 using ::testing::NiceMock;
 using ::testing::Return;
 using ::testing::ReturnRef;
 using ::testing::_;
+using ::testing::Invoke;
 
 // For comparing memory buffers such as C-style arrays
 MATCHER_P2(MemBufEq, buffer, elementCount, "")
@@ -37,13 +43,20 @@ MATCHER_P2(MemBufEq, buffer, elementCount, "")
 	return std::memcmp(arg, buffer, elementCount * sizeof(buffer[0])) == 0;
 }
 
+class TestableOCDMSessionAdapter : public OCDMSessionAdapter
+{
+public:
+	using OCDMSessionAdapter::OCDMSessionAdapter;
+	void SetKeyState(KeyState state) { m_eKeyState = state; }
+};
+
 /**
  * @brief Test fixture for OCDMSessionAdapter key update functionality
  */
 class OCDMSessionAdapterKeyUpdateTests : public ::testing::Test
 {
 protected:
-	OCDMSessionAdapter *m_ocdmsessionadapter = nullptr;
+	TestableOCDMSessionAdapter *m_ocdmsessionadapter = nullptr;
 	struct OpenCDMSystem *ocdmSystem = (OpenCDMSystem *)0x1234;
 	std::string systemId = "com.widevine.alpha";
 	std::shared_ptr<MockDrmHelper> drmHelper;
@@ -58,7 +71,7 @@ protected:
 		EXPECT_CALL(*g_mockopencdm, opencdm_create_system(MemBufEq(systemId.c_str(), systemId.length() + 1)))
 			.WillOnce(Return(ocdmSystem));
 
-		m_ocdmsessionadapter = new OCDMSessionAdapter(drmHelper, nullptr);
+		m_ocdmsessionadapter = new TestableOCDMSessionAdapter(drmHelper, nullptr);
 	}
 
 	void TearDown() override
@@ -290,4 +303,139 @@ TEST_F(OCDMSessionAdapterKeyUpdateTests, KeyUpdateOCDM_AllFFKey_StoresCorrectly)
 	// Should be "ffffffff"
 	std::vector<uint8_t> expected = {'f', 'f', 'f', 'f', 'f', 'f', 'f', 'f'};
 	EXPECT_EQ(usableKeys[0], expected);
+}
+
+TEST_F(OCDMSessionAdapterKeyUpdateTests, PrepareForDestruction_AbortsProcessDRMKeyWait)
+{
+	std::mutex updateMutex;
+	std::condition_variable updateCv;
+	bool updateCalled = false;
+	ON_CALL(*g_mockopencdm, opencdm_session_update(_, _, _))
+		.WillByDefault(Invoke([&](OpenCDMSession*, const uint8_t*, const uint16_t) {
+			{
+				std::lock_guard<std::mutex> lock(updateMutex);
+				updateCalled = true;
+			}
+			updateCv.notify_all();
+			return ERROR_NONE;
+		}));
+
+	const char keyBytes[] = "license";
+	DrmData key(keyBytes, sizeof(keyBytes) - 1);
+	ASSERT_TRUE(m_ocdmsessionadapter->AcquireForUse());
+	std::atomic<int> result{1};
+	std::thread license([&] {
+		result = m_ocdmsessionadapter->processDRMKey(&key, 5000);
+		m_ocdmsessionadapter->ReleaseAfterUse();
+	});
+
+	bool updateCompleted = false;
+	{
+		std::unique_lock<std::mutex> lock(updateMutex);
+		updateCompleted = updateCv.wait_for(lock, std::chrono::seconds(2), [&] { return updateCalled; });
+	}
+	const auto start = std::chrono::steady_clock::now();
+	m_ocdmsessionadapter->PrepareForDestruction();
+	license.join();
+
+	EXPECT_TRUE(updateCompleted);
+	EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(1));
+	EXPECT_EQ(result.load(), -1);
+	EXPECT_EQ(m_ocdmsessionadapter->getState(), KEY_ERROR);
+}
+
+TEST_F(OCDMSessionAdapterKeyUpdateTests, PrepareForDestructionWaitsForBlockedSessionUpdate)
+{
+	std::mutex updateMutex;
+	std::condition_variable updateCv;
+	bool updateEntered = false;
+	bool allowUpdateReturn = false;
+	ON_CALL(*g_mockopencdm, opencdm_session_update(_, _, _))
+		.WillByDefault(Invoke([&](OpenCDMSession*, const uint8_t*, const uint16_t) {
+			std::unique_lock<std::mutex> lock(updateMutex);
+			updateEntered = true;
+			updateCv.notify_all();
+			updateCv.wait(lock, [&]() { return allowUpdateReturn; });
+			return ERROR_NONE;
+		}));
+
+	const char keyBytes[] = "license";
+	DrmData key(keyBytes, sizeof(keyBytes) - 1);
+	ASSERT_TRUE(m_ocdmsessionadapter->AcquireForUse());
+	std::atomic<int> result{1};
+	std::thread license([&] {
+		result = m_ocdmsessionadapter->processDRMKey(&key, 5000);
+		m_ocdmsessionadapter->ReleaseAfterUse();
+	});
+
+	bool updateStarted = false;
+	{
+		std::unique_lock<std::mutex> lock(updateMutex);
+		updateStarted = updateCv.wait_for(lock, std::chrono::seconds(2),
+				[&]() { return updateEntered; });
+	}
+
+	std::atomic<bool> teardownDone{false};
+	std::thread teardown([&] {
+		m_ocdmsessionadapter->PrepareForDestruction();
+		teardownDone.store(true);
+	});
+
+	bool destructionStarted = false;
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+	while (std::chrono::steady_clock::now() < deadline)
+	{
+		if (!m_ocdmsessionadapter->AcquireForUse())
+		{
+			destructionStarted = true;
+			break;
+		}
+		m_ocdmsessionadapter->ReleaseAfterUse();
+		std::this_thread::yield();
+	}
+	const bool teardownReturnedWhileUpdateBlocked = teardownDone.load();
+	{
+		std::lock_guard<std::mutex> lock(updateMutex);
+		allowUpdateReturn = true;
+	}
+	updateCv.notify_all();
+
+	license.join();
+	teardown.join();
+
+	EXPECT_TRUE(updateStarted);
+	EXPECT_TRUE(destructionStarted);
+	EXPECT_FALSE(teardownReturnedWhileUpdateBlocked);
+	EXPECT_TRUE(teardownDone.load());
+	EXPECT_EQ(result.load(), -1);
+	EXPECT_EQ(m_ocdmsessionadapter->getState(), KEY_ERROR);
+}
+
+TEST_F(OCDMSessionAdapterKeyUpdateTests, PrepareForDestruction_WakesBlockedWaitForState)
+{
+	std::atomic<bool> waitReturned{false};
+	std::thread waiter([&] {
+		waitReturned = !m_ocdmsessionadapter->waitForState(KEY_READY, 5000);
+	});
+	std::this_thread::sleep_for(std::chrono::milliseconds(50));
+
+	const auto start = std::chrono::steady_clock::now();
+	m_ocdmsessionadapter->PrepareForDestruction();
+	waiter.join();
+
+	EXPECT_TRUE(waitReturned.load());
+	EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(1));
+}
+
+TEST_F(OCDMSessionAdapterKeyUpdateTests, PrepareForDestruction_RejectsReadyWaitForState)
+{
+	m_ocdmsessionadapter->SetKeyState(KEY_READY);
+	ASSERT_TRUE(m_ocdmsessionadapter->waitForState(KEY_READY, 0));
+
+	m_ocdmsessionadapter->PrepareForDestruction();
+
+	const auto start = std::chrono::steady_clock::now();
+	EXPECT_FALSE(m_ocdmsessionadapter->waitForState(KEY_READY, 5000));
+	EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::milliseconds(100));
+	EXPECT_FALSE(m_ocdmsessionadapter->AcquireForUse());
 }

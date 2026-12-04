@@ -78,7 +78,10 @@ protected:
 	 * decrypt()/verifyOutputProtection(). Without this guard, deletion of
 	 * a session that is still referenced by an old, not-yet-fully-torn-down
 	 * pipeline results in a use-after-free SIGSEGV inside
-	 * OCDMSessionAdapter::verifyOutputProtection().
+	 * OCDMSessionAdapter::verifyOutputProtection(). It protects lifecycle
+	 * metadata only, not the manager's slot pointer. When nested, acquire it
+	 * after the slot mutex; do not acquire manager, slot, or cached-key locks
+	 * while holding it.
 	 */
 	std::mutex mLifecycleMutex;
 	std::condition_variable mLifecycleCV;
@@ -88,10 +91,10 @@ protected:
 public:
 	/**
 	 * @fn AcquireForUse
-	 * @brief Must be called by any external caller (e.g. the GStreamer
-	 *        decryptor element) before invoking decrypt() on a DrmSession
-	 *        obtained via a raw/cached pointer. Returns false if the
-	 *        session is already being torn down, in which case decrypt()
+	 * @brief Must be called by any external caller before invoking DRM
+	 *        operations (such as decrypt() or processDRMKey()) on a
+	 *        DrmSession obtained via a raw/cached pointer. Returns false if the
+	 *        session is already being torn down, in which case the operation
 	 *        MUST NOT be called on this object.
 	 * @retval true if it is safe to call decrypt(), false otherwise.
 	 */
@@ -100,21 +103,39 @@ public:
 	/**
 	 * @fn ReleaseAfterUse
 	 * @brief Must be called exactly once for every successful AcquireForUse(),
-	 *        after the decrypt() call completes.
+	 *        after the operation completes.
 	 */
 	void ReleaseAfterUse();
+
+	/**
+	 * @brief Prevent new pins and wake interruptible waits without waiting
+	 *        for active operations to finish.
+	 */
+	void BeginDestruction();
+
+	/**
+	 * @brief Wait until every operation pinned before BeginDestruction exits.
+	 */
+	void WaitForDestruction();
 
 	/**
 	 * @fn PrepareForDestruction
 	 * @brief Must be called by the owner (DrmSessionManager) before deleting
 	 *        this DrmSession. Marks the session so that any new
-	 *        AcquireForUse() calls fail fast, and blocks (bounded) until all
-	 *        in-flight decrypt() operations that already acquired the guard
-	 *        have completed, making it safe to free the object.
-	 * @param timeoutMs maximum time to wait for in-flight operations to drain.
+	 *        AcquireForUse() calls fail fast, wakes pending key waits, and
+	 *        blocks until all in-flight operations that already acquired the
+	 *        guard have completed, making it safe to free the object.
 	 */
-	void PrepareForDestruction(uint32_t timeoutMs = 3000);
+	void PrepareForDestruction();
 
+protected:
+	/**
+	 * @brief Wake interruptible key waits before waiting for active operations
+	 *        to drain. This does not cancel an in-flight DRM/OCDM call.
+	 */
+	virtual void abortKeyWait() {}
+
+public:
 
 	/**
 	 * @brief Create drm session with given init data

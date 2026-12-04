@@ -30,6 +30,7 @@
 #include "DrmSession.h"
 #include "AampCurlDownloader.h"
 #include "DrmSessionManager.h"
+#include <atomic>
 #include <condition_variable>
 #include <deque>
 #include <functional>
@@ -42,9 +43,33 @@ enum ProfilerAction
     PROFILE_ACTION_END,
     PROFILE_ACTION_ERROR
 };
+
+struct LicenseRenewalRequest
+{
+	std::shared_ptr<DrmHelper> drmHelper;
+	DrmSessionIdentityToken sessionIdentity;
+	PrivateInstanceAAMP* aampInstance;
+};
+
 class AampDRMLicenseManager
 {
 public:
+	class ScopedOperation
+	{
+	public:
+		explicit ScopedOperation(AampDRMLicenseManager& manager);
+		~ScopedOperation();
+
+		ScopedOperation(const ScopedOperation&) = delete;
+		ScopedOperation& operator=(const ScopedOperation&) = delete;
+
+		explicit operator bool() const { return mActive; }
+
+	private:
+		AampDRMLicenseManager& mManager;
+		bool mActive;
+	};
+
 	/**
 	 *  @fn AampDRMLicenseManager
 	 */
@@ -60,8 +85,13 @@ public:
 	std::mutex accessTokenMutex;
 	std::mutex cachedKeyMutex;
 	std::atomic<bool> licenseRequestAbort{ false };
+	std::atomic<bool> mShuttingDown{ false };
 	int mMaxDRMSessions;
 	std::vector<std::thread> mLicenseRenewalThreads;
+	std::vector<std::deque<LicenseRenewalRequest>> mLicenseRenewalQueues;
+	std::mutex mLicenseRenewalMutex;
+	std::condition_variable mLicenseRenewalCondition;
+	bool mStopLicenseRenewalWorkers{false};
 	AampCurlDownloader mAccessTokenConnector;
 	AampLicensePreFetcher* mLicensePrefetcher; /**< DRM license prefetcher instance */
 	PrivateInstanceAAMP *aampInstance; /** AAMP instance **/
@@ -82,20 +112,23 @@ public:
 	 * @fn acquireLicense
 	 */
 	KeyState acquireLicense(int& responseCode, const std::shared_ptr<DrmHelper>& drmHelper, int sessionSlot, int &cdmError,
-					AampMediaType streamType, void *metaDataPtr,  bool isLicenseRenewal = false);
+					AampMediaType streamType, void *metaDataPtr, bool isLicenseRenewal = false,
+					const DrmSessionRequestContext* requestContext = nullptr);
 
 
 	/**
 	 * @fn handleLicenseResponse
 	 */
 	KeyState handleLicenseResponse(int &responseCode, std::shared_ptr<DrmHelper> drmHelper, int sessionSlot, int &cdmError,
-					int32_t httpResponseCode, int32_t httpExtResponseCode, shared_ptr<DrmData> licenseResponse, DrmMetaDataEventPtr eventHandle,  bool isLicenseRenewal = false);
+					int32_t httpResponseCode, int32_t httpExtResponseCode, shared_ptr<DrmData> licenseResponse, DrmMetaDataEventPtr eventHandle,
+					bool isLicenseRenewal = false, const DrmSessionRequestContext* requestContext = nullptr);
 
 	/**
 	 * @fn processLicenseResponse
 	 */
 	KeyState processLicenseResponse(std::shared_ptr<DrmHelper> drmHelper, int sessionSlot, int &cdmError,
-					shared_ptr<DrmData> licenseResponse, DrmMetaDataEventPtr eventHandle, bool isLicenseRenewal = false);
+					shared_ptr<DrmData> licenseResponse, DrmMetaDataEventPtr eventHandle,
+					bool isLicenseRenewal = false, const DrmSessionRequestContext* requestContext = nullptr);
 	/**
 	 * @fn configureLicenseServerParameters
 	 */
@@ -181,12 +214,23 @@ public:
 	 * @param[in] aampInstance - Aamp instance
 	 * @return void
 	 */
-	void licenseRenewalThread(std::shared_ptr<DrmHelper> drmHelper, int sessionSlot, PrivateInstanceAAMP* aampInstance);
+	void licenseRenewalThread(std::shared_ptr<DrmHelper> drmHelper,
+			DrmSessionIdentityToken sessionIdentity, PrivateInstanceAAMP* aampInstance);
+	void licenseRenewalWorker(int sessionSlot);
 		/**
 	 * @fn releaseLicenseRenewalThreads
 	 */
 	void releaseLicenseRenewalThreads();
+private:
+	bool BeginOperation();
+	void EndOperation();
+	void ShutdownAndDrainOperations();
 
+	std::mutex mOperationMutex;
+	std::condition_variable mOperationCondition;
+	size_t mActiveOperations{0};
+
+public:
 	/**
 	 * @brief To update the max DRM sessions supported
 	 *

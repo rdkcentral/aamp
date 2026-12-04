@@ -26,6 +26,7 @@
 #include "DrmSessionManager.h"
 #include "_base64.h"
 #include <iostream>
+#include <memory>
 #include "DrmHelper.h"
 #include <inttypes.h>
 #include "PlayerUtils.h"
@@ -36,6 +37,135 @@
 
 #define INVALID_SESSION_SLOT -1
 #define DEFAULT_CDM_WAIT_TIMEOUT_MS 2000
+
+namespace
+{
+thread_local drm_session_detail::OperationContext* currentStorageOperation = nullptr;
+
+bool HasStorageOperation(const std::mutex* lockKey)
+{
+	for (auto* operation = currentStorageOperation; operation != nullptr;
+			operation = operation->previous)
+	{
+		if (operation->lockKey == lockKey)
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+void PushStorageOperation(drm_session_detail::OperationContext& operation,
+		const std::mutex* lockKey)
+{
+	operation.lockKey = lockKey;
+	operation.previous = currentStorageOperation;
+	currentStorageOperation = &operation;
+}
+
+void PopStorageOperation(drm_session_detail::OperationContext& operation)
+{
+	if (currentStorageOperation == &operation)
+	{
+		currentStorageOperation = operation.previous;
+	}
+	else
+	{
+		auto* current = currentStorageOperation;
+		while (current != nullptr && current->previous != &operation)
+		{
+			current = current->previous;
+		}
+		if (current != nullptr)
+		{
+			current->previous = operation.previous;
+		}
+	}
+	operation.lockKey = nullptr;
+	operation.previous = nullptr;
+}
+
+class ScopedDrmSessionReservation
+{
+public:
+	ScopedDrmSessionReservation(DrmSessionContext& sessionContext, std::mutex& managerMutex,
+			std::condition_variable& managerCondition, const DrmSessionReservationToken& token)
+		: mSessionContext(sessionContext)
+		, mManagerMutex(managerMutex)
+		, mManagerCondition(managerCondition)
+		, mToken(token)
+	{
+	}
+
+	~ScopedDrmSessionReservation()
+	{
+		std::lock_guard<std::mutex> lock(mManagerMutex);
+		mSessionContext.CompleteReservation(mToken, mToken.slot);
+		mManagerCondition.notify_all();
+	}
+
+	DrmSessionRequestContext GetRequestContext() const
+	{
+		DrmSessionRequestContext context;
+		context.reservation = mToken;
+		context.sessionIdentity = {INVALID_SESSION_SLOT, 0};
+		context.hasSessionIdentity = false;
+		context.securityManagerSessionLockHeld = false;
+		return context;
+	}
+
+private:
+	DrmSessionContext& mSessionContext;
+	std::mutex& mManagerMutex;
+	std::condition_variable& mManagerCondition;
+	DrmSessionReservationToken mToken;
+};
+
+class ScopedCreateOperation
+{
+public:
+	ScopedCreateOperation(std::mutex& mutex, std::condition_variable& condition, size_t& activeCount)
+		: mMutex(mutex)
+		, mCondition(condition)
+		, mActiveCount(activeCount)
+		, mOperationContext{nullptr, nullptr}
+	{
+		PushStorageOperation(mOperationContext, &mutex);
+	}
+
+	~ScopedCreateOperation()
+	{
+		{
+			std::lock_guard<std::mutex> lock(mMutex);
+			--mActiveCount;
+			mCondition.notify_all();
+		}
+		PopStorageOperation(mOperationContext);
+	}
+
+private:
+	std::mutex& mMutex;
+	std::condition_variable& mCondition;
+	size_t& mActiveCount;
+	drm_session_detail::OperationContext mOperationContext;
+};
+}
+
+DrmSessionManager::ScopedStorageOperation::ScopedStorageOperation(
+		DrmSessionManager& manager, bool waitForResize)
+	: mManager(manager)
+	, mOperationContext{nullptr, nullptr}
+	, mActive(mManager.BeginStorageOperation(waitForResize, mOperationContext))
+{
+}
+
+DrmSessionManager::ScopedStorageOperation::~ScopedStorageOperation()
+{
+	if (mActive)
+	{
+		mManager.EndStorageOperation(mOperationContext);
+	}
+}
 
 /**
  * @brief KeyIdEntries constructor.
@@ -54,6 +184,11 @@ DrmSessionManager::DrmSessionManager(int maxDrmSessions, void *player, std::func
 		cachedKeyMutex()
 		,mEnableAccessAttributes(true)
 		,mDrmSessionLock()
+		,mDrmSessionCondition()
+		,mActiveCreateRequests(0)
+		,mSessionStorageResizing(false)
+		,mShuttingDown(false)
+		,mSessionIdentitySequence(0)
 		,mMaxDRMSessions(maxDrmSessions)
 		,playerSecInstance(nullptr)
 		,mContentSecurityManagerSession()
@@ -77,21 +212,99 @@ DrmSessionManager::DrmSessionManager(int maxDrmSessions, void *player, std::func
  */
 DrmSessionManager::~DrmSessionManager()
 {
+	ShutdownAndDrain();
 	clearAccessToken();
-	clearSessionData();
+	clearSessionDataInternal();
 	MW_SAFE_DELETE_ARRAY(drmSessionContexts);
 	MW_SAFE_DELETE_ARRAY(cachedKeyIDs);
 	MW_SAFE_DELETE(playerSecInstance);
 	ContentSecurityManager::setWatermarkSessionEvent_CB(nullptr);
+}
+
+bool DrmSessionManager::WaitForStorageAdmission(
+		std::unique_lock<std::mutex>& managerGuard, bool waitForResize)
+{
+	if (mShuttingDown)
+	{
+		return false;
+	}
+	if (HasStorageOperation(&mDrmSessionLock))
+	{
+		return true;
+	}
+	if (!waitForResize && mSessionStorageResizing)
+	{
+		return false;
+	}
+	if (waitForResize)
+	{
+		mDrmSessionCondition.wait(managerGuard, [this]()
+		{
+			return !mSessionStorageResizing || mShuttingDown;
+		});
+	}
+	return !mShuttingDown && !mSessionStorageResizing;
+}
+
+bool DrmSessionManager::BeginStorageOperation(bool waitForResize,
+		drm_session_detail::OperationContext& operationContext)
+{
+	std::unique_lock<std::mutex> managerGuard(mDrmSessionLock);
+	if (!WaitForStorageAdmission(managerGuard, waitForResize))
+	{
+		return false;
+	}
+	++mActiveCreateRequests;
+	PushStorageOperation(operationContext, &mDrmSessionLock);
+	return true;
+}
+
+void DrmSessionManager::EndStorageOperation(
+		drm_session_detail::OperationContext& operationContext)
+{
+	{
+		std::lock_guard<std::mutex> managerGuard(mDrmSessionLock);
+		--mActiveCreateRequests;
+		mDrmSessionCondition.notify_all();
+	}
+	PopStorageOperation(operationContext);
+}
+
+void DrmSessionManager::ShutdownAndDrain()
+{
+	std::unique_lock<std::mutex> managerGuard(mDrmSessionLock);
+	mShuttingDown = true;
+	sessionMgrState = SessionMgrState::eSESSIONMGR_INACTIVE;
+	mDrmSessionCondition.notify_all();
+	mDrmSessionCondition.wait(managerGuard, [this]()
+	{
+		return !mSessionStorageResizing;
+	});
+	if (drmSessionContexts != nullptr)
+	{
+		for (int i = 0; i < mMaxDRMSessions; ++i)
+		{
+			drmSessionContexts[i].InvalidateReservation();
+			drmSessionContexts[i].sessionIdentityValid.store(false,
+					std::memory_order_release);
+		}
+	}
+	mDrmSessionCondition.notify_all();
+	mDrmSessionCondition.wait(managerGuard, [this]()
+	{
+		return mActiveCreateRequests == 0;
+	});
 }
 void DrmSessionManager::UpdateDRMConfig(
                 bool useSecManager,
 		bool enablePROutputProtection,
 		bool propagateURIParam,
 		bool isFakeTune,
-		bool wideVineKIDWorkaround)
+		bool wideVineKIDWorkaround,
+		bool useFireboltSDK)
 {
         m_drmConfigParam->mUseSecManager = useSecManager;
+	m_drmConfigParam->mUseFireboltSDK = useFireboltSDK;
 	m_drmConfigParam->mEnablePROutputProtection = enablePROutputProtection;
 	m_drmConfigParam->mPropagateURIParam = propagateURIParam;
 	m_drmConfigParam->mIsFakeTune = isFakeTune;
@@ -104,17 +317,58 @@ void DrmSessionManager::UpdateDRMConfig(
  */
 void DrmSessionManager::clearSessionData()
 {
+	std::unique_lock<std::mutex> managerGuard(mDrmSessionLock);
+	if (!WaitForStorageAdmission(managerGuard, true))
+	{
+		return;
+	}
+	++mActiveCreateRequests;
+	ScopedCreateOperation operation(mDrmSessionLock, mDrmSessionCondition,
+			mActiveCreateRequests);
+	managerGuard.unlock();
+	clearSessionDataInternal();
+}
+
+void DrmSessionManager::clearSessionDataInternal()
+{
 	MW_LOG_WARN(" DrmSessionManager:: Clearing session data");
+	{
+		std::lock_guard<std::mutex> managerGuard(mDrmSessionLock);
+		if (drmSessionContexts != NULL)
+		{
+			for (int i = 0; i < mMaxDRMSessions; i++)
+			{
+				drmSessionContexts[i].InvalidateReservation();
+				drmSessionContexts[i].sessionIdentityValid.store(false,
+						std::memory_order_release);
+				drmSessionContexts[i].sessionIdentityGeneration.store(
+						NextSessionIdentityGeneration(), std::memory_order_release);
+			}
+		}
+		mDrmSessionCondition.notify_all();
+	}
 	for(int i = 0 ; i < mMaxDRMSessions; i++)
 	{
-		if (drmSessionContexts != NULL && drmSessionContexts[i].drmSession != NULL)
+		if (drmSessionContexts != NULL)
 		{
-			/* DELIA-70726 fix: block until any in-flight decrypt() on this session
-			 * (called from a GStreamer pipeline thread via a cached raw pointer)
-			 * has completed, before freeing the object. */
-			drmSessionContexts[i].drmSession->PrepareForDestruction();
-			MW_SAFE_DELETE(drmSessionContexts[i].drmSession);
-			drmSessionContexts[i] = DrmSessionContext();
+			DrmSession* session = nullptr;
+			{
+				std::lock_guard<std::mutex> sessionGuard(drmSessionContexts[i].sessionMutex);
+				session = drmSessionContexts[i].drmSession;
+				if (session != nullptr)
+				{
+					session->BeginDestruction();
+					drmSessionContexts[i].drmSession = nullptr;
+				}
+				drmSessionContexts[i].data.clear();
+			}
+			if (session != nullptr)
+			{
+				/* DELIA-70726 fix: block until any in-flight use of this session has
+				 * completed before freeing the object. */
+				session->WaitForDestruction();
+				delete session;
+			}
 		}
 
 		{
@@ -132,7 +386,25 @@ void DrmSessionManager::clearSessionData()
  */
 void DrmSessionManager::setSessionMgrState(SessionMgrState state)
 {
+	std::unique_lock<std::mutex> guard(mDrmSessionLock);
+	if (!WaitForStorageAdmission(guard, true))
+	{
+		return;
+	}
+	++mActiveCreateRequests;
+	ScopedCreateOperation operation(mDrmSessionLock, mDrmSessionCondition,
+			mActiveCreateRequests);
 	sessionMgrState = state;
+	if (state == SessionMgrState::eSESSIONMGR_INACTIVE && drmSessionContexts != nullptr)
+	{
+		for (int i = 0; i < mMaxDRMSessions; i++)
+		{
+			drmSessionContexts[i].InvalidateReservation();
+			drmSessionContexts[i].sessionIdentityGeneration.store(
+					NextSessionIdentityGeneration(), std::memory_order_release);
+		}
+	}
+	mDrmSessionCondition.notify_all();
 }
 
 /**
@@ -140,6 +412,7 @@ void DrmSessionManager::setSessionMgrState(SessionMgrState state)
  */
 SessionMgrState DrmSessionManager::getSessionMgrState()
 {
+	std::lock_guard<std::mutex> guard(mDrmSessionLock);
 	return sessionMgrState;
 }
 
@@ -148,6 +421,16 @@ SessionMgrState DrmSessionManager::getSessionMgrState()
  */
 void DrmSessionManager::clearFailedKeyIds()
 {
+	std::unique_lock<std::mutex> managerGuard(mDrmSessionLock);
+	if (!WaitForStorageAdmission(managerGuard, true))
+	{
+		return;
+	}
+	++mActiveCreateRequests;
+	ScopedCreateOperation operation(mDrmSessionLock, mDrmSessionCondition,
+			mActiveCreateRequests);
+	managerGuard.unlock();
+
 	std::lock_guard<std::mutex> guard(cachedKeyMutex);
 	for(int i = 0 ; i < mMaxDRMSessions; i++)
 	{
@@ -183,6 +466,15 @@ void DrmSessionManager::clearAccessToken()
 bool DrmSessionManager::getFailedKeyIdStatus(int sessionIndex)
 {
 	bool rc = false;
+	std::unique_lock<std::mutex> managerGuard(mDrmSessionLock);
+	if (!WaitForStorageAdmission(managerGuard, true))
+	{
+		return false;
+	}
+	++mActiveCreateRequests;
+	ScopedCreateOperation operation(mDrmSessionLock, mDrmSessionCondition,
+			mActiveCreateRequests);
+	managerGuard.unlock();
 	std::lock_guard<std::mutex> guard(cachedKeyMutex);
 	if (sessionIndex >= 0 && sessionIndex < mMaxDRMSessions && cachedKeyIDs)
 	{
@@ -196,18 +488,53 @@ bool DrmSessionManager::getFailedKeyIdStatus(int sessionIndex)
  */
 void DrmSessionManager::clearDrmSession(bool forceClearSession)
 {
+	std::unique_lock<std::mutex> managerGuard(mDrmSessionLock);
+	if (!WaitForStorageAdmission(managerGuard, true))
+	{
+		return;
+	}
+	++mActiveCreateRequests;
+	ScopedCreateOperation operation(mDrmSessionLock, mDrmSessionCondition,
+			mActiveCreateRequests);
+	managerGuard.unlock();
+
 	for(int i = 0 ; i < mMaxDRMSessions; i++)
 	{
 		// Clear the session data if license key acquisition failed or if forceClearSession is true in the case of LicenseCaching is false.
-		if((cachedKeyIDs[i].isFailedKeyEntries || forceClearSession) && drmSessionContexts != NULL)
+		bool shouldClear = false;
 		{
-			std::lock_guard<std::mutex> guard(drmSessionContexts[i].sessionMutex);
-			if (drmSessionContexts[i].drmSession != NULL)
+			std::lock_guard<std::mutex> cacheGuard(cachedKeyMutex);
+			shouldClear = cachedKeyIDs != nullptr &&
+					(cachedKeyIDs[i].isFailedKeyEntries || forceClearSession);
+		}
+		if(shouldClear && drmSessionContexts != NULL)
+		{
+			{
+				std::lock_guard<std::mutex> reservationGuard(mDrmSessionLock);
+				drmSessionContexts[i].InvalidateReservation();
+				drmSessionContexts[i].sessionIdentityValid.store(false,
+						std::memory_order_release);
+				drmSessionContexts[i].sessionIdentityGeneration.store(
+						NextSessionIdentityGeneration(), std::memory_order_release);
+				mDrmSessionCondition.notify_all();
+			}
+			DrmSession* session = nullptr;
+			{
+				std::lock_guard<std::mutex> sessionGuard(drmSessionContexts[i].sessionMutex);
+				session = drmSessionContexts[i].drmSession;
+				if (session != nullptr)
+				{
+					session->BeginDestruction();
+					drmSessionContexts[i].drmSession = nullptr;
+					drmSessionContexts[i].data.clear();
+				}
+			}
+			if (session != nullptr)
 			{
 				MW_LOG_WARN("DrmSessionManager:: Clearing failed Session Data Slot : %d", i);
 				/* DELIA-70726 fix: see clearSessionData() for rationale. */
-				drmSessionContexts[i].drmSession->PrepareForDestruction();
-				MW_SAFE_DELETE(drmSessionContexts[i].drmSession);
+				session->WaitForDestruction();
+				delete session;
 			}
 		}
 	}
@@ -216,8 +543,17 @@ void DrmSessionManager::clearDrmSession(bool forceClearSession)
 
 void DrmSessionManager::setVideoWindowSize(int width, int height)
 {
-	auto localSession = mContentSecurityManagerSession; //Remove potential isSessionValid(), getSessionID() race by using a local copy
-	MW_LOG_WARN("In DrmSessionManager:: setting video window size w:%d x h:%d mMaxDRMSessions=%d sessionID=[%" PRId64 "]",width,height,mMaxDRMSessions,localSession.getSessionID());
+	ContentSecurityManagerSession localSession;
+	{
+		std::lock_guard<std::mutex> secGuard(mContentSecurityManagerSessionMutex);
+		localSession = mContentSecurityManagerSession;
+	}
+	int maxSessions = 0;
+	{
+		std::lock_guard<std::mutex> managerGuard(mDrmSessionLock);
+		maxSessions = mMaxDRMSessions;
+	}
+	MW_LOG_WARN("In DrmSessionManager:: setting video window size w:%d x h:%d mMaxDRMSessions=%d sessionID=[%" PRId64 "]",width,height,maxSessions,localSession.getSessionID());
 	if(localSession.isSessionValid())
 	{
 		MW_LOG_WARN("In DrmSessionManager:: valid session ID. Calling setVideoWindowSize().");
@@ -232,7 +568,11 @@ void DrmSessionManager::setVideoMute(bool live, double currentLatency, bool live
 	MW_LOG_WARN("Video mute status (new): %d, state changed: %.1s, pos: %f", isVideoOnMute, (isVideoOnMute == mIsVideoOnMute) ? "N":"Y", positionMs);
 
 	mIsVideoOnMute.store(isVideoOnMute);
-	auto localSession = mContentSecurityManagerSession; //Remove potential isSessionValid(), getSessionID() race by using a local copy
+	ContentSecurityManagerSession localSession;
+	{
+		std::lock_guard<std::mutex> secGuard(mContentSecurityManagerSessionMutex);
+		localSession = mContentSecurityManagerSession;
+	}
 	if(localSession.isSessionValid())
 	{
 		ContentSecurityManager::GetInstance()->UpdateSessionState(localSession.getSessionID(), !mIsVideoOnMute.load());
@@ -252,7 +592,11 @@ void DrmSessionManager::setVideoMute(bool live, double currentLatency, bool live
 void DrmSessionManager::hideWatermarkOnDetach(void)
 {
 	MW_LOG_WARN("Clearing first frame flag and de-activating watermark.");
-	auto localSession = mContentSecurityManagerSession; //Remove potential isSessionValid(), getSessionID() race by using a local copy
+	ContentSecurityManagerSession localSession;
+	{
+		std::lock_guard<std::mutex> secGuard(mContentSecurityManagerSessionMutex);
+		localSession = mContentSecurityManagerSession;
+	}
 	if(localSession.isSessionValid())
 	{
 		ContentSecurityManager::GetInstance()->UpdateSessionState(localSession.getSessionID(), false);
@@ -264,7 +608,11 @@ void DrmSessionManager::hideWatermarkOnDetach(void)
 void DrmSessionManager::setPlaybackSpeedState(bool live, double currentLatency, bool livepoint , double liveOffsetMs, int speed, double positionMs, bool firstFrameSeen)
 {
 	bool isVideoOnMute=mIsVideoOnMute.load();
-	auto localSession = mContentSecurityManagerSession; //Remove potential isSessionValid(), getSessionID() race by using a local copy
+	ContentSecurityManagerSession localSession;
+	{
+		std::lock_guard<std::mutex> secGuard(mContentSecurityManagerSessionMutex);
+		localSession = mContentSecurityManagerSession;
+	}
 	MW_LOG_WARN("In DrmSessionManager::after calling setPlaybackSpeedState speed=%d position=%f sessionID=[%" PRId64 "], mute: %d",speed, positionMs, localSession.getSessionID(), isVideoOnMute);
 	mCurrentSpeed.store(speed);
 	if(firstFrameSeen)
@@ -342,6 +690,15 @@ string _extractSubstring(string parentStr, string startStr, string endStr)
 bool DrmSessionManager::IsKeyIdProcessed(std::vector<uint8_t> keyIdArray, bool &status)
 {
 	bool ret = false;
+	std::unique_lock<std::mutex> managerGuard(mDrmSessionLock);
+	if (!WaitForStorageAdmission(managerGuard, true))
+	{
+		return false;
+	}
+	++mActiveCreateRequests;
+	ScopedCreateOperation operation(mDrmSessionLock, mDrmSessionCondition,
+			mActiveCreateRequests);
+	managerGuard.unlock();
 	std::lock_guard<std::mutex> guard(cachedKeyMutex);
 	for (int sessionSlot = 0; sessionSlot < mMaxDRMSessions; sessionSlot++)
 	{
@@ -368,12 +725,21 @@ bool DrmSessionManager::IsKeyIdProcessed(std::vector<uint8_t> keyIdArray, bool &
 int DrmSessionManager::getSlotIdForSession(DrmSession* session)
 {
 	int slot = -1;
-	std::lock_guard<std::mutex> guard(mDrmSessionLock);
+	std::unique_lock<std::mutex> managerGuard(mDrmSessionLock);
+	if (!WaitForStorageAdmission(managerGuard, true))
+	{
+		return -1;
+	}
+	++mActiveCreateRequests;
+	ScopedCreateOperation operation(mDrmSessionLock, mDrmSessionCondition,
+			mActiveCreateRequests);
+	managerGuard.unlock();
 
 	if (drmSessionContexts != NULL)
 	{
 		for (int i = 0; i < mMaxDRMSessions; i++)
 		{
+			std::lock_guard<std::mutex> sessionGuard(drmSessionContexts[i].sessionMutex);
 			if (drmSessionContexts[i].drmSession == session)
 			{
 				MW_LOG_INFO("DRM Session found at slot:%d", i);
@@ -389,6 +755,166 @@ int DrmSessionManager::getSlotIdForSession(DrmSession* session)
 	}
 
 	return slot;
+}
+
+bool DrmSessionManager::GetSessionIdentity(DrmSession* session,
+		DrmSessionIdentityToken& identity)
+{
+	if (session == nullptr)
+	{
+		return false;
+	}
+
+	std::unique_lock<std::mutex> managerGuard(mDrmSessionLock);
+	if (!WaitForStorageAdmission(managerGuard, false))
+	{
+		return false;
+	}
+	if (sessionMgrState == SessionMgrState::eSESSIONMGR_INACTIVE ||
+			drmSessionContexts == nullptr)
+	{
+		return false;
+	}
+	++mActiveCreateRequests;
+	ScopedCreateOperation operation(mDrmSessionLock, mDrmSessionCondition,
+			mActiveCreateRequests);
+
+	bool found = false;
+	for (int slot = 0; slot < mMaxDRMSessions; ++slot)
+	{
+		std::lock_guard<std::mutex> sessionGuard(drmSessionContexts[slot].sessionMutex);
+		auto& context = drmSessionContexts[slot];
+		if (context.drmSession == session &&
+				context.sessionIdentityValid.load(std::memory_order_acquire))
+		{
+			identity = {slot,
+					context.sessionIdentityGeneration.load(std::memory_order_acquire)};
+			found = true;
+			break;
+		}
+	}
+	managerGuard.unlock();
+	return found;
+}
+
+bool DrmSessionManager::IsSessionIdentityCurrent(
+		const DrmSessionIdentityToken& identity)
+{
+	std::unique_lock<std::mutex> managerGuard(mDrmSessionLock);
+	if (!WaitForStorageAdmission(managerGuard, false))
+	{
+		return false;
+	}
+	if (sessionMgrState == SessionMgrState::eSESSIONMGR_INACTIVE ||
+			drmSessionContexts == nullptr ||
+			identity.slot < 0 || identity.slot >= mMaxDRMSessions)
+	{
+		return false;
+	}
+	++mActiveCreateRequests;
+	ScopedCreateOperation operation(mDrmSessionLock, mDrmSessionCondition,
+			mActiveCreateRequests);
+
+	bool current = false;
+	{
+		std::lock_guard<std::mutex> sessionGuard(
+				drmSessionContexts[identity.slot].sessionMutex);
+		const auto& context = drmSessionContexts[identity.slot];
+		current = context.drmSession != nullptr &&
+				context.sessionIdentityValid.load(std::memory_order_acquire) &&
+				context.sessionIdentityGeneration.load(std::memory_order_acquire) ==
+						identity.generation;
+	}
+	managerGuard.unlock();
+	return current;
+}
+
+bool DrmSessionManager::AcquireSessionForIdentity(
+		const DrmSessionIdentityToken& identity, DrmSession*& session)
+{
+	session = nullptr;
+	std::unique_lock<std::mutex> managerGuard(mDrmSessionLock);
+	if (!WaitForStorageAdmission(managerGuard, false))
+	{
+		return false;
+	}
+	if (sessionMgrState == SessionMgrState::eSESSIONMGR_INACTIVE ||
+			drmSessionContexts == nullptr ||
+			identity.slot < 0 || identity.slot >= mMaxDRMSessions)
+	{
+		return false;
+	}
+	++mActiveCreateRequests;
+	ScopedCreateOperation operation(mDrmSessionLock, mDrmSessionCondition,
+			mActiveCreateRequests);
+
+	bool acquired = false;
+	{
+		std::lock_guard<std::mutex> sessionGuard(
+				drmSessionContexts[identity.slot].sessionMutex);
+		auto& context = drmSessionContexts[identity.slot];
+		if (context.drmSession != nullptr &&
+				context.sessionIdentityValid.load(std::memory_order_acquire) &&
+				context.sessionIdentityGeneration.load(std::memory_order_acquire) ==
+						identity.generation &&
+				context.drmSession->AcquireForUse())
+		{
+			session = context.drmSession;
+			acquired = true;
+		}
+	}
+	managerGuard.unlock();
+	return acquired;
+}
+
+uint64_t DrmSessionManager::NextSessionIdentityGeneration()
+{
+	return mSessionIdentitySequence.fetch_add(1, std::memory_order_acq_rel) + 1;
+}
+
+bool DrmSessionManager::IsReservationCurrent(const DrmSessionReservationToken& token) const
+{
+	return token.slot >= 0 && token.slot < mMaxDRMSessions &&
+			drmSessionContexts != nullptr &&
+			drmSessionContexts[token.slot].IsReservationCurrent(token, token.slot);
+}
+
+bool DrmSessionManager::MarkFailedKeyEntriesIfCurrent(
+		const DrmSessionReservationToken& token)
+{
+	std::lock_guard<std::mutex> managerGuard(mDrmSessionLock);
+	if (!IsReservationCurrent(token))
+	{
+		return false;
+	}
+
+	std::lock_guard<std::mutex> cacheGuard(cachedKeyMutex);
+	if (cachedKeyIDs == nullptr)
+	{
+		return false;
+	}
+	cachedKeyIDs[token.slot].isFailedKeyEntries = true;
+	return true;
+}
+
+KeyState DrmSessionManager::InvokeLicenseDataCb(int& responseCode, DrmHelperPtr drmHelper,
+		const DrmSessionRequestContext& requestContext, int& cdmError,
+		GstMediaType streamType, void *metaDataPtr, bool isLicenseRenewal)
+{
+	if (AcquireLicenseRequestCb)
+	{
+		return AcquireLicenseRequestCb(responseCode, std::move(drmHelper), requestContext,
+				cdmError, streamType, metaDataPtr, isLicenseRenewal);
+	}
+	if (AcquireLicenseCb)
+	{
+		return AcquireLicenseCb(responseCode, std::move(drmHelper),
+				requestContext.reservation.slot, cdmError, streamType,
+				metaDataPtr, isLicenseRenewal);
+	}
+
+	MW_LOG_ERR("No DRM license callback is registered");
+	return KEY_ERROR;
 }
 
 /**
@@ -454,26 +980,54 @@ DrmSession* DrmSessionManager::createDrmSession(int &responseCode, int &err, std
 		return nullptr;
 	}
 
-	// protect createDrmSession multi-thread calls; found during PR 4.0 DRM testing
-	std::lock_guard<std::mutex> guard(mDrmSessionLock);
-
-	int cdmError = -1;
-	KeyState code = KEY_ERROR;
-
+	std::unique_lock<std::mutex> managerGuard(mDrmSessionLock);
+	if (!WaitForStorageAdmission(managerGuard, true))
+	{
+		return nullptr;
+	}
 	if (SessionMgrState::eSESSIONMGR_INACTIVE == sessionMgrState)
 	{
 		MW_LOG_ERR(" SessionManager state inactive, aborting request");
 		return nullptr;
 	}
+	++mActiveCreateRequests;
+	ScopedCreateOperation createOperation(mDrmSessionLock, mDrmSessionCondition,
+			mActiveCreateRequests);
+
+	int cdmError = -1;
+	KeyState code = KEY_ERROR;
 
 	int selectedSlot = INVALID_SESSION_SLOT;
+	DrmSessionReservationToken reservationToken{INVALID_SESSION_SLOT, 0};
 
 	MW_LOG_INFO("StreamType :%d keySystem is %s",streamType, drmHelper->ocdmSystemId().c_str());
 
 	/**
 	 * Create drm session without primaryKeyId markup OR retrieve old DRM session.
 	 */
-	code = getDrmSession(err, drmHelper, selectedSlot,  Instance);
+	code = getDrmSession(err, drmHelper, selectedSlot, Instance, managerGuard,
+			reservationToken);
+	std::unique_ptr<ScopedDrmSessionReservation> reservation;
+	if (reservationToken.slot >= 0 && reservationToken.slot < mMaxDRMSessions)
+	{
+		reservation.reset(new ScopedDrmSessionReservation(drmSessionContexts[reservationToken.slot],
+				mDrmSessionLock, mDrmSessionCondition, reservationToken));
+	}
+	if (managerGuard.owns_lock())
+	{
+		managerGuard.unlock();
+	}
+	if (reservationToken.slot >= 0 && !IsReservationCurrent(reservationToken))
+	{
+		MW_LOG_WARN("DRM session reservation was invalidated during lookup");
+		return nullptr;
+	}
+	DrmSessionRequestContext requestContext;
+	requestContext.reservation = reservationToken;
+	requestContext.sessionIdentity = {INVALID_SESSION_SLOT, 0};
+	requestContext.hasSessionIdentity = false;
+	requestContext.securityManagerSessionLockHeld = false;
+
 	/**
 	 * KEY_READY code indicates that a previously created session is being reused.
 	 */
@@ -485,37 +1039,43 @@ DrmSession* DrmSessionManager::createDrmSession(int &responseCode, int &err, std
 	std::vector<uint8_t> keyId;
 	drmHelper->getKey(keyId);
 	/* callback to initiate content protection data update */
-	mCustomData = ContentUpdateCb(drmHelper, streamType, keyId, isContentProcess);
+	std::string customData = ContentUpdateCb(drmHelper, streamType, keyId, isContentProcess);
 	if (code == KEY_READY)
 	{
+		std::lock_guard<std::mutex> sessionGuard(drmSessionContexts[selectedSlot].sessionMutex);
+		if (!drmSessionContexts[selectedSlot].IsReservationCurrent(reservationToken, selectedSlot))
+		{
+			MW_LOG_WARN("DRM session reservation was invalidated before reuse for slot %d",
+					selectedSlot);
+			return nullptr;
+		}
 		return drmSessionContexts[selectedSlot].drmSession;
 	}
 
 	if ((code != KEY_INIT) || (selectedSlot == INVALID_SESSION_SLOT))
 	{
 		MW_LOG_WARN(" Unable to get DrmSession : Key State %d ", code);
+		if (selectedSlot >= 0 && code != KEY_READY &&
+				!MarkFailedKeyEntriesIfCurrent(reservationToken))
+		{
+			MW_LOG_DEBUG("Skipping failure update for stale DRM reservation in slot %d",
+					selectedSlot);
+		}
 		return nullptr;
 	}
-	code = initializeDrmSession(drmHelper, selectedSlot,  err);
+
+	code = initializeDrmSession(drmHelper, selectedSlot, err, customData, reservationToken);
 	if (code != KEY_INIT)
 	{
 		MW_LOG_WARN(" Unable to initialize DrmSession : Key State %d ", code);
-		std::lock_guard<std::mutex> guard(cachedKeyMutex);
-		if (cachedKeyIDs)
-		{
-			cachedKeyIDs[selectedSlot].isFailedKeyEntries = true;
-		}
+		MarkFailedKeyEntriesIfCurrent(reservationToken);
 		return nullptr;
 	}
 
 	if(m_drmConfigParam->mIsFakeTune)
 	{
 		MW_LOG_MIL( "Exiting fake tune after DRM initialization.");
-		std::lock_guard<std::mutex> guard(cachedKeyMutex);
-		if (cachedKeyIDs)
-		{
-			cachedKeyIDs[selectedSlot].isFailedKeyEntries = true;
-		}
+		MarkFailedKeyEntriesIfCurrent(reservationToken);
 		return nullptr;
 	}
 	/*
@@ -526,11 +1086,34 @@ DrmSession* DrmSessionManager::createDrmSession(int &responseCode, int &err, std
 	 * (RDKEMW-24407). Keep a DrmHelper copy for the potential retry, since
 	 * AcquireLicenseCb consumes drmHelper.
 	 */
-	bool reusingPooledSession = mContentSecurityManagerSession.isSessionValid();
+	std::unique_lock<std::mutex> secOperationGuard(mContentSecurityManagerSessionMutex,
+			std::defer_lock);
+	if (m_drmConfigParam->mUseSecManager || m_drmConfigParam->mUseFireboltSDK)
+	{
+		secOperationGuard.lock();
+		requestContext.securityManagerSessionLockHeld = true;
+	}
+	bool reusingPooledSession = false;
+	if (secOperationGuard.owns_lock())
+	{
+		reusingPooledSession = mContentSecurityManagerSession.isSessionValid();
+	}
+	else
+	{
+		std::lock_guard<std::mutex> secGuard(mContentSecurityManagerSessionMutex);
+		reusingPooledSession = mContentSecurityManagerSession.isSessionValid();
+	}
 	auto licenseRetryHelper = drmHelper;
-	code =this->AcquireLicenseCb(responseCode, std::move(drmHelper), selectedSlot, cdmError,  (GstMediaType)streamType, metaDataPtr, false);
+	code = InvokeLicenseDataCb(responseCode, std::move(drmHelper), requestContext,
+			cdmError, (GstMediaType)streamType, metaDataPtr, false);
+	if (!IsReservationCurrent(reservationToken))
+	{
+		MW_LOG_WARN("Ignoring license result for stale DRM reservation in slot %d",
+				selectedSlot);
+		return nullptr;
+	}
 	if (code != KEY_READY && reusingPooledSession &&
-			sessionMgrState != SessionMgrState::eSESSIONMGR_INACTIVE)
+			getSessionMgrState() != SessionMgrState::eSESSIONMGR_INACTIVE)
 	{
 		/*
 		 * The license ran against a pooled SecManager session and did not yield
@@ -540,53 +1123,101 @@ DrmSession* DrmSessionManager::createDrmSession(int &responseCode, int &err, std
 		 * retry; the original failure handling below still applies if the retry
 		 * also fails.
 		 */
-		auto localSession = mContentSecurityManagerSession; //Remove potential isSessionValid(), getSessionID() race by using a local copy
+		ContentSecurityManagerSession localSession;
+		if (secOperationGuard.owns_lock())
+		{
+			localSession = mContentSecurityManagerSession;
+			if (localSession.isSessionValid())
+			{
+				mContentSecurityManagerSession.setSessionInvalid();
+			}
+		}
+		else
+		{
+			std::lock_guard<std::mutex> secGuard(mContentSecurityManagerSessionMutex);
+			localSession = mContentSecurityManagerSession;
+			if (localSession.isSessionValid())
+			{
+				mContentSecurityManagerSession.setSessionInvalid();
+			}
+		}
 		if (localSession.isSessionValid())
 		{
 			MW_LOG_ERR("License on pooled SecManager session failed (Key State %d) for keyId %s slot %d, releasing stale sessionId[%" PRId64 "] and retrying with fresh session",
 					code, PlayerLogManager::getHexDebugStr(keyId).c_str(), selectedSlot, localSession.getSessionID());
-			mContentSecurityManagerSession.setSessionInvalid();
 			ContentSecurityManager::GetInstance()->ReleaseSession(localSession.getSessionID());
 		}
-		code =this->AcquireLicenseCb(responseCode, std::move(licenseRetryHelper), selectedSlot, cdmError,  (GstMediaType)streamType, metaDataPtr, false);
+		code = InvokeLicenseDataCb(responseCode, std::move(licenseRetryHelper),
+				requestContext, cdmError, (GstMediaType)streamType,
+				metaDataPtr, false);
+		if (!IsReservationCurrent(reservationToken))
+		{
+			MW_LOG_WARN("Ignoring retry result for stale DRM reservation in slot %d",
+					selectedSlot);
+			return nullptr;
+		}
 	}
 	if (code != KEY_READY)
 	{
 		MW_LOG_WARN(" Unable to get Ready Status DrmSession : Key State %d ", code);
-		std::lock_guard<std::mutex> guard(cachedKeyMutex);
-		if (cachedKeyIDs)
-		{
-			cachedKeyIDs[selectedSlot].isFailedKeyEntries = true;
-		}
+		MarkFailedKeyEntriesIfCurrent(reservationToken);
 		return nullptr;
 	}
 
 	bool isMultiKeySession = false;
 	{
+		std::lock_guard<std::mutex> managerGuard(mDrmSessionLock);
+		if (!IsReservationCurrent(reservationToken))
+		{
+			MW_LOG_WARN("Ignoring multi-key state for stale DRM reservation in slot %d",
+					selectedSlot);
+			return nullptr;
+		}
 		std::lock_guard<std::mutex> guard(cachedKeyMutex);
 		isMultiKeySession = (cachedKeyIDs[selectedSlot].data.size() > 1);
 	}
 	if (code == KEY_READY && isMultiKeySession)
 	{
 		// Multiple KeyIDs present for this session, validate them
-		if(!ValidateMultiKeySlot(keyId, selectedSlot))
+		if(!ValidateMultiKeySlot(keyId, selectedSlot, &reservationToken))
 		{
 			// Validation failed as current keyId is marked as failed
-			std::lock_guard<std::mutex> guard(cachedKeyMutex);
-			cachedKeyIDs[selectedSlot].isFailedKeyEntries = true;
+			MarkFailedKeyEntriesIfCurrent(reservationToken);
 			MW_LOG_WARN("ValidateMultiKeySlot failed for slot %d", selectedSlot);
 			return nullptr;
 		}
 	}
 
 	// License acquisition was done, so mContentSecurityManagerSession will be populated now
-	const auto &localSession = mContentSecurityManagerSession; //Remove potential isSessionValid(), getSessionID() race by using a local copy
+	ContentSecurityManagerSession localSession;
+	if (secOperationGuard.owns_lock())
+	{
+		localSession = mContentSecurityManagerSession;
+	}
+	else
+	{
+		std::lock_guard<std::mutex> secGuard(mContentSecurityManagerSessionMutex);
+		localSession = mContentSecurityManagerSession;
+	}
+	std::lock_guard<std::mutex> managerGuard(mDrmSessionLock);
+	if (!IsReservationCurrent(reservationToken))
+	{
+		MW_LOG_WARN("DRM session reservation was invalidated before return for slot %d",
+				selectedSlot);
+		return nullptr;
+	}
+	std::lock_guard<std::mutex> sessionGuard(drmSessionContexts[selectedSlot].sessionMutex);
+	if (drmSessionContexts[selectedSlot].drmSession == nullptr ||
+			!drmSessionContexts[selectedSlot].IsReservationCurrent(reservationToken, selectedSlot))
+	{
+		MW_LOG_WARN("DRM session changed before return for slot %d", selectedSlot);
+		return nullptr;
+	}
 	if (localSession.isSessionValid())
 	{
 		MW_LOG_WARN(" Setting sessionId[%" PRId64 "] to current drmSession", localSession.getSessionID());
 		drmSessionContexts[selectedSlot].drmSession->setSecManagerSession(localSession);
 	}
-
 	return drmSessionContexts[selectedSlot].drmSession;
 }
 
@@ -598,8 +1229,19 @@ DrmSession* DrmSessionManager::createDrmSession(int &responseCode, int &err, std
  *
  * @return true if validation is successful, false otherwise
  */
-bool DrmSessionManager::ValidateMultiKeySlot(const std::vector<uint8_t> &keyId, int selectedSlot)
+bool DrmSessionManager::ValidateMultiKeySlot(const std::vector<uint8_t> &keyId,
+		int selectedSlot, const DrmSessionReservationToken* reservationToken)
 {
+	std::unique_lock<std::mutex> managerGuard(mDrmSessionLock);
+	if (!WaitForStorageAdmission(managerGuard, true))
+	{
+		return false;
+	}
+	++mActiveCreateRequests;
+	ScopedCreateOperation operation(mDrmSessionLock, mDrmSessionCondition,
+			mActiveCreateRequests);
+	managerGuard.unlock();
+
 	if (selectedSlot < 0 || selectedSlot >= mMaxDRMSessions)
 	{
 		MW_LOG_ERR("invalid slot %d", selectedSlot);
@@ -611,16 +1253,17 @@ bool DrmSessionManager::ValidateMultiKeySlot(const std::vector<uint8_t> &keyId, 
 	// Acquire usable keys from the DrmSession (under its mutex)
 	std::vector<std::vector<uint8_t>> usableKeyIds;
 	{
-		std::lock_guard<std::mutex> sessionGuard(drmSessionContexts[selectedSlot].sessionMutex);
-		if (drmSessionContexts[selectedSlot].drmSession)
+		std::lock_guard<std::mutex> sessionGuard(
+				drmSessionContexts[selectedSlot].sessionMutex);
+		auto& sessionContext = drmSessionContexts[selectedSlot];
+		if ((reservationToken != nullptr &&
+				!sessionContext.IsReservationCurrent(*reservationToken, selectedSlot)) ||
+				sessionContext.drmSession == nullptr)
 		{
-			usableKeyIds = drmSessionContexts[selectedSlot].drmSession->getUsableKeys();
-		}
-		else
-		{
-			MW_LOG_ERR("No drmSession present at slot %d", selectedSlot);
+			MW_LOG_ERR("No current drmSession present at slot %d", selectedSlot);
 			return false;
 		}
+		usableKeyIds = sessionContext.drmSession->getUsableKeys();
 	}
 
 	// Normalize key to binary format (handles binary, hex string with/without dashes)
@@ -674,10 +1317,21 @@ bool DrmSessionManager::ValidateMultiKeySlot(const std::vector<uint8_t> &keyId, 
 		return normalizeKeyToBinary(cachedKey) == normalizeKeyToBinary(usableKey);
 	};
 
-	// Update cachedKeyIDs under its mutex
-	std::lock_guard<std::mutex> cacheGuard(cachedKeyMutex);
-	for (auto &keyIdEntry : cachedKeyIDs[selectedSlot].data)
+	std::vector<KeyIdEntry> cachedEntries;
 	{
+		std::lock_guard<std::mutex> cacheGuard(cachedKeyMutex);
+		if (cachedKeyIDs == nullptr)
+		{
+			return false;
+		}
+		cachedEntries = cachedKeyIDs[selectedSlot].data;
+	}
+
+	std::vector<bool> failedKeyIds(cachedEntries.size(), false);
+	bool primaryKeyFailed = false;
+	for (size_t index = 0; index < cachedEntries.size(); ++index)
+	{
+		auto& keyIdEntry = cachedEntries[index];
 		std::string debugStr = PlayerLogManager::getHexDebugStr(keyIdEntry.keyId);
 
 		auto it = std::find_if(
@@ -691,11 +1345,11 @@ bool DrmSessionManager::ValidateMultiKeySlot(const std::vector<uint8_t> &keyId, 
 		if (it == usableKeyIds.end())
 		{
 			MW_LOG_WARN("KeyID %s not found in usable keys, marking as failed for session at slot %d", debugStr.c_str(), selectedSlot);
-			keyIdEntry.isFailedKeyId = true;
+			failedKeyIds[index] = true;
 			if (keysMatch(keyId, keyIdEntry.keyId))
 			{
 				MW_LOG_ERR("KeyID %s matches primary key for session at slot %d, Exiting", debugStr.c_str(), selectedSlot);
-				return false;
+				primaryKeyFailed = true;
 			}
 		}
 		else
@@ -703,18 +1357,54 @@ bool DrmSessionManager::ValidateMultiKeySlot(const std::vector<uint8_t> &keyId, 
 			MW_LOG_INFO("KeyID %s is usable for session at slot %d", debugStr.c_str(), selectedSlot);
 		}
 	}
-	return true;
+
+	std::lock_guard<std::mutex> managerCommitGuard(mDrmSessionLock);
+	if (reservationToken != nullptr &&
+			!IsReservationCurrent(*reservationToken))
+	{
+		MW_LOG_WARN("Discarding multi-key validation for stale reservation in slot %d",
+				selectedSlot);
+		return false;
+	}
+	std::lock_guard<std::mutex> cacheCommitGuard(cachedKeyMutex);
+	auto& currentEntries = cachedKeyIDs[selectedSlot].data;
+	if (currentEntries.size() != cachedEntries.size())
+	{
+		MW_LOG_WARN("Discarding multi-key validation after cache replacement in slot %d",
+				selectedSlot);
+		return false;
+	}
+	for (size_t index = 0; index < cachedEntries.size(); ++index)
+	{
+		if (currentEntries[index].keyId != cachedEntries[index].keyId)
+		{
+			MW_LOG_WARN("Discarding multi-key validation after key replacement in slot %d",
+					selectedSlot);
+			return false;
+		}
+		if (failedKeyIds[index])
+		{
+			currentEntries[index].isFailedKeyId = true;
+		}
+	}
+	return !primaryKeyFailed;
 }
 
 /**
  * @brief Create a DRM Session using the Drm Helper
  *        Determine a slot in the drmSession Contexts which can be used
  */
-KeyState DrmSessionManager::getDrmSession(int &err, std::shared_ptr<DrmHelper> drmHelper, int &selectedSlot, DrmCallbacks* Instance, bool isPrimarySession)
+KeyState DrmSessionManager::getDrmSession(int &err, std::shared_ptr<DrmHelper> drmHelper,
+		int &selectedSlot, DrmCallbacks* Instance,
+		std::unique_lock<std::mutex>& managerLock,
+		DrmSessionReservationToken& reservationToken, bool isPrimarySession)
 {
 	KeyState code = KEY_ERROR;
-	bool keySlotFound = false;
-	bool isCachedKeyId = false;
+	if (!managerLock.owns_lock())
+	{
+		MW_LOG_ERR("Session manager lock must be held during slot reservation");
+		return code;
+	}
 
 	std::vector<uint8_t> keyIdArray;
 	std::map<int, std::vector<uint8_t>> keyIdArrays;
@@ -736,111 +1426,152 @@ KeyState DrmSessionManager::getDrmSession(int &err, std::shared_ptr<DrmHelper> d
 	}
 
 	std::string keyIdDebugStr = PlayerLogManager::getHexDebugStr(keyIdArray);
+	const std::string systemId = drmHelper->ocdmSystemId();
 
-	/* Slot Selection
-	* Find drmSession slot by going through cached keyIds
-	* Check if requested keyId is already cached
-	*/
-	int sessionSlot = 0;
-
+	int sessionSlot = INVALID_SESSION_SLOT;
+	for (;;)
 	{
-		std::lock_guard<std::mutex> guard(cachedKeyMutex);
+		bool keySlotFound = false;
+		bool isCachedKeyId = false;
+		DrmSessionReservationToken pendingToken{INVALID_SESSION_SLOT, 0};
 
-		for (; sessionSlot < mMaxDRMSessions; sessionSlot++)
 		{
-			auto keyIDSlot = cachedKeyIDs[sessionSlot].data;
-			// Check if keyId is already cached
-			auto it = std::find_if(keyIDSlot.begin(), keyIDSlot.end(),
-								   [&](const KeyIdEntry &entry)
-								   {
-									   return entry.keyId == keyIdArray;
-								   });
-			if (it != keyIDSlot.end())
+			std::lock_guard<std::mutex> cacheGuard(cachedKeyMutex);
+			for (int index = 0; index < mMaxDRMSessions; index++)
 			{
-				MW_LOG_INFO("Session created/in progress with same keyID %s at slot %d", keyIdDebugStr.c_str(), sessionSlot);
+				const auto& keyIDSlot = cachedKeyIDs[index].data;
+				auto it = std::find_if(keyIDSlot.begin(), keyIDSlot.end(),
+						[&](const KeyIdEntry& entry) { return entry.keyId == keyIdArray; });
+				if (it == keyIDSlot.end())
+				{
+					continue;
+				}
+
+				auto& context = drmSessionContexts[index];
+				if (context.reservationState.load(std::memory_order_acquire) ==
+						DrmSessionReservationState::InProgress)
+				{
+					if (context.reservedKeyId == keyIdArray &&
+							context.reservedSystemId == systemId)
+					{
+						pendingToken = {index,
+							context.reservationGeneration.load(std::memory_order_acquire)};
+						break;
+					}
+					continue;
+				}
+
+				if (cachedKeyIDs[index].isFailedKeyEntries)
+				{
+					MW_LOG_WARN(" Found FailedKeyId at sessionSlot:%d, return key error", index);
+					return KEY_ERROR;
+				}
+				sessionSlot = index;
 				keySlotFound = true;
 				isCachedKeyId = true;
 				break;
 			}
-		}
 
-		if (!keySlotFound)
-		{
-			/* Key Id not in cached list so we need to find out oldest slot to use;
-			 * Oldest slot may be used by current playback which is marked primary
-			 * Avoid selecting that slot
-			 * */
-			/*select the first slot that is not primary*/
-			for (int index = 0; index < mMaxDRMSessions; index++)
+			if (pendingToken.slot == INVALID_SESSION_SLOT && !keySlotFound)
 			{
-				if (!cachedKeyIDs[index].isPrimaryKeyId)
+				for (int index = 0; index < mMaxDRMSessions; index++)
 				{
-					keySlotFound = true;
-					sessionSlot = index;
-					break;
+					if (!cachedKeyIDs[index].isPrimaryKeyId &&
+							drmSessionContexts[index].reservationState.load(std::memory_order_acquire) !=
+									DrmSessionReservationState::InProgress)
+					{
+						sessionSlot = index;
+						keySlotFound = true;
+						break;
+					}
 				}
-			}
 
-			if (!keySlotFound)
-			{
-				MW_LOG_WARN("  Unable to find keySlot for keyId %s ", keyIdDebugStr.c_str());
-				return KEY_ERROR;
-			}
-
-			/*Check if there's an older slot */
-			for (int index= sessionSlot + 1; index< mMaxDRMSessions; index++)
-			{
-				if (cachedKeyIDs[index].creationTime < cachedKeyIDs[sessionSlot].creationTime)
+				if (!keySlotFound)
 				{
-					sessionSlot = index;
+					MW_LOG_WARN(" Unable to find keySlot for keyId %s ", keyIdDebugStr.c_str());
+					return KEY_ERROR;
 				}
-			}
-			MW_LOG_WARN("  Selected slot %d for keyId %s", sessionSlot, keyIdDebugStr.c_str());
-		}
-		else
-		{
-			// Already same session Slot is marked failed , not to proceed again .
-			if(cachedKeyIDs[sessionSlot].isFailedKeyEntries)
-			{
-				MW_LOG_WARN(" Found FailedKeyId at sesssionSlot :%d, return key error",sessionSlot);
-				return KEY_ERROR;
-			}
-		}
 
+				for (int index = sessionSlot + 1; index < mMaxDRMSessions; index++)
+				{
+					if (!cachedKeyIDs[index].isPrimaryKeyId &&
+							drmSessionContexts[index].reservationState.load(std::memory_order_acquire) !=
+									DrmSessionReservationState::InProgress &&
+							cachedKeyIDs[index].creationTime < cachedKeyIDs[sessionSlot].creationTime)
+					{
+						sessionSlot = index;
+					}
+				}
 
-		if (!isCachedKeyId)
-		{
-			if(cachedKeyIDs[sessionSlot].data.size() != 0)
-			{
 				cachedKeyIDs[sessionSlot].data.clear();
+				cachedKeyIDs[sessionSlot].isFailedKeyEntries = false;
+				std::vector<KeyIdEntry> data;
+				for (auto& keyId : keyIdArrays)
+				{
+					KeyIdEntry keyIdEntry;
+					keyIdEntry.keyId = keyId.second;
+					std::string debugStr = PlayerLogManager::getHexDebugStr(keyId.second);
+					MW_LOG_INFO("Insert[%d] - slot:%d keyID %s", keyId.first, sessionSlot, debugStr.c_str());
+					data.push_back(std::move(keyIdEntry));
+				}
+				cachedKeyIDs[sessionSlot].data = std::move(data);
+				MW_LOG_WARN("  Selected slot %d for keyId %s", sessionSlot, keyIdDebugStr.c_str());
 			}
 
-			cachedKeyIDs[sessionSlot].isFailedKeyEntries = false;
-
-			std::vector<KeyIdEntry> data;
-			for(auto& keyId : keyIdArrays)
+			if (pendingToken.slot == INVALID_SESSION_SLOT)
 			{
-				KeyIdEntry keyIdEntry;
-				keyIdEntry.keyId = keyId.second;
-				std::string debugStr = PlayerLogManager::getHexDebugStr(keyId.second);
-				MW_LOG_INFO("Insert[%d] - slot:%d keyID %s", keyId.first, sessionSlot, debugStr.c_str());
-				data.push_back(std::move(keyIdEntry));
+				cachedKeyIDs[sessionSlot].creationTime = GetCurrentTimeMS();
+				cachedKeyIDs[sessionSlot].isPrimaryKeyId = isPrimarySession;
 			}
-
-			cachedKeyIDs[sessionSlot].data = data;
 		}
-		cachedKeyIDs[sessionSlot].creationTime = GetCurrentTimeMS();
-		cachedKeyIDs[sessionSlot].isPrimaryKeyId = isPrimarySession;
+
+		if (pendingToken.slot != INVALID_SESSION_SLOT)
+		{
+			mDrmSessionCondition.wait(managerLock, [this, pendingToken]()
+			{
+				return !drmSessionContexts[pendingToken.slot].IsReservationCurrent(
+						pendingToken, pendingToken.slot) ||
+						sessionMgrState == SessionMgrState::eSESSIONMGR_INACTIVE;
+			});
+			if (sessionMgrState == SessionMgrState::eSESSIONMGR_INACTIVE)
+			{
+				return KEY_ERROR;
+			}
+			continue;
+		}
+
+		auto& selectedContext = drmSessionContexts[sessionSlot];
+		bool sessionIdentityChanges = !isCachedKeyId;
+		{
+			std::lock_guard<std::mutex> slotGuard(selectedContext.sessionMutex);
+			if (selectedContext.drmSession != nullptr &&
+					systemId != selectedContext.drmSession->getKeySystem())
+			{
+				sessionIdentityChanges = true;
+			}
+		}
+		if (sessionIdentityChanges)
+		{
+			selectedContext.sessionIdentityValid.store(false, std::memory_order_release);
+			selectedContext.sessionIdentityGeneration.store(
+					NextSessionIdentityGeneration(), std::memory_order_release);
+		}
+
+		reservationToken = selectedContext.BeginReservation(
+				sessionSlot, keyIdArray, systemId);
+		selectedSlot = sessionSlot;
+		managerLock.unlock();
+		break;
 	}
 
-	selectedSlot = sessionSlot;
-	const std::string systemId = drmHelper->ocdmSystemId();
-	std::lock_guard<std::mutex> guard(drmSessionContexts[sessionSlot].sessionMutex);
-	if (drmSessionContexts[sessionSlot].drmSession != NULL)
+	auto& sessionContext = drmSessionContexts[sessionSlot];
+	std::unique_lock<std::mutex> slotGuard(sessionContext.sessionMutex);
+	DrmSession* existingSession = sessionContext.drmSession;
+	if (existingSession != nullptr)
 	{
-		if (drmHelper->ocdmSystemId() != drmSessionContexts[sessionSlot].drmSession->getKeySystem())
+		if (systemId != existingSession->getKeySystem())
 		{
-			MW_LOG_WARN("changing DRM session for %s to %s", drmSessionContexts[sessionSlot].drmSession->getKeySystem().c_str(), drmHelper->ocdmSystemId().c_str());
+			MW_LOG_WARN("changing DRM session for %s to %s", existingSession->getKeySystem().c_str(), systemId.c_str());
 		}
 		else
 		{
@@ -849,7 +1580,7 @@ KeyState DrmSessionManager::getDrmSession(int &err, std::shared_ptr<DrmHelper> d
 				// Protect access to cachedKeyIDs
 				std::lock_guard<std::mutex> guard(cachedKeyMutex);
 				auto &keyIDSlot = cachedKeyIDs[sessionSlot].data;
-				const auto &keyIdToFind = drmSessionContexts[sessionSlot].data;
+				const auto &keyIdToFind = sessionContext.data;
 
 				auto it = std::find_if(
 					keyIDSlot.begin(),
@@ -863,15 +1594,30 @@ KeyState DrmSessionManager::getDrmSession(int &err, std::shared_ptr<DrmHelper> d
 
 			if (isKeyIdFound)
 			{
-				KeyState existingState = drmSessionContexts[sessionSlot].drmSession->getState();
+				KeyState existingState = existingSession->getState();
 				if (existingState == KEY_READY)
 				{
 					MW_LOG_INFO("Found drm session READY with same keyID %s - Reusing drm session", keyIdDebugStr.c_str());
-					auto slotSession = drmSessionContexts[sessionSlot].drmSession->getSecManagerSession();
-					if (slotSession.isSessionValid() && (!mContentSecurityManagerSession.isSessionValid()))
+					if (!existingSession->AcquireForUse())
 					{
-						// Set the drmSession's ID as mContentSecurityManagerSession so that this code will not be repeated for multiple calls for createDrmSession
-						mContentSecurityManagerSession = slotSession;
+						return KEY_ERROR;
+					}
+					auto slotSession = existingSession->getSecManagerSession();
+					existingSession->ReleaseAfterUse();
+					slotGuard.unlock();
+
+					bool activateSlotSession = false;
+					{
+						std::lock_guard<std::mutex> secGuard(mContentSecurityManagerSessionMutex);
+						if (slotSession.isSessionValid() &&
+								!mContentSecurityManagerSession.isSessionValid())
+						{
+							mContentSecurityManagerSession = slotSession;
+							activateSlotSession = true;
+						}
+					}
+					if (activateSlotSession)
+					{
 						bool videoMuteState = mIsVideoOnMute.load();
 						MW_LOG_WARN("Activating re-used DRM, sessionId[%" PRId64 "], with video mute = %d", slotSession.getSessionID(), videoMuteState);
 						ContentSecurityManager::GetInstance()->UpdateSessionState(slotSession.getSessionID(), true);
@@ -885,55 +1631,113 @@ KeyState DrmSessionManager::getDrmSession(int &err, std::shared_ptr<DrmHelper> d
 				}
 				else if (existingState <= KEY_READY)
 				{
-					if (drmSessionContexts[sessionSlot].drmSession->waitForState(KEY_READY, drmHelper->keyProcessTimeout()))
+					if (!existingSession->AcquireForUse())
+					{
+						return KEY_ERROR;
+					}
+					if (slotGuard.owns_lock())
+					{
+						slotGuard.unlock();
+					}
+					bool isReady = existingSession->waitForState(KEY_READY,
+							drmHelper->keyProcessTimeout());
+					existingSession->ReleaseAfterUse();
+					slotGuard.lock();
+					if (sessionContext.drmSession != existingSession ||
+							!sessionContext.IsReservationCurrent(reservationToken, sessionSlot))
+					{
+						MW_LOG_WARN("DRM session changed while waiting for key readiness in slot %d",
+								sessionSlot);
+						return KEY_ERROR;
+					}
+					if (isReady)
 					{
 						MW_LOG_WARN("Waited for drm session READY with same keyID %s - Reusing drm session", keyIdDebugStr.c_str());
 						return KEY_READY;
 					}
-					MW_LOG_WARN("key was never ready for %s ", drmSessionContexts[sessionSlot].drmSession->getKeySystem().c_str());
-					// CID-164094 : Added the mutex lock due to overriding the isFailedKeyEntries variable
-					std::lock_guard<std::mutex> guard(cachedKeyMutex);
-					cachedKeyIDs[selectedSlot].isFailedKeyEntries = true;
+					MW_LOG_WARN("key was never ready for %s ", existingSession->getKeySystem().c_str());
+					slotGuard.unlock();
+					MarkFailedKeyEntriesIfCurrent(reservationToken);
 					return KEY_ERROR;
 				}
 				else
 				{
-					MW_LOG_WARN("existing DRM session for %s has error state %d", drmSessionContexts[sessionSlot].drmSession->getKeySystem().c_str(), existingState);
-					// CID-164094 : Added the mutex lock due to overriding the isFailedKeyEntries variable
-					std::lock_guard<std::mutex> guard(cachedKeyMutex);
-					cachedKeyIDs[selectedSlot].isFailedKeyEntries = true;
+					MW_LOG_WARN("existing DRM session for %s has error state %d", existingSession->getKeySystem().c_str(), existingState);
+					slotGuard.unlock();
+					MarkFailedKeyEntriesIfCurrent(reservationToken);
 					return KEY_ERROR;
 				}
 			}
 			else
 			{
-				MW_LOG_WARN("existing DRM session for %s has different key in slot %d", drmSessionContexts[sessionSlot].drmSession->getKeySystem().c_str(), sessionSlot);
+				MW_LOG_WARN("existing DRM session for %s has different key in slot %d", existingSession->getKeySystem().c_str(), sessionSlot);
 			}
 		}
-		MW_LOG_WARN("deleting existing DRM session for %s ", drmSessionContexts[sessionSlot].drmSession->getKeySystem().c_str());
+		MW_LOG_WARN("deleting existing DRM session for %s ", existingSession->getKeySystem().c_str());
 		/* DELIA-70726 fix: this slot may still be referenced by a GStreamer
 		 * decryptor element of a previous, not-yet-fully-torn-down pipeline
 		 * (rapid/back-to-back channel change). Block here until any decrypt()
 		 * call already in flight against this session finishes, so the delete
 		 * below cannot race with OCDMSessionAdapter::verifyOutputProtection()/
 		 * decrypt() running on the old pipeline's multiqueue thread. */
-		drmSessionContexts[sessionSlot].drmSession->PrepareForDestruction();
-		MW_SAFE_DELETE(drmSessionContexts[sessionSlot].drmSession);
+		existingSession->BeginDestruction();
+		sessionContext.sessionIdentityGeneration.store(
+				NextSessionIdentityGeneration(), std::memory_order_release);
+		sessionContext.sessionIdentityValid.store(false, std::memory_order_release);
+		sessionContext.drmSession = nullptr;
+		sessionContext.data.clear();
+		slotGuard.unlock();
+		existingSession->WaitForDestruction();
+		delete existingSession;
 	}
-        this->ProfileUpdateCb();
-
-	drmSessionContexts[sessionSlot].drmSession = DrmSessionFactory::GetDrmSession(drmHelper, Instance);
-	if (drmSessionContexts[sessionSlot].drmSession != NULL)
+	if (slotGuard.owns_lock())
 	{
-		MW_LOG_INFO("Created new DrmSession for DrmSystemId %s", systemId.c_str());
-		drmSessionContexts[sessionSlot].data = keyIdArray;
-		code = drmSessionContexts[sessionSlot].drmSession->getState();
+		slotGuard.unlock();
+	}
+	this->ProfileUpdateCb();
+
+	DrmSession* createdSession = DrmSessionFactory::GetDrmSession(drmHelper, Instance);
+	if (createdSession != nullptr)
+	{
+		code = createdSession->getState();
 		// exception : by default for all types of drm , outputprotection is not handled in player
 		// for playready , its configured within player
 		if (systemId == PLAYREADY_KEY_SYSTEM_STRING && m_drmConfigParam->mEnablePROutputProtection)
 		{
-			drmSessionContexts[sessionSlot].drmSession->setOutputProtection(true);
+			createdSession->setOutputProtection(true);
 			drmHelper->setOutputProtectionFlag(true);
+		}
+#if defined(USE_OPENCDM_ADAPTER)
+		createdSession->setKeyId(keyIdArray);
+#endif
+
+		bool published = false;
+		{
+			std::lock_guard<std::mutex> managerGuard(mDrmSessionLock);
+			if (sessionMgrState == SessionMgrState::eSESSIONMGR_ACTIVE &&
+					sessionContext.IsReservationCurrent(reservationToken, sessionSlot))
+			{
+				std::lock_guard<std::mutex> slotGuard(sessionContext.sessionMutex);
+				if (sessionContext.drmSession == nullptr &&
+						sessionContext.IsReservationCurrent(reservationToken, sessionSlot))
+				{
+					MW_LOG_INFO("Created new DrmSession for DrmSystemId %s", systemId.c_str());
+					sessionContext.drmSession = createdSession;
+					sessionContext.data = keyIdArray;
+					sessionContext.sessionIdentityGeneration.store(
+							NextSessionIdentityGeneration(), std::memory_order_release);
+					sessionContext.sessionIdentityValid.store(true, std::memory_order_release);
+					createdSession = nullptr;
+					published = true;
+				}
+			}
+		}
+		if (!published)
+		{
+			MW_LOG_WARN("Discarding DRM session created for stale reservation in slot %d", sessionSlot);
+			createdSession->PrepareForDestruction();
+			MW_SAFE_DELETE(createdSession);
+			return KEY_ERROR;
 		}
 	}
 	else
@@ -942,28 +1746,54 @@ KeyState DrmSessionManager::getDrmSession(int &err, std::shared_ptr<DrmHelper> d
 		err = MW_DRM_INIT_FAILED ;
 	}
 
-#if defined(USE_OPENCDM_ADAPTER)
-	drmSessionContexts[sessionSlot].drmSession->setKeyId(keyIdArray);
-#endif
-
 	return code;
 }
 
 /**
  * @brief Initialize the Drm System with InitData(PSSH)
  */
-KeyState DrmSessionManager::initializeDrmSession(std::shared_ptr<DrmHelper> drmHelper, int sessionSlot, int &err )
+KeyState DrmSessionManager::initializeDrmSession(std::shared_ptr<DrmHelper> drmHelper,
+		int sessionSlot, int &err, std::string& customData,
+		const DrmSessionReservationToken& reservationToken)
 {
+	std::unique_lock<std::mutex> managerGuard(mDrmSessionLock);
+	if (!WaitForStorageAdmission(managerGuard, true))
+	{
+		return KEY_ERROR;
+	}
+	++mActiveCreateRequests;
+	ScopedCreateOperation operation(mDrmSessionLock, mDrmSessionCondition,
+			mActiveCreateRequests);
+	managerGuard.unlock();
+
 	KeyState code = KEY_ERROR;
 
 	std::vector<uint8_t> drmInitData;
 	drmHelper->createInitData(drmInitData);
 
-	std::lock_guard<std::mutex> guard(drmSessionContexts[sessionSlot].sessionMutex);
-	MW_LOG_INFO("DRM session Custom Data - %s ", mCustomData.empty()?"NULL":mCustomData.c_str());
-	drmSessionContexts[sessionSlot].drmSession->generateDRMSession(drmInitData.data(), (uint32_t)drmInitData.size(), mCustomData);
+	auto& sessionContext = drmSessionContexts[sessionSlot];
+	std::unique_lock<std::mutex> sessionGuard(sessionContext.sessionMutex);
+	DrmSession* drmSession = sessionContext.drmSession;
+	if (!sessionContext.IsReservationCurrent(reservationToken, sessionSlot) ||
+			drmSession == nullptr || !drmSession->AcquireForUse())
+	{
+		MW_LOG_WARN("DRM session reservation invalid before initialization for slot %d", sessionSlot);
+		return KEY_ERROR;
+	}
+	sessionGuard.unlock();
+	MW_LOG_INFO("DRM session Custom Data - %s ", customData.empty()?"NULL":customData.c_str());
+	drmSession->generateDRMSession(drmInitData.data(), (uint32_t)drmInitData.size(), customData);
 
-	code = drmSessionContexts[sessionSlot].drmSession->getState();
+	code = drmSession->getState();
+	drmSession->ReleaseAfterUse();
+	sessionGuard.lock();
+	if (sessionContext.drmSession != drmSession ||
+			!sessionContext.IsReservationCurrent(reservationToken, sessionSlot))
+	{
+		MW_LOG_WARN("DRM session reservation invalidated during initialization for slot %d",
+				sessionSlot);
+		return KEY_ERROR;
+	}
 	if (code != KEY_INIT)
 	{
 		MW_LOG_ERR("DRM session was not initialized : Key State %d ", code);
@@ -985,14 +1815,21 @@ KeyState DrmSessionManager::initializeDrmSession(std::shared_ptr<DrmHelper> drmH
  */
 void DrmSessionManager::notifyCleanup()
 {
-	auto localSession = mContentSecurityManagerSession; //Remove potential isSessionValid(), getSessionID() race by using a local copy
+	ContentSecurityManagerSession localSession;
+	{
+		std::lock_guard<std::mutex> secGuard(mContentSecurityManagerSessionMutex);
+		localSession = mContentSecurityManagerSession;
+	}
 	if(localSession.isSessionValid())
 	{
 		// Set current session to inactive
 		MW_LOG_WARN("De-activate DRM session [%" PRId64 "] and watermark", localSession.getSessionID() );
 		ContentSecurityManager::GetInstance()->UpdateSessionState(localSession.getSessionID(), false);
 		// Reset the session ID, the session ID is preserved within DrmSession instances
-		mContentSecurityManagerSession.setSessionInvalid();	//note this doesn't necessarily close the session as the session ID is also saved in the slot
+		{
+			std::lock_guard<std::mutex> secGuard(mContentSecurityManagerSessionMutex);
+			mContentSecurityManagerSession.setSessionInvalid();	//note this doesn't necessarily close the session as the session ID is also saved in the slot
+		}
 		mCurrentSpeed.store(0);
 		mFirstFrameSeen.store(false);
 	}
@@ -1005,19 +1842,72 @@ void DrmSessionManager::notifyCleanup()
  */
 void DrmSessionManager::UpdateMaxDRMSessions(int maxSessions)
 {
-	if (mMaxDRMSessions != maxSessions)
-	{
-		// Clean up the current sessions
-		clearSessionData();
-		MW_SAFE_DELETE_ARRAY(drmSessionContexts);
-		MW_SAFE_DELETE_ARRAY(cachedKeyIDs);
+	UpdateMaxDRMSessions(maxSessions, std::function<void()>());
+}
 
-		//Update to new session count
-		mMaxDRMSessions = maxSessions;
-		drmSessionContexts      = new DrmSessionContext[mMaxDRMSessions];
-		cachedKeyIDs            = new KeyIdEntries[mMaxDRMSessions];
-		MW_LOG_INFO("Updated DrmSessionManager MaxSession to:%d", mMaxDRMSessions);
+void DrmSessionManager::UpdateMaxDRMSessions(int maxSessions,
+		const std::function<void()>& externalStorageUpdate)
+{
+	std::unique_lock<std::mutex> managerGuard(mDrmSessionLock);
+	if (HasStorageOperation(&mDrmSessionLock) ||
+			!WaitForStorageAdmission(managerGuard, true))
+	{
+		MW_LOG_ERR("Cannot resize DRM session storage from an active or shutting-down operation");
+		return;
 	}
+	if (mMaxDRMSessions == maxSessions)
+	{
+		return;
+	}
+
+	std::unique_ptr<DrmSessionContext[]> newSessionContexts(
+			new DrmSessionContext[maxSessions]);
+	std::unique_ptr<KeyIdEntries[]> newCachedKeyIDs(new KeyIdEntries[maxSessions]);
+	mSessionStorageResizing = true;
+	mDrmSessionCondition.wait(managerGuard, [this]()
+	{
+		return mActiveCreateRequests == 0 || mShuttingDown;
+	});
+	if (mShuttingDown)
+	{
+		mSessionStorageResizing = false;
+		managerGuard.unlock();
+		mDrmSessionCondition.notify_all();
+		return;
+	}
+	managerGuard.unlock();
+
+	clearSessionDataInternal();
+	MW_SAFE_DELETE_ARRAY(drmSessionContexts);
+	MW_SAFE_DELETE_ARRAY(cachedKeyIDs);
+
+	managerGuard.lock();
+	mMaxDRMSessions = maxSessions;
+	drmSessionContexts = newSessionContexts.release();
+	cachedKeyIDs = newCachedKeyIDs.release();
+	managerGuard.unlock();
+
+	try
+	{
+		if (externalStorageUpdate)
+		{
+			externalStorageUpdate();
+		}
+	}
+	catch (...)
+	{
+		managerGuard.lock();
+		mSessionStorageResizing = false;
+		managerGuard.unlock();
+		mDrmSessionCondition.notify_all();
+		throw;
+	}
+
+	managerGuard.lock();
+	mSessionStorageResizing = false;
+	MW_LOG_INFO("Updated DrmSessionManager MaxSession to:%d", mMaxDRMSessions);
+	managerGuard.unlock();
+	mDrmSessionCondition.notify_all();
 }
 
 /**

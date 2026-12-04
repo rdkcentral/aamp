@@ -29,6 +29,9 @@
 #include "DrmSession.h"
 #include "DrmUtils.h"
 #include "GstUtils.h"
+#include <cstdint>
+#include <condition_variable>
+#include <mutex>
 #include <string>
 #include <atomic>
 #include "DrmHelper.h"
@@ -42,6 +45,44 @@
 #define VIDEO_SESSION 0
 #define AUDIO_SESSION 1
 
+enum class DrmSessionReservationState
+{
+	Available,
+	InProgress
+};
+
+struct DrmSessionReservationToken
+{
+	int slot;
+	uint64_t generation;
+};
+
+struct DrmSessionIdentityToken
+{
+	int slot;
+	// Manager-unique generation for the session currently installed in slot.
+	uint64_t generation;
+};
+
+struct DrmSessionRequestContext
+{
+	// The callback receives this context for the duration of the request call.
+	// Copy the reservation or session identity token if it must be retained.
+	DrmSessionReservationToken reservation;
+	DrmSessionIdentityToken sessionIdentity;
+	bool hasSessionIdentity;
+	bool securityManagerSessionLockHeld;
+};
+
+namespace drm_session_detail
+{
+struct OperationContext
+{
+	const void* lockKey;
+	OperationContext* previous;
+};
+}
+
 /**
  *  @struct	DrmSessionContext
  *  @brief	To store drmSession and keyId data.
@@ -49,22 +90,94 @@
 struct DrmSessionContext
 {
 	std::vector<uint8_t> data;
+	// Protects this slot's session pointer and key identity. Never acquire the
+	// manager or Security Manager pool mutex while holding this lock; manager
+	// and pool locks may precede it for brief checked publication.
 	std::mutex sessionMutex;
 	DrmSession * drmSession;
+	std::atomic<uint64_t> reservationGeneration;
+	std::atomic<DrmSessionReservationState> reservationState;
+	std::atomic<uint64_t> sessionIdentityGeneration;
+	// Invalidated before slot reuse/clear and restored only after session publish.
+	std::atomic<bool> sessionIdentityValid;
+	// Reservation identity is protected by DrmSessionManager::mDrmSessionLock.
+	std::vector<uint8_t> reservedKeyId;
+	std::string reservedSystemId;
 
-	DrmSessionContext() : sessionMutex(), drmSession(NULL),data()
+	DrmSessionContext()
+		: data()
+		, sessionMutex()
+		, drmSession(NULL)
+		, reservationGeneration(0)
+		, reservationState(DrmSessionReservationState::Available)
+		, sessionIdentityGeneration(0)
+		, sessionIdentityValid(false)
+		, reservedKeyId()
+		, reservedSystemId()
 	{
 	}
-	DrmSessionContext(const DrmSessionContext& other) : data(other.data), drmSession(other.drmSession)
+	DrmSessionContext(const DrmSessionContext& other)
+		: data(other.data)
+		, sessionMutex()
+		, drmSession(other.drmSession)
+		, reservationGeneration(0)
+		, reservationState(DrmSessionReservationState::Available)
+		, sessionIdentityGeneration(other.sessionIdentityGeneration.load(std::memory_order_acquire))
+		, sessionIdentityValid(other.sessionIdentityValid.load(std::memory_order_acquire))
+		, reservedKeyId()
+		, reservedSystemId()
 	{
-		// Releases memory allocated after destructing any of these objects
 	}
 	DrmSessionContext& operator=(const DrmSessionContext& other)
 	{
-		data = other.data;
-		drmSession = other.drmSession;
+		if (this != &other)
+		{
+			data = other.data;
+			drmSession = other.drmSession;
+			sessionIdentityValid.store(false, std::memory_order_release);
+			sessionIdentityGeneration.fetch_add(1, std::memory_order_acq_rel);
+			InvalidateReservation();
+		}
 		return *this;
 	}
+
+	DrmSessionReservationToken BeginReservation(int slot, const std::vector<uint8_t>& keyId,
+			const std::string& systemId)
+	{
+		reservedKeyId = keyId;
+		reservedSystemId = systemId;
+		const uint64_t generation = reservationGeneration.fetch_add(1, std::memory_order_acq_rel) + 1;
+		reservationState.store(DrmSessionReservationState::InProgress, std::memory_order_release);
+		return {slot, generation};
+	}
+
+	bool IsReservationCurrent(const DrmSessionReservationToken& token, int slot) const
+	{
+		return token.slot == slot &&
+			token.generation == reservationGeneration.load(std::memory_order_acquire) &&
+			reservationState.load(std::memory_order_acquire) == DrmSessionReservationState::InProgress;
+	}
+
+	bool CompleteReservation(const DrmSessionReservationToken& token, int slot)
+	{
+		if (!IsReservationCurrent(token, slot))
+		{
+			return false;
+		}
+		reservationState.store(DrmSessionReservationState::Available, std::memory_order_release);
+		reservedKeyId.clear();
+		reservedSystemId.clear();
+		return true;
+	}
+
+	void InvalidateReservation()
+	{
+		reservationGeneration.fetch_add(1, std::memory_order_acq_rel);
+		reservationState.store(DrmSessionReservationState::Available, std::memory_order_release);
+		reservedKeyId.clear();
+		reservedSystemId.clear();
+	}
+
 	~DrmSessionContext()
 	{
 	}
@@ -123,6 +236,7 @@ typedef enum{
 
 struct configs{
     bool mUseSecManager;
+    bool mUseFireboltSDK;
     int mLicenseRetryWaitTime;
     int mDrmNetworkTimeout;
     int mDrmStallTimeout;
@@ -142,23 +256,61 @@ struct configs{
 class DrmSessionManager
 {
 public:
+	class ScopedStorageOperation
+	{
+	public:
+		explicit ScopedStorageOperation(DrmSessionManager& manager,
+				bool waitForResize = true);
+		~ScopedStorageOperation();
+
+		ScopedStorageOperation(const ScopedStorageOperation&) = delete;
+		ScopedStorageOperation& operator=(const ScopedStorageOperation&) = delete;
+
+		explicit operator bool() const { return mActive; }
+
+	private:
+		DrmSessionManager& mManager;
+		drm_session_detail::OperationContext mOperationContext;
+		bool mActive;
+	};
 
 	DrmSessionContext *drmSessionContexts;
 	configs *m_drmConfigParam;
 	PlayerSecInterface *playerSecInstance;/** PlayerSecInterface instance **/
 	ContentSecurityManagerSession mContentSecurityManagerSession;
+	// Serializes only use of the shared pooled Security Manager session. It may
+	// precede manager/slot locks; never acquire it while holding either lock or
+	// cachedKeyMutex.
+	std::mutex mContentSecurityManagerSessionMutex;
     std::atomic<bool> mFirstFrameSeen;
 	std::atomic<bool> mIsVideoOnMute;
 	std::atomic<int> mCurrentSpeed;
 protected:
 	KeyIdEntries *cachedKeyIDs;
+	// Guards cachedKeyIDs entry contents, not the allocation/lifetime of the array.
 	std::mutex cachedKeyMutex;
 private:
 	char* accessToken;
 	int accessTokenLen;
 	SessionMgrState sessionMgrState;
 	std::mutex accessTokenMutex;
+	// Protects short manager-state, slot-reservation, and checked publication
+	// transitions; never hold it across blocking DRM work.
 	std::mutex mDrmSessionLock;
+	std::condition_variable mDrmSessionCondition;
+	size_t mActiveCreateRequests;
+	bool mSessionStorageResizing;
+	bool mShuttingDown;
+	std::atomic<uint64_t> mSessionIdentitySequence;
+	void clearSessionDataInternal();
+	bool WaitForStorageAdmission(std::unique_lock<std::mutex>& managerGuard,
+			bool waitForResize);
+	bool BeginStorageOperation(bool waitForResize,
+			drm_session_detail::OperationContext& operationContext);
+	void EndStorageOperation(
+			drm_session_detail::OperationContext& operationContext);
+	uint64_t NextSessionIdentityGeneration();
+	bool MarkFailedKeyEntriesIfCurrent(const DrmSessionReservationToken& token);
 	bool mEnableAccessAttributes;
 	int mMaxDRMSessions;
 	std::function<void(uint32_t, uint32_t, const std::string&)> mPlayerSendWatermarkSessionUpdateEventCB;
@@ -202,6 +354,11 @@ private:
 	 * @retval
 	 */
 	static size_t header_callback(const char *ptr, size_t size, size_t nmemb, void *user_data);
+
+protected:
+	KeyState InvokeLicenseDataCb(int& responseCode, DrmHelperPtr drmHelper,
+			const DrmSessionRequestContext& requestContext, int& cdmError,
+			GstMediaType streamType, void *metaDataPtr, bool isLicenseRenewal);
 public:
 	
 	/**
@@ -310,7 +467,8 @@ public:
 	 *
 	 * @return true if validation is successful, false otherwise
 	 */
-	bool ValidateMultiKeySlot(const std::vector<uint8_t>& keyId, int selectedSlot);
+	bool ValidateMultiKeySlot(const std::vector<uint8_t>& keyId, int selectedSlot,
+			const DrmSessionReservationToken* reservationToken = nullptr);
 	/**
 	 *  @fn         clearSessionData
 	 *
@@ -396,12 +554,23 @@ public:
 	 * @fn getDrmSession
 	 * @return index to the selected drmSessionContext which has been selected
 	 */
-	KeyState getDrmSession(int &err, DrmHelperPtr drmHelper, int &selectedSlot, DrmCallbacks* Instance, bool isPrimarySession = false );
+	KeyState getDrmSession(int &err, DrmHelperPtr drmHelper, int &selectedSlot,
+			DrmCallbacks* Instance, std::unique_lock<std::mutex>& managerLock,
+			DrmSessionReservationToken& reservationToken, bool isPrimarySession = false);
+	bool IsReservationCurrent(const DrmSessionReservationToken& token) const;
 	/**
 	 * @fn getSlotIdForSession
 	 * @return index to the session slot for selected drmSessionContext 
 	 */
 	int getSlotIdForSession(DrmSession* session);
+	/**
+	 * Capture and validate a session lifetime identity for asynchronous renewal.
+	 * AcquireSessionForIdentity returns a pinned session; callers must release it.
+	 */
+	bool GetSessionIdentity(DrmSession* session, DrmSessionIdentityToken& identity);
+	bool IsSessionIdentityCurrent(const DrmSessionIdentityToken& identity);
+	bool AcquireSessionForIdentity(const DrmSessionIdentityToken& identity,
+			DrmSession*& session);
 	/**
 	 * @fn releaseLicenseRenewalThreads
 	 */
@@ -409,7 +578,8 @@ public:
 	/**
 	 * @fn initializeDrmSession
 	 */
-	KeyState initializeDrmSession(DrmHelperPtr drmHelper, int sessionSlot,  int &err );
+	KeyState initializeDrmSession(DrmHelperPtr drmHelper, int sessionSlot, int &err,
+			std::string& customData, const DrmSessionReservationToken& reservationToken);
 	/**
 	 * @fn notifyCleanup
 	 */
@@ -422,19 +592,34 @@ public:
 	 * @param[in] maxSessions max DRM Sessions
 	 */
 	void UpdateMaxDRMSessions(int maxSessions);
+	void UpdateMaxDRMSessions(int maxSessions,
+			const std::function<void()>& externalStorageUpdate);
+	bool BeginSessionStorageOperation(bool waitForResize = true);
+	void EndSessionStorageOperation();
+	void ShutdownAndDrain();
 
         /*
          *@brief Type definition for acquireLicense callback from application 
          */
         using LicenseCallback = std::function<KeyState(int& responseCode, DrmHelperPtr drmHelper, int sessionSlot, int &cdmError,
                         GstMediaType streamType,void *metaDataPtr, bool isLicenseRenewal)>;
+	using LicenseRequestCallback = std::function<KeyState(int& responseCode, DrmHelperPtr drmHelper,
+			const DrmSessionRequestContext& requestContext, int& cdmError,
+			GstMediaType streamType, void *metaDataPtr, bool isLicenseRenewal)>;
         LicenseCallback AcquireLicenseCb;
+	LicenseRequestCallback AcquireLicenseRequestCb;
         /*
          *@brief Registers acquireLicense callback from application 
          */
         void RegisterLicenseDataCb(const LicenseCallback Callback)      {
                AcquireLicenseCb = Callback;
+	       AcquireLicenseRequestCb = nullptr;
         };
+	void RegisterLicenseRequestCb(const LicenseRequestCallback callback)
+	{
+		AcquireLicenseCb = nullptr;
+		AcquireLicenseRequestCb = callback;
+	}
 	/*
 	 * @brief Register Profile update callback to application 
 	 */
@@ -507,7 +692,8 @@ public:
                        bool enablePROutputProtection,
                        bool propagateURIParam,
                        bool isFakeTune,
-		       bool wideVineKIDWorkaround);
+		       bool wideVineKIDWorkaround,
+		       bool useFireboltSDK = false);
 
 
 };

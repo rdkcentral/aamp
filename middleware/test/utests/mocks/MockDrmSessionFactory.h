@@ -33,6 +33,6 @@ public:
 	MOCK_METHOD(DrmSession*, GetDrmSession, (DrmHelperPtr drmHelper, DrmCallbacks* drmCallbacks), ());
 };
 
-extern MockDrmSessionFactory *g_mockDrmSessionFactory;
+extern MockDrmSessionFactory *g_MockDrmSessionFactory;
 
 #endif // GST_MOCK_DRM_SESSION_FACTORY_H

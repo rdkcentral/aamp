@@ -64,6 +64,23 @@ int DrmSessionManager::getSlotIdForSession(DrmSession* )
 	return false;	
 }
 
+bool DrmSessionManager::GetSessionIdentity(DrmSession*, DrmSessionIdentityToken&)
+{
+	return false;
+}
+
+bool DrmSessionManager::IsSessionIdentityCurrent(const DrmSessionIdentityToken&)
+{
+	return false;
+}
+
+bool DrmSessionManager::AcquireSessionForIdentity(
+		const DrmSessionIdentityToken&, DrmSession*& session)
+{
+	session = nullptr;
+	return false;
+}
+
 // DrmSession implementations
 DrmSession::DrmSession(const string &keySystem) : m_keySystem(keySystem), m_OutputProtectionEnabled(false)
 		, mContentSecurityManagerSession()
@@ -95,7 +112,9 @@ const std::vector<std::vector<uint8_t>>& DrmSession::getUsableKeys() const
 	return emptyVector;
 }
 
-void DrmSessionManager::UpdateDRMConfig( bool useSecManager, bool enablePROutputProtection, bool propagateURIParam, bool isFakeTune, bool wideVineKIDWorkaround)
+void DrmSessionManager::UpdateDRMConfig( bool useSecManager, bool enablePROutputProtection,
+		bool propagateURIParam, bool isFakeTune, bool wideVineKIDWorkaround,
+		bool useFireboltSDK)
 {
 }
 
