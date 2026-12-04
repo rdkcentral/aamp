@@ -1038,6 +1038,11 @@ bool PIIsTuneProfileActive()
 	return gActiveTuneProfileCount.load(std::memory_order_acquire) > 0;
 }
 
+unsigned PIGetTuneProfileEpoch()
+{
+	return Data().epoch.load(std::memory_order_acquire);
+}
+
 void PILogTuneProfileEvent(const char* event, const char* detail)
 {
 	if (!event)

@@ -44,6 +44,7 @@
 void PIStartTuneProfile();
 void PIStopTuneProfile();
 bool PIIsTuneProfileActive();
+unsigned PIGetTuneProfileEpoch();
 bool PIIsProfileAlwaysOn();
 void PISetProfileAlwaysOn(bool alwaysOn);
 

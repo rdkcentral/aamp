@@ -87,6 +87,13 @@ struct KeyIdEntry
 	}
 };
 
+enum class DrmSessionCacheStatus
+{
+	MISS,
+	IN_PROGRESS,
+	READY
+};
+
 /**
  *  @struct	KeyIdEntries
  *  @brief	Structure to hold, keyIds and session creation time for Entries
@@ -97,6 +104,8 @@ struct KeyIdEntries
 	long long creationTime;			// Session creation time
 	bool isPrimaryKeyId;			// Flag to mark the primary key ID status
 	bool isFailedKeyEntries;		// Flag to mark the complete entry invalid
+	std::string systemId;			// DRM system associated with this cache slot
+	DrmSessionCacheStatus cacheStatus; // Diagnostic status, protected by cachedKeyMutex
 
 	KeyIdEntries();
 };

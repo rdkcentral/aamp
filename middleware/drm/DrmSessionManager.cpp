@@ -46,6 +46,20 @@ namespace
 {
 std::atomic<unsigned long long> gDrmSessionLockAttemptId{0};
 
+const char* DrmSessionCacheStatusName(DrmSessionCacheStatus status)
+{
+	switch (status)
+	{
+		case DrmSessionCacheStatus::READY:
+			return "READY";
+		case DrmSessionCacheStatus::IN_PROGRESS:
+			return "IN_PROGRESS";
+		case DrmSessionCacheStatus::MISS:
+		default:
+			return "MISS";
+	}
+}
+
 class DrmSessionLockMetrics
 {
 public:
@@ -56,15 +70,42 @@ public:
 		  mAttemptId(gDrmSessionLockAttemptId.fetch_add(1, std::memory_order_relaxed) + 1),
 		  mThreadId(static_cast<unsigned long long>(std::hash<std::thread::id>{}(std::this_thread::get_id()))),
 		  mTuneProfileActive(PIIsTuneProfileActive()),
+		  mTuneProfileEpoch(PIGetTuneProfileEpoch()),
 		  mContended(false),
 		  mAcquired(false),
+		  mCacheStatus("NOT_APPLICABLE"),
+		  mCacheSlot(-1),
+		  mCacheProbeNs(0),
 		  mWaitNs(0),
 		  mAcquiredAt()
 	{
 	}
 
+	void setCacheProbe(DrmSessionCacheStatus status, int slot, long long probeNs)
+	{
+		mCacheStatus = DrmSessionCacheStatusName(status);
+		mCacheSlot = slot;
+		mCacheProbeNs = probeNs;
+	}
+
 	void lock()
 	{
+		mTuneProfileActive = PIIsTuneProfileActive();
+		mTuneProfileEpoch = PIGetTuneProfileEpoch();
+		MW_LOG_MIL("DRM_SESSION_LOCK_ATTEMPT caller=%s manager=%p attempt=%llu thread=%llu tune_profile_active=%d tune_profile_epoch=%u cache_status=%s cache_slot=%d cache_probe_ns=%lld",
+			mCaller, mManager, mAttemptId, mThreadId, mTuneProfileActive, mTuneProfileEpoch, mCacheStatus, mCacheSlot, mCacheProbeNs);
+		if (mTuneProfileActive)
+		{
+			std::string detail = "caller=" + std::string(mCaller) +
+				" attempt=" + std::to_string(mAttemptId) +
+				" thread=" + std::to_string(mThreadId) +
+				" tune_profile_epoch=" + std::to_string(mTuneProfileEpoch) +
+				" cache_status=" + std::string(mCacheStatus) +
+				" cache_slot=" + std::to_string(mCacheSlot) +
+				" cache_probe_ns=" + std::to_string(mCacheProbeNs);
+			PILogTuneProfileEvent("drm_session_lock_attempt", detail.c_str());
+		}
+
 		const auto waitStart = std::chrono::steady_clock::now();
 		mContended = !mLock.try_lock();
 		if (mContended)
@@ -86,13 +127,18 @@ public:
 		const auto holdNs = std::chrono::duration_cast<std::chrono::nanoseconds>(releasedAt - mAcquiredAt).count();
 		mLock.unlock();
 
-		MW_LOG_MIL("DRM_SESSION_LOCK_METRIC caller=%s manager=%p attempt=%llu thread=%llu tune_profile_active=%d contended=%d wait_ns=%lld hold_ns=%lld",
-			mCaller, mManager, mAttemptId, mThreadId, mTuneProfileActive, mContended, mWaitNs, static_cast<long long>(holdNs));
+		MW_LOG_MIL("DRM_SESSION_LOCK_METRIC caller=%s manager=%p attempt=%llu thread=%llu tune_profile_active=%d tune_profile_epoch=%u cache_status=%s cache_slot=%d cache_probe_ns=%lld contended=%d wait_ns=%lld hold_ns=%lld",
+			mCaller, mManager, mAttemptId, mThreadId, mTuneProfileActive, mTuneProfileEpoch, mCacheStatus, mCacheSlot, mCacheProbeNs, mContended, mWaitNs, static_cast<long long>(holdNs));
 
 		if (mTuneProfileActive && PIIsTuneProfileActive())
 		{
 			std::string detail = "caller=" + std::string(mCaller) +
 				" attempt=" + std::to_string(mAttemptId) +
+				" thread=" + std::to_string(mThreadId) +
+				" tune_profile_epoch=" + std::to_string(mTuneProfileEpoch) +
+				" cache_status=" + std::string(mCacheStatus) +
+				" cache_slot=" + std::to_string(mCacheSlot) +
+				" cache_probe_ns=" + std::to_string(mCacheProbeNs) +
 				" contended=" + std::to_string(mContended) +
 				" wait_ns=" + std::to_string(mWaitNs) +
 				" hold_ns=" + std::to_string(holdNs);
@@ -110,8 +156,12 @@ private:
 	unsigned long long mAttemptId;
 	unsigned long long mThreadId;
 	bool mTuneProfileActive;
+	unsigned mTuneProfileEpoch;
 	bool mContended;
 	bool mAcquired;
+	const char* mCacheStatus;
+	int mCacheSlot;
+	long long mCacheProbeNs;
 	long long mWaitNs;
 	std::chrono::steady_clock::time_point mAcquiredAt;
 };
@@ -120,7 +170,7 @@ private:
 /**
  * @brief KeyIdEntries constructor.
  */
-KeyIdEntries::KeyIdEntries() : creationTime(0), isFailedKeyEntries(false), isPrimaryKeyId(false), data()
+KeyIdEntries::KeyIdEntries() : data(), creationTime(0), isPrimaryKeyId(false), isFailedKeyEntries(false), systemId(), cacheStatus(DrmSessionCacheStatus::MISS)
 {
 }
 
@@ -188,6 +238,14 @@ void DrmSessionManager::clearSessionData()
 	MW_LOG_WARN(" DrmSessionManager:: Clearing session data");
 	for(int i = 0 ; i < mMaxDRMSessions; i++)
 	{
+		{
+			std::lock_guard<std::mutex> guard(cachedKeyMutex);
+			if (cachedKeyIDs != NULL)
+			{
+				cachedKeyIDs[i].cacheStatus = DrmSessionCacheStatus::MISS;
+			}
+		}
+
 		if (drmSessionContexts != NULL && drmSessionContexts[i].drmSession != NULL)
 		{
 			/* DELIA-70726 fix: block until any in-flight decrypt() on this session
@@ -240,6 +298,8 @@ void DrmSessionManager::clearFailedKeyIds()
 			}
 			cachedKeyIDs[i].isFailedKeyEntries = false;
 			cachedKeyIDs[i].creationTime = 0;
+			cachedKeyIDs[i].cacheStatus = DrmSessionCacheStatus::MISS;
+			cachedKeyIDs[i].systemId.clear();
 		}
 		cachedKeyIDs[i].isPrimaryKeyId = false;
 	}
@@ -284,6 +344,10 @@ void DrmSessionManager::clearDrmSession(bool forceClearSession)
 		if((cachedKeyIDs[i].isFailedKeyEntries || forceClearSession) && drmSessionContexts != NULL)
 		{
 			std::lock_guard<std::mutex> guard(drmSessionContexts[i].sessionMutex);
+			{
+				std::lock_guard<std::mutex> cacheGuard(cachedKeyMutex);
+				cachedKeyIDs[i].cacheStatus = DrmSessionCacheStatus::MISS;
+			}
 			if (drmSessionContexts[i].drmSession != NULL)
 			{
 				MW_LOG_WARN("DrmSessionManager:: Clearing failed Session Data Slot : %d", i);
@@ -541,6 +605,46 @@ DrmSession* DrmSessionManager::createDrmSession(int &responseCode, int &err, std
 
 	// protect createDrmSession multi-thread calls; found during PR 4.0 DRM testing
 	DrmSessionLockMetrics guard(mDrmSessionLock, "createDrmSession", this);
+	const auto cacheProbeStart = std::chrono::steady_clock::now();
+	std::vector<uint8_t> requestedKeyId;
+	drmHelper->getKey(requestedKeyId);
+	const std::string requestedSystemId = drmHelper->ocdmSystemId();
+	DrmSessionCacheStatus cacheStatus = DrmSessionCacheStatus::MISS;
+	int cacheSlot = INVALID_SESSION_SLOT;
+	if (!requestedKeyId.empty())
+	{
+		std::lock_guard<std::mutex> cacheGuard(cachedKeyMutex);
+		if (cachedKeyIDs != NULL)
+		{
+			for (int slot = 0; slot < mMaxDRMSessions; ++slot)
+			{
+				const auto& entries = cachedKeyIDs[slot].data;
+				auto keyEntry = std::find_if(entries.begin(), entries.end(),
+					[&](const KeyIdEntry& entry)
+					{
+						return entry.keyId == requestedKeyId;
+					});
+				if (keyEntry != entries.end())
+				{
+					cacheSlot = slot;
+					if (cachedKeyIDs[slot].isFailedKeyEntries ||
+						keyEntry->isFailedKeyId ||
+						cachedKeyIDs[slot].systemId != requestedSystemId)
+					{
+						cacheStatus = DrmSessionCacheStatus::MISS;
+					}
+					else
+					{
+						cacheStatus = cachedKeyIDs[slot].cacheStatus;
+					}
+					break;
+				}
+			}
+		}
+	}
+	const auto cacheProbeNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
+		std::chrono::steady_clock::now() - cacheProbeStart).count();
+	guard.setCacheProbe(cacheStatus, cacheSlot, cacheProbeNs);
 	{
 		PI_PROFILE_SCOPE("DrmSessionManager::create_session_lock_wait");
 		guard.lock();
@@ -580,6 +684,13 @@ DrmSession* DrmSessionManager::createDrmSession(int &responseCode, int &err, std
 	mCustomData = ContentUpdateCb(drmHelper, streamType, keyId, isContentProcess);
 	if (code == KEY_READY)
 	{
+		{
+			std::lock_guard<std::mutex> cacheGuard(cachedKeyMutex);
+			if (cachedKeyIDs && selectedSlot >= 0 && selectedSlot < mMaxDRMSessions)
+			{
+				cachedKeyIDs[selectedSlot].cacheStatus = DrmSessionCacheStatus::READY;
+			}
+		}
 		return drmSessionContexts[selectedSlot].drmSession;
 	}
 
@@ -599,6 +710,7 @@ DrmSession* DrmSessionManager::createDrmSession(int &responseCode, int &err, std
 		if (cachedKeyIDs)
 		{
 			cachedKeyIDs[selectedSlot].isFailedKeyEntries = true;
+			cachedKeyIDs[selectedSlot].cacheStatus = DrmSessionCacheStatus::MISS;
 		}
 		return nullptr;
 	}
@@ -610,6 +722,7 @@ DrmSession* DrmSessionManager::createDrmSession(int &responseCode, int &err, std
 		if (cachedKeyIDs)
 		{
 			cachedKeyIDs[selectedSlot].isFailedKeyEntries = true;
+			cachedKeyIDs[selectedSlot].cacheStatus = DrmSessionCacheStatus::MISS;
 		}
 		return nullptr;
 	}
@@ -658,6 +771,7 @@ DrmSession* DrmSessionManager::createDrmSession(int &responseCode, int &err, std
 		if (cachedKeyIDs)
 		{
 			cachedKeyIDs[selectedSlot].isFailedKeyEntries = true;
+			cachedKeyIDs[selectedSlot].cacheStatus = DrmSessionCacheStatus::MISS;
 		}
 		return nullptr;
 	}
@@ -680,6 +794,7 @@ DrmSession* DrmSessionManager::createDrmSession(int &responseCode, int &err, std
 			// Validation failed as current keyId is marked as failed
 			std::lock_guard<std::mutex> guard(cachedKeyMutex);
 			cachedKeyIDs[selectedSlot].isFailedKeyEntries = true;
+			cachedKeyIDs[selectedSlot].cacheStatus = DrmSessionCacheStatus::MISS;
 			MW_LOG_WARN("ValidateMultiKeySlot failed for slot %d", selectedSlot);
 			return nullptr;
 		}
@@ -691,6 +806,14 @@ DrmSession* DrmSessionManager::createDrmSession(int &responseCode, int &err, std
 	{
 		MW_LOG_WARN(" Setting sessionId[%" PRId64 "] to current drmSession", localSession.getSessionID());
 		drmSessionContexts[selectedSlot].drmSession->setSecManagerSession(localSession);
+	}
+
+	{
+		std::lock_guard<std::mutex> cacheGuard(cachedKeyMutex);
+		if (cachedKeyIDs && selectedSlot >= 0 && selectedSlot < mMaxDRMSessions)
+		{
+			cachedKeyIDs[selectedSlot].cacheStatus = DrmSessionCacheStatus::READY;
+		}
 	}
 
 	return drmSessionContexts[selectedSlot].drmSession;
@@ -916,6 +1039,7 @@ KeyState DrmSessionManager::getDrmSession(int &err, std::shared_ptr<DrmHelper> d
 			// Already same session Slot is marked failed , not to proceed again .
 			if(cachedKeyIDs[sessionSlot].isFailedKeyEntries)
 			{
+				cachedKeyIDs[sessionSlot].cacheStatus = DrmSessionCacheStatus::MISS;
 				MW_LOG_WARN(" Found FailedKeyId at sesssionSlot :%d, return key error",sessionSlot);
 				return KEY_ERROR;
 			}
@@ -930,6 +1054,8 @@ KeyState DrmSessionManager::getDrmSession(int &err, std::shared_ptr<DrmHelper> d
 			}
 
 			cachedKeyIDs[sessionSlot].isFailedKeyEntries = false;
+			cachedKeyIDs[sessionSlot].cacheStatus = DrmSessionCacheStatus::IN_PROGRESS;
+			cachedKeyIDs[sessionSlot].systemId = drmHelper->ocdmSystemId();
 
 			std::vector<KeyIdEntry> data;
 			{
@@ -953,6 +1079,15 @@ KeyState DrmSessionManager::getDrmSession(int &err, std::shared_ptr<DrmHelper> d
 
 	selectedSlot = sessionSlot;
 	const std::string systemId = drmHelper->ocdmSystemId();
+	auto updateCacheStatus = [this, sessionSlot, &systemId](DrmSessionCacheStatus status)
+	{
+		std::lock_guard<std::mutex> cacheGuard(cachedKeyMutex);
+		if (cachedKeyIDs != NULL && sessionSlot >= 0 && sessionSlot < mMaxDRMSessions)
+		{
+			cachedKeyIDs[sessionSlot].cacheStatus = status;
+			cachedKeyIDs[sessionSlot].systemId = systemId;
+		}
+	};
 	std::unique_lock<std::mutex> sessionGuard(drmSessionContexts[sessionSlot].sessionMutex, std::defer_lock);
 	{
 		PI_PROFILE_SCOPE("DrmSessionManager::getDrmSession::session_lock_wait");
@@ -968,6 +1103,7 @@ KeyState DrmSessionManager::getDrmSession(int &err, std::shared_ptr<DrmHelper> d
 		}
 		if (isDifferentKeySystem)
 		{
+			updateCacheStatus(DrmSessionCacheStatus::IN_PROGRESS);
 			PI_PROFILE_SCOPE("DrmSessionManager::getDrmSession::existing_system_change_log");
 			MW_LOG_WARN("changing DRM session for %s to %s", drmSessionContexts[sessionSlot].drmSession->getKeySystem().c_str(), drmHelper->ocdmSystemId().c_str());
 		}
@@ -1004,6 +1140,7 @@ KeyState DrmSessionManager::getDrmSession(int &err, std::shared_ptr<DrmHelper> d
 				}
 				if (existingState == KEY_READY)
 				{
+					updateCacheStatus(DrmSessionCacheStatus::READY);
 					{
 						PI_PROFILE_SCOPE("DrmSessionManager::getDrmSession::existing_ready_log");
 						MW_LOG_INFO("Found drm session READY with same keyID %s - Reusing drm session", keyIdDebugStr.c_str());
@@ -1034,6 +1171,7 @@ KeyState DrmSessionManager::getDrmSession(int &err, std::shared_ptr<DrmHelper> d
 				}
 				if (existingState == KEY_INIT)
 				{
+					updateCacheStatus(DrmSessionCacheStatus::IN_PROGRESS);
 					PI_PROFILE_SCOPE("DrmSessionManager::getDrmSession::existing_init_log");
 					MW_LOG_WARN("Found drm session in INIT state with same keyID %s - Reusing drm session", keyIdDebugStr.c_str());
 					return KEY_INIT;
@@ -1047,6 +1185,7 @@ KeyState DrmSessionManager::getDrmSession(int &err, std::shared_ptr<DrmHelper> d
 					}
 					if (isReady)
 					{
+						updateCacheStatus(DrmSessionCacheStatus::READY);
 						PI_PROFILE_SCOPE("DrmSessionManager::getDrmSession::existing_wait_ready_log");
 						MW_LOG_WARN("Waited for drm session READY with same keyID %s - Reusing drm session", keyIdDebugStr.c_str());
 						return KEY_READY;
@@ -1064,6 +1203,7 @@ KeyState DrmSessionManager::getDrmSession(int &err, std::shared_ptr<DrmHelper> d
 					{
 						PI_PROFILE_SCOPE("DrmSessionManager::getDrmSession::existing_failure_cache_update");
 						cachedKeyIDs[selectedSlot].isFailedKeyEntries = true;
+						cachedKeyIDs[selectedSlot].cacheStatus = DrmSessionCacheStatus::MISS;
 					}
 					return KEY_ERROR;
 				}
@@ -1082,6 +1222,7 @@ KeyState DrmSessionManager::getDrmSession(int &err, std::shared_ptr<DrmHelper> d
 					{
 						PI_PROFILE_SCOPE("DrmSessionManager::getDrmSession::existing_failure_cache_update");
 						cachedKeyIDs[selectedSlot].isFailedKeyEntries = true;
+						cachedKeyIDs[selectedSlot].cacheStatus = DrmSessionCacheStatus::MISS;
 					}
 					return KEY_ERROR;
 				}
@@ -1111,6 +1252,7 @@ KeyState DrmSessionManager::getDrmSession(int &err, std::shared_ptr<DrmHelper> d
 			MW_SAFE_DELETE(drmSessionContexts[sessionSlot].drmSession);
 		}
 	}
+	updateCacheStatus(DrmSessionCacheStatus::IN_PROGRESS);
         this->ProfileUpdateCb();
 
 	{
@@ -1132,6 +1274,7 @@ KeyState DrmSessionManager::getDrmSession(int &err, std::shared_ptr<DrmHelper> d
 	}
 	else
 	{
+		updateCacheStatus(DrmSessionCacheStatus::MISS);
 		MW_LOG_WARN("Unable to Get DrmSession for DrmSystemId %s", systemId.c_str());
 		err = MW_DRM_INIT_FAILED ;
 	}
@@ -1212,12 +1355,15 @@ void DrmSessionManager::UpdateMaxDRMSessions(int maxSessions)
 		// Clean up the current sessions
 		clearSessionData();
 		MW_SAFE_DELETE_ARRAY(drmSessionContexts);
-		MW_SAFE_DELETE_ARRAY(cachedKeyIDs);
 
 		//Update to new session count
-		mMaxDRMSessions = maxSessions;
-		drmSessionContexts      = new DrmSessionContext[mMaxDRMSessions];
-		cachedKeyIDs            = new KeyIdEntries[mMaxDRMSessions];
+		{
+			std::lock_guard<std::mutex> cacheGuard(cachedKeyMutex);
+			MW_SAFE_DELETE_ARRAY(cachedKeyIDs);
+			mMaxDRMSessions = maxSessions;
+			drmSessionContexts = new DrmSessionContext[mMaxDRMSessions];
+			cachedKeyIDs = new KeyIdEntries[mMaxDRMSessions];
+		}
 		MW_LOG_INFO("Updated DrmSessionManager MaxSession to:%d", mMaxDRMSessions);
 	}
 }
