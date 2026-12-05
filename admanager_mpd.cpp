@@ -173,14 +173,6 @@ void PrivateCDAIObjectMPD::PrunePeriodMaps(std::vector<std::string> &newPeriodId
 			// Erase the ad break object if it is not in the new period list
 			auto &adBrkObj = *it;
 			AAMPLOG_INFO("[CDAI] Removing the period[%s] from mAdBreaks.",adBrkObj.first.c_str());
-			auto adNodes = adBrkObj.second.ads;
-			if (adNodes)
-			{
-				for(AdNode &ad: *adNodes)
-				{
-					SAFE_DELETE(ad.mpd);
-				}
-			}
 			RemovePlacementObj(it->first);
 			it = mAdBreaks.erase(it);
 		}
@@ -227,30 +219,7 @@ void PrivateCDAIObjectMPD::ResetState()
 	mAdState = AdState::OUTSIDE_ADBREAK;
 	// NOTE: mVodAdBreaks and mNextVodBreakToCheck are intentionally NOT cleared here.
 	// They are populated by RegisterVodAdBreak() before Init() is called and must
-	// survive the ResetState() call that Init() makes at startup.  They are cleared
-	// in ClearMaps() (called on Stop/retune) instead.
-}
-
-/**
- * @brief Method to clear the maps in the CDAI object
- */
-void PrivateCDAIObjectMPD::ClearMaps()
-{
-	std::unordered_map<std::string, AdBreakObject> tmpMap;
-	std::swap(mAdBreaks,tmpMap);
-	for(auto &adBrkObj: tmpMap)
-	{
-		auto adNodes = adBrkObj.second.ads;
-		if (adNodes)
-		{
-			for(AdNode &ad: *adNodes)
-			{
-				SAFE_DELETE(ad.mpd);
-			}
-		}
-	}
-
-	mPeriodMap.clear();
+	// survive the ResetState() call that Init() makes at startup.
 }
 
 /**
@@ -1017,11 +986,11 @@ bool PrivateCDAIObjectMPD::isPeriodInAdbreak(const std::string &periodId)
  * @param[out] downloadTime - Time taken to download the manifest
  * @param[out] errorCode - AAMPCDAIError Error code if any.
  * @param[in]  tryFog - Attempt to download from FOG or not
- * @return MPD* MPD instance
+ * @return shared_ptr to the MPD instance
  */
-MPD* PrivateCDAIObjectMPD::GetAdMPD(std::string &manifestUrl, bool &finalManifest, int &http_error, double &downloadTime, AAMPCDAIError &errorCode, bool tryFog)
+std::shared_ptr<MPD> PrivateCDAIObjectMPD::GetAdMPD(std::string &manifestUrl, bool &finalManifest, int &http_error, double &downloadTime, AAMPCDAIError &errorCode, bool tryFog)
 {
-	MPD* adMpd = NULL;
+	std::shared_ptr<MPD> adMpd;
 	std::vector<uint8_t> manifest;
 	bool gotManifest = false;
 	std::string effectiveUrl;
@@ -1163,7 +1132,7 @@ MPD* PrivateCDAIObjectMPD::GetAdMPD(std::string &manifestUrl, bool &finalManifes
 								break;
 							}
 						}
-						adMpd = root->ToMPD();
+						adMpd.reset(root->ToMPD());
 						SAFE_DELETE(root);
 					}
 					else
@@ -1417,11 +1386,11 @@ bool PrivateCDAIObjectMPD::FulFillAdObject()
 	// Held for the whole run so WaitForAdFulfilmentIdle() can wait for this ad.
 	std::lock_guard<std::mutex> inFlightLock(mAdFulfillInFlightMtx);
 	// Downloads are serialised by mDaiDownloadMtx, not mDaiMtx, so waiters that read ad state under mDaiMtx are not stalled by them.
-	MPD *ad = GetAdMPD(mAdFulfillObj.url, finalManifest, http_error, downloadTime, adErrorCode, true);
+	std::shared_ptr<MPD> ad = GetAdMPD(mAdFulfillObj.url, finalManifest, http_error, downloadTime, adErrorCode, true);
 	std::unique_lock<std::recursive_mutex> lock( mDaiMtx );
 	if(ad)
 	{
-		adMPDParseHelper.Initialize(ad);
+		adMPDParseHelper.Initialize(ad.get());
 		ValidateAdManifest(adMPDParseHelper, adErrorCode);
 		const auto &periodId = mAdFulfillObj.periodId;
 		if(isAdBreakObjectExist(periodId))	// Ad has periods && ensuring that the adbreak still exists
@@ -1445,7 +1414,7 @@ bool PrivateCDAIObjectMPD::FulFillAdObject()
 			if(!finalManifest)
 			{
 				AAMPLOG_INFO("Final manifest to be downloaded from the FOG later. Deleting the manifest got from CDN.");
-				SAFE_DELETE(ad);
+				ad.reset();
 				adMPDParseHelper.Clear();
 			}
 			if (!adBreakAssets->empty())
@@ -1527,7 +1496,7 @@ bool PrivateCDAIObjectMPD::FulFillAdObject()
 		{
 			adErrorCode = eCDAI_ERROR_UNKNOWN;
 			AAMPLOG_ERR("AdBreakId[%s] not existing. Dropping the Ad.", periodId.c_str());
-			SAFE_DELETE(ad);
+			ad.reset();
 		}
 	}
 	else
