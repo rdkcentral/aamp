@@ -124,6 +124,11 @@ void MediaStreamContext::OnFragmentDownloadFailed(DownloadInfoPtr downloadInfo)
 {
 }
 
+void MediaStreamContext::ClearLiveInjectionStalled()
+{
+	mLiveInjectionStalled.store(false);
+}
+
 void MediaStreamContext::OnFragmentDownloadSuccess(DownloadInfoPtr downloadInfo)
 {
 }
