@@ -1405,11 +1405,15 @@ bool AampRialtoPlayer::SendSample(AampMediaType mediaType, AampMediaSample &&sam
 	return result;
 }
 
-void AampRialtoPlayer::ArmPositionPending(const char *reason)
+void AampRialtoPlayer::ArmPositionPending(const char *reason, bool positionQueryable)
 {
+	const bool wasPending = m_positionPending.load(std::memory_order_relaxed);
+	const bool queryable = positionQueryable &&
+		(!wasPending || m_pendingPositionQueryable.load(std::memory_order_relaxed));
+	m_pendingPositionQueryable.store(queryable, std::memory_order_relaxed);
 	m_pendingPositionFlushClaimed.store(false, std::memory_order_relaxed);
 	m_positionPending.store(true, std::memory_order_relaxed);
-	AAMPLOG_INFO("armed position-pending: %s", reason);
+	AAMPLOG_INFO("armed position-pending: %s queryable=%d", reason, queryable);
 }
 
 void AampRialtoPlayer::MaybeFlushForPendingPosition(
@@ -1885,10 +1889,13 @@ long long AampRialtoPlayer::GetPositionMilliseconds()
 		return result;
 	}
 
-	if (m_positionPending.load(std::memory_order_relaxed))
+	if (m_positionPending.load(std::memory_order_relaxed) &&
+	    !m_pendingPositionQueryable.load(std::memory_order_relaxed))
 	{
 		// Gated awaiting the deferred Flush() from MaybeFlushForPendingPosition();
-		// no reliable position is known yet.
+		// no reliable position is known yet.  A pending position armed only by
+		// Discontinuity() is exempt: the previous period is still playing, so
+		// the pipeline position remains valid and progress must keep moving.
 		AAMPLOG_INFO("EXIT positionPending - reporting 0");
 		return result;
 	}
@@ -2191,7 +2198,7 @@ bool AampRialtoPlayer::Discontinuity(AampMediaType mediaType)
 	// whatever was buffered in between.
 	if (!m_aamp->WillFlushOnDiscontinuity())
 	{
-		ArmPositionPending("Discontinuity");
+		ArmPositionPending("Discontinuity", /*positionQueryable=*/true);
 	}
 
 	AAMPLOG_INFO("EXIT mediaType=%d result=true", static_cast<int>(mediaType));

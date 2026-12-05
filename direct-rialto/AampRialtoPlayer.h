@@ -565,11 +565,21 @@ private:
 	/// it.  Reset whenever m_positionPending is (re)armed.
 	std::atomic<bool> m_pendingPositionFlushClaimed{false};
 
+	/// True while m_positionPending is armed only by Discontinuity(): the
+	/// pipeline is still playing out the previous period, so its position
+	/// stays valid and GetPositionMilliseconds() must keep reporting it.
+	/// False when the pending position is unresolved (Configure()), in which
+	/// case GetPositionMilliseconds() reports 0.
+	std::atomic<bool> m_pendingPositionQueryable{false};
+
 	/// Arms the deferred-flush window: resets the claim so the next elected
 	/// sample may drive MaybeFlushForPendingPosition(), then sets
 	/// m_positionPending.  Shared by every call site that needs to mark a
 	/// position as not-yet-established for the current segment.
-	void ArmPositionPending(const char *reason);
+	/// @p positionQueryable is true only when the pipeline position remains
+	/// valid until the deferred flush; it is ignored (treated as false) when
+	/// an earlier arm is still pending with an unresolved position.
+	void ArmPositionPending(const char *reason, bool positionQueryable = false);
 
 	/// Issue the deferred Flush() using @p position, if this sample is the
 	/// first from the track elected to supply the new period's PTS.  No-op
