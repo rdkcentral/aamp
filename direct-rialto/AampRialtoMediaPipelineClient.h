@@ -81,6 +81,12 @@ public:
 	using PlaybackErrorCallback =
 		std::function<void(int32_t, PlaybackError)>;
 
+	/// Callback invoked when Rialto reports whether audio or video data is
+	/// available (notifyAudioData / notifyVideoData).  Rialto currently sends
+	/// hasData = true when output protection (HDCP) is restored.
+	/// Parameters: media source type (AUDIO or VIDEO), hasData
+	using MediaDataCallback = std::function<void(MediaSourceType, bool)>;
+
 	AampRialtoMediaPipelineClient();
 	~AampRialtoMediaPipelineClient() override;
 
@@ -134,6 +140,12 @@ public:
 		m_playbackErrorCallback = std::move(cb);
 	}
 
+	/// @brief Install callback for notifyVideoData / notifyAudioData events.
+	void SetMediaDataCallback(MediaDataCallback cb)
+	{
+		m_mediaDataCallback = std::move(cb);
+	}
+
 	// IMediaPipelineClient Implementation (All required pure virtuals)
 	void notifyNetworkState(NetworkState state) override;
 	void notifyPlaybackState(PlaybackState state) override;
@@ -171,6 +183,7 @@ private:
 	BufferUnderflowCallback m_bufferUnderflowCallback;
 	SourceFlushedCallback m_sourceFlushedCallback;
 	PlaybackErrorCallback m_playbackErrorCallback;
+	MediaDataCallback m_mediaDataCallback;
 };
 
 #endif // AAMP_RIALTO_MEDIA_PIPELINE_CLIENT_H

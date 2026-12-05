@@ -134,12 +134,20 @@ void AampRialtoMediaPipelineClient::notifyNativeSize(
 void AampRialtoMediaPipelineClient::notifyVideoData(bool hasData)
 {
 	AAMPLOG_INFO("ENTRY hasData=%d", hasData);
+	if (m_mediaDataCallback)
+	{
+		m_mediaDataCallback(MediaSourceType::VIDEO, hasData);
+	}
 	AAMPLOG_INFO("EXIT");
 }
 
 void AampRialtoMediaPipelineClient::notifyAudioData(bool hasData)
 {
 	AAMPLOG_INFO("ENTRY hasData=%d", hasData);
+	if (m_mediaDataCallback)
+	{
+		m_mediaDataCallback(MediaSourceType::AUDIO, hasData);
+	}
 	AAMPLOG_INFO("EXIT");
 }
 
