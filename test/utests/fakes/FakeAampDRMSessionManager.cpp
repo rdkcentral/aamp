@@ -31,6 +31,7 @@ DrmSessionManager::DrmSessionManager(int maxDrmSessions, void *player, MpiWaterm
 		g_mockDRMSessionManager->CaptureSessionCreator(static_cast<bool>(creator));
 		g_mockDRMSessionManager->CaptureWatermarkSessionCallback(watermarkSessionUpdateCallback);
 	}
+	drmSessionContexts = nullptr;
 }
 
 DrmSessionManager::~DrmSessionManager()
@@ -153,6 +154,10 @@ KeyState DrmSessionManager::initializeDrmSession(DrmHelperPtr drmHelper, int ses
 
 void DrmSessionManager::clearDrmSession(bool forceClearSession)
 {
+    if (g_mockDRMSessionManager)
+    {
+        g_mockDRMSessionManager->clearDrmSession(forceClearSession);
+    }
 }
 
 void DrmSessionManager::clearFailedKeyIds()
