@@ -1,0 +1,14 @@
+diff --git a/libdash/CMakeLists.txt b/libdash/CMakeLists.txt
+--- a/libdash/CMakeLists.txt
++++ b/libdash/CMakeLists.txt
+@@ -11,5 +11,10 @@ include_directories(include)
+ file(GLOB_RECURSE libdash_source *.cpp)
+ 
+ add_library(dash SHARED ${libdash_source})
++if(APPLE)
++	set_property(TARGET dash PROPERTY XCODE_GENERATE_SCHEME TRUE)
++	set_property(TARGET dash PROPERTY XCODE_SCHEME_ADDRESS_SANITIZER TRUE)
++	set_property(TARGET dash PROPERTY XCODE_SCHEME_ADDRESS_SANITIZER_USE_AFTER_RETURN TRUE)
++endif()
+ target_link_libraries(dash ${CURL_LIBRARIES} ${ZLIB_LIBRARIES} ${LIBXML2_LIBRARIES} -pthread)
+ install(TARGETS dash DESTINATION lib)
