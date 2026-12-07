@@ -655,27 +655,19 @@ TEST_F(AampDRMLicManagerTests, TriggerLAProfileErrorCb_SelfAbort_DoesNotSendErro
 /**
  * @brief Verify pending DRM cleanup requests one full session clear.
  */
-TEST_F(
-    AampDRMLicManagerTests,
-    PendingSessionCleanup_IsConsumedAfterFullClear)
+TEST_F(AampDRMLicManagerTests, PendingSessionCleanup_IsConsumedAfterFullClear)
 {
 	TestDrmSession session;
 
-	ASSERT_TRUE(
-		mTestableDRMLicenseManager->scheduleDrmSessionCleanup(&session));
+	ASSERT_TRUE(mTestableDRMLicenseManager->scheduleDrmSessionCleanup(&session));
 
-	EXPECT_CALL(
-		*g_mockDRMSessionManager,
-		clearDrmSession(true));
+	EXPECT_CALL(*g_mockDRMSessionManager, clearDrmSession(true));
 
 	mTestableDRMLicenseManager->clearDrmSession(false);
 
-	ASSERT_TRUE(::testing::Mock::VerifyAndClearExpectations(
-		g_mockDRMSessionManager.get()));
+	ASSERT_TRUE(::testing::Mock::VerifyAndClearExpectations(g_mockDRMSessionManager.get()));
 
-	EXPECT_CALL(
-		*g_mockDRMSessionManager,
-		clearDrmSession(false));
+	EXPECT_CALL(*g_mockDRMSessionManager, clearDrmSession(false));
 
 	mTestableDRMLicenseManager->clearDrmSession(false);
 }
@@ -683,18 +675,11 @@ TEST_F(
 /**
  * @brief Verify a null session does not schedule full cleanup.
  */
-TEST_F(
-    AampDRMLicManagerTests,
-    ScheduleDrmSessionCleanup_NullSessionIsRejected)
+TEST_F(AampDRMLicManagerTests, ScheduleDrmSessionCleanup_NullSessionIsRejected)
 {
-    EXPECT_CALL(
-        *g_mockDRMSessionManager,
-        clearDrmSession(false))
-        .Times(1);
+	EXPECT_CALL(*g_mockDRMSessionManager, clearDrmSession(false)).Times(1);
 
-    EXPECT_FALSE(
-        mTestableDRMLicenseManager
-            ->scheduleDrmSessionCleanup(nullptr));
+	EXPECT_FALSE(mTestableDRMLicenseManager->scheduleDrmSessionCleanup(nullptr));
 
-    mTestableDRMLicenseManager->clearDrmSession(false);
+	mTestableDRMLicenseManager->clearDrmSession(false);
 }

@@ -1585,20 +1585,6 @@ void AampDRMLicenseManager::clearDrmSession(bool forceClearSession)
 	}
 
 	mDrmSessionManager->clearDrmSession(clearAllSessions);
-	for (int i = 0; i < mMaxDRMSessions; i++)
-	{
-		const bool isFailedKeyEntries =
-			mDrmSessionManager->getFailedKeyIdStatus(i);
-		if ((mDrmSessionManager->drmSessionContexts != nullptr &&
-			(isFailedKeyEntries || clearAllSessions)))
-		{
-			if (mDrmSessionManager->drmSessionContexts[i].drmSession != nullptr)
-			{
-				AAMPLOG_INFO("Clearing Session %d, isFailedKeyEntries=%d, clearAllSessions=%d",i, isFailedKeyEntries, clearAllSessions);
-				mLicenseDownloader[i].Clear();
-			}
-		}
-	}
 }
 
 /**

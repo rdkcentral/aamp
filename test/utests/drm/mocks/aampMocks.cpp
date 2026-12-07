@@ -1134,8 +1134,7 @@ void PrivateInstanceAAMP::LicenseRenewal(DrmHelperPtr drmHelper, void *userData)
 {
 }
 
-void PrivateInstanceAAMP::DrmSessionError(
-    DrmSession*, const std::string&)
+void PrivateInstanceAAMP::DrmSessionError(DrmSession*, const std::string&)
 {
 }
 

@@ -1461,7 +1461,7 @@ public:
 	 * @param[in] session Session that reported the error.
 	 * @param[in] message Error details supplied by middleware.
 	 */
-	void DrmSessionError(DrmSession* session, const std::string& message);
+	void DrmSessionError(DrmSession* session, const std::string& message) override;
 	/**
 	 * @fn CurlTerm
 	 *

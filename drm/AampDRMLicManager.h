@@ -138,6 +138,9 @@ public:
 	/**
 	 * @fn		clearDrmSession
 	 *
+	 * Also clears all sessions, once, if scheduleDrmSessionCleanup() was called
+	 * since the last call.
+	 *
 	 * @param	forceClearSession clear the drm session irrespective of failed keys if LicenseCaching is false.
 	 * @return	void.
 	 */
@@ -145,6 +148,12 @@ public:
 
 	/**
 	 * @brief Schedule cached DRM sessions for cleanup during the next tune.
+	 *
+	 * Only clearDrmSession() acts on the request. The HLS and DASH collectors
+	 * call it at the start of each tune. Code that calls
+	 * mDrmSessionManager->clearDrmSession() directly, such as
+	 * AampDrmBridge::clearSessions(), does not see the request, which stays
+	 * pending until the next HLS or DASH tune.
 	 *
 	 * @param[in] session Session that reported the error.
 	 * @return true when cleanup was scheduled; false for an invalid session.
