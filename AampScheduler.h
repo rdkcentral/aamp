@@ -26,6 +26,7 @@
 #define __AAMP_SCHEDULER_H__
 
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <condition_variable>
 #include <deque>
@@ -52,13 +53,14 @@ struct AsyncTaskObj
 	void * mData;
 	int mId;
 	std::string mTaskName;
+	std::shared_ptr<void> mOwner; /**< Keeps mData alive until the task object is destroyed, even if never executed */
 
-	AsyncTaskObj(AsyncTask task, void *data, std::string tskName="", int id = AAMP_TASK_ID_INVALID) :
-				mTask(std::move(task)), mData(data), mId(id),mTaskName(std::move(tskName))
+	AsyncTaskObj(AsyncTask task, void *data, std::string tskName="", int id = AAMP_TASK_ID_INVALID, std::shared_ptr<void> owner = nullptr) :
+				mTask(std::move(task)), mData(data), mId(id),mTaskName(std::move(tskName)), mOwner(std::move(owner))
 	{
 	}
 
-	AsyncTaskObj(const AsyncTaskObj &other) : mTask(other.mTask), mData(other.mData), mId(other.mId),mTaskName(other.mTaskName)
+	AsyncTaskObj(const AsyncTaskObj &other) : mTask(other.mTask), mData(other.mData), mId(other.mId),mTaskName(other.mTaskName), mOwner(other.mOwner)
 	{
 	}
 
@@ -68,6 +70,7 @@ struct AsyncTaskObj
 		mData = other.mData;
 		mId = other.mId;
 		mTaskName = other.mTaskName;
+		mOwner = other.mOwner;
 		return *this;
 	}
 };

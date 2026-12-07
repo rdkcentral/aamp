@@ -28,6 +28,7 @@
 #include "AampStreamSinkManager.h"
 #include "AampLogManager.h"
 #include <cinttypes>
+#include <memory>
 
 // ---------------------------------------------------------------------------
 // Parameter structures for async task dispatch.
@@ -39,9 +40,12 @@
 // (mLock / mStreamLock) while the AAMP thread holds the same AAMP lock and
 // waits for a Rialto call to return.
 //
-// Methods with extra parameters beyond the AAMP pointer use a heap-allocated
+// Methods with extra parameters beyond the AAMP pointer use a shared_ptr-owned
 // struct carried through the void * arg.  Methods with no extra parameters
 // pass m_aamp directly as the arg.
+//
+// The struct is owned by a shared_ptr handed to the scheduler, so it is freed
+// even if the queued task is discarded without being executed.
 // ---------------------------------------------------------------------------
 
 namespace {
@@ -115,32 +119,24 @@ void PrivateInstanceAAMPNotifiable::NotifyFirstFrameReceived(
 	unsigned long ccDecoderHandle)
 {
 	AAMPLOG_TRACE("ccDecoderHandle=%lu", ccDecoderHandle);
-	auto *args = new NotifyFirstFrameReceivedArgs{m_aamp, ccDecoderHandle};
-	if (m_aamp->ScheduleAsyncTask([](void *p) -> int {
+	auto args = std::make_shared<NotifyFirstFrameReceivedArgs>(NotifyFirstFrameReceivedArgs{m_aamp, ccDecoderHandle});
+	m_aamp->ScheduleAsyncTask([](void *p) -> int {
 		auto *a = static_cast<NotifyFirstFrameReceivedArgs *>(p);
 		a->aamp->NotifyFirstFrameReceived(a->ccDecoderHandle);
-		delete a;
 		return 0;
-	}, args, "NotifyFirstFrameReceived") == AAMP_TASK_ID_INVALID)
-	{
-		delete args;
-	}
+	}, args.get(), "NotifyFirstFrameReceived", args);
 }
 
 void PrivateInstanceAAMPNotifiable::NotifyFirstBufferProcessed(
 	const std::string &videoRectangle)
 {
 	AAMPLOG_TRACE("videoRectangle=%s", videoRectangle.c_str());
-	auto *args = new NotifyFirstBufferProcessedArgs{m_aamp, videoRectangle};
-	if (m_aamp->ScheduleAsyncTask([](void *p) -> int {
+	auto args = std::make_shared<NotifyFirstBufferProcessedArgs>(NotifyFirstBufferProcessedArgs{m_aamp, videoRectangle});
+	m_aamp->ScheduleAsyncTask([](void *p) -> int {
 		auto *a = static_cast<NotifyFirstBufferProcessedArgs *>(p);
 		a->aamp->NotifyFirstBufferProcessed(a->videoRectangle);
-		delete a;
 		return 0;
-	}, args, "NotifyFirstBufferProcessed") == AAMP_TASK_ID_INVALID)
-	{
-		delete args;
-	}
+	}, args.get(), "NotifyFirstBufferProcessed", args);
 }
 
 void PrivateInstanceAAMPNotifiable::NotifyFirstVideoFrameDisplayed()
@@ -183,16 +179,12 @@ void PrivateInstanceAAMPNotifiable::MonitorProgress(
 	bool sync, bool beginningOfStream)
 {
 	AAMPLOG_TRACE("sync=%d beginningOfStream=%d", sync, beginningOfStream);
-	auto *args = new MonitorProgressArgs{m_aamp, sync, beginningOfStream};
-	if (m_aamp->ScheduleAsyncTask([](void *p) -> int {
+	auto args = std::make_shared<MonitorProgressArgs>(MonitorProgressArgs{m_aamp, sync, beginningOfStream});
+	m_aamp->ScheduleAsyncTask([](void *p) -> int {
 		auto *a = static_cast<MonitorProgressArgs *>(p);
 		a->aamp->MonitorProgress(a->sync, a->beginningOfStream);
-		delete a;
 		return 0;
-	}, args, "MonitorProgress") == AAMP_TASK_ID_INVALID)
-	{
-		delete args;
-	}
+	}, args.get(), "MonitorProgress", args);
 }
 
 double PrivateInstanceAAMPNotifiable::GetProgressReportIntervalSeconds()
@@ -215,16 +207,12 @@ void PrivateInstanceAAMPNotifiable::NotifySpeedChanged(
 	float rate, bool changeState)
 {
 	AAMPLOG_TRACE("rate=%f changeState=%d", rate, changeState);
-	auto *args = new NotifySpeedChangedArgs{m_aamp, rate, changeState};
-	if (m_aamp->ScheduleAsyncTask([](void *p) -> int {
+	auto args = std::make_shared<NotifySpeedChangedArgs>(NotifySpeedChangedArgs{m_aamp, rate, changeState});
+	m_aamp->ScheduleAsyncTask([](void *p) -> int {
 		auto *a = static_cast<NotifySpeedChangedArgs *>(p);
 		a->aamp->NotifySpeedChanged(a->rate, a->changeState);
-		delete a;
 		return 0;
-	}, args, "NotifySpeedChanged") == AAMP_TASK_ID_INVALID)
-	{
-		delete args;
-	}
+	}, args.get(), "NotifySpeedChanged", args);
 }
 
 AAMPPlayerState PrivateInstanceAAMPNotifiable::GetState()
@@ -237,8 +225,8 @@ AAMPPlayerState PrivateInstanceAAMPNotifiable::GetState()
 void PrivateInstanceAAMPNotifiable::NotifyBufferUnderflow(AampMediaType type)
 {
 	AAMPLOG_TRACE("type=%d", static_cast<int>(type));
-	auto *args = new NotifyBufferUnderflowArgs{m_aamp, type};
-	if (m_aamp->ScheduleAsyncTask([](void *p) -> int {
+	auto args = std::make_shared<NotifyBufferUnderflowArgs>(NotifyBufferUnderflowArgs{m_aamp, type});
+	m_aamp->ScheduleAsyncTask([](void *p) -> int {
 		auto *a = static_cast<NotifyBufferUnderflowArgs *>(p);
 		if (a->aamp->mConfig && a->aamp->mConfig->IsConfigSet(eAAMPConfig_EnableAampUnderflowMonitor))
 		{
@@ -251,12 +239,8 @@ void PrivateInstanceAAMPNotifiable::NotifyBufferUnderflow(AampMediaType type)
 		{
 			a->aamp->ScheduleRetune(eGST_ERROR_UNDERFLOW, a->type);
 		}
-		delete a;
 		return 0;
-	}, args, "NotifyBufferUnderflow") == AAMP_TASK_ID_INVALID)
-	{
-		delete args;
-	}
+	}, args.get(), "NotifyBufferUnderflow", args);
 }
 
 void PrivateInstanceAAMPNotifiable::NotifyPlaybackError(
@@ -265,18 +249,14 @@ void PrivateInstanceAAMPNotifiable::NotifyPlaybackError(
 {
 	AAMPLOG_TRACE("failure=%d isRetryEnabled=%d description=%s",
 		static_cast<int>(failure), isRetryEnabled, description.c_str());
-	auto *args = new NotifyPlaybackErrorArgs{
-		m_aamp, failure, description, isRetryEnabled};
-	if (m_aamp->ScheduleAsyncTask([](void *p) -> int {
+	auto args = std::make_shared<NotifyPlaybackErrorArgs>(NotifyPlaybackErrorArgs{
+		m_aamp, failure, description, isRetryEnabled});
+	m_aamp->ScheduleAsyncTask([](void *p) -> int {
 		auto *a = static_cast<NotifyPlaybackErrorArgs *>(p);
 		a->aamp->SendErrorEvent(
 			a->failure, a->description.c_str(), a->isRetryEnabled);
-		delete a;
 		return 0;
-	}, args, "NotifyPlaybackError") == AAMP_TASK_ID_INVALID)
-	{
-		delete args;
-	}
+	}, args.get(), "NotifyPlaybackError", args);
 }
 
 void PrivateInstanceAAMPNotifiable::NotifyOutputProtectionRecovered()
@@ -351,18 +331,14 @@ void PrivateInstanceAAMPNotifiable::SendMonitorAvEvent(
 		" timeInStateMs=%" PRIu64 " dropped=%" PRIu64,
 		status.c_str(), videoPositionMs, audioPositionMs,
 		timeInStateMs, droppedFrames);
-	auto *args = new SendMonitorAvEventArgs{
+	auto args = std::make_shared<SendMonitorAvEventArgs>(SendMonitorAvEventArgs{
 		m_aamp, status, videoPositionMs, audioPositionMs,
-		timeInStateMs, droppedFrames};
-	if (m_aamp->ScheduleAsyncTask([](void *p) -> int {
+		timeInStateMs, droppedFrames});
+	m_aamp->ScheduleAsyncTask([](void *p) -> int {
 		auto *a = static_cast<SendMonitorAvEventArgs *>(p);
 		a->aamp->SendMonitorAvEvent(
 			a->status, a->videoPositionMs, a->audioPositionMs,
 			a->timeInStateMs, a->droppedFrames);
-		delete a;
 		return 0;
-	}, args, "SendMonitorAvEvent") == AAMP_TASK_ID_INVALID)
-	{
-		delete args;
-	}
+	}, args.get(), "SendMonitorAvEvent", args);
 }

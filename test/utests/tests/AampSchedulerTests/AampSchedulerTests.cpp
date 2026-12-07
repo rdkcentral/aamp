@@ -425,3 +425,25 @@ TEST_F(AampSchedulerTestsFixture, StopScheduler_AfterDisableScheduleTask_DoesNot
 	// consistent state; StopScheduler() leaves mSchedulerRunning=false and
 	// the thread unjoined if it was never started, which is fine here.
 }
+
+/**
+ * A task discarded by RemoveAllTasks() never runs, so the owner passed with the
+ * task must be released by the queue clear rather than by the task itself.
+ */
+TEST_F(AampSchedulerTestsFixture, RemoveAllTasks_QueuedTaskOwnerIsReleased)
+{
+	auto owner = std::make_shared<int>(0);
+	std::weak_ptr<int> weakOwner = owner;
+	mSchedulerRunning = true;
+
+	int taskId = ScheduleTask(AsyncTaskObj([](void *) {}, owner.get(), "OwnedTask", AAMP_TASK_ID_INVALID, owner));
+	ASSERT_NE(taskId, AAMP_TASK_ID_INVALID);
+	owner.reset();
+	EXPECT_FALSE(weakOwner.expired());
+
+	SuspendScheduler();
+	RemoveAllTasks();
+
+	EXPECT_TRUE(weakOwner.expired());
+	ResumeScheduler();
+}

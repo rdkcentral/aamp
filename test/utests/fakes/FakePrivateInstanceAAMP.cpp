@@ -1713,7 +1713,7 @@ bool PrivateInstanceAAMP::SignalSubtitleClock( void )
 	return false;
 }
 
-int PrivateInstanceAAMP::ScheduleAsyncTask(IdleTask task, void *arg, std::string taskName)
+int PrivateInstanceAAMP::ScheduleAsyncTask(IdleTask task, void *arg, std::string taskName, std::shared_ptr<void> owner)
 {
 	int retval = 0;
 	if (g_mockPrivateInstanceAAMP != nullptr)

@@ -12967,16 +12967,33 @@ void PrivateInstanceAAMP::EnableContentRestrictions()
 /**
  *  @brief Add async task to scheduler
  */
-int PrivateInstanceAAMP::ScheduleAsyncTask(IdleTask task, void *arg, std::string taskName)
+int PrivateInstanceAAMP::ScheduleAsyncTask(IdleTask task, void *arg, std::string taskName, std::shared_ptr<void> owner)
 {
 	int taskId = AAMP_TASK_ID_INVALID;
 	if (mScheduler)
 	{
-		taskId = mScheduler->ScheduleTask(AsyncTaskObj(task, arg, std::move(taskName)));
+		taskId = mScheduler->ScheduleTask(AsyncTaskObj(task, arg, std::move(taskName), AAMP_TASK_ID_INVALID, std::move(owner)));
 		if (taskId == AAMP_TASK_ID_INVALID)
 		{
 			AAMPLOG_ERR("mScheduler returned invalid ID, dropping the schedule request!");
 		}
+	}
+	else if (owner)
+	{
+		// g_idle_add carries only a raw pointer, so wrap the owner with the task
+		struct IdleOwned
+		{
+			IdleTask task;
+			void *arg;
+			std::shared_ptr<void> owner;
+		};
+		auto *idle = new IdleOwned{task, arg, std::move(owner)};
+		taskId = g_idle_add_full(G_PRIORITY_DEFAULT_IDLE, [](gpointer data) -> gboolean {
+			auto *i = static_cast<IdleOwned *>(data);
+			return i->task(i->arg) ? G_SOURCE_CONTINUE : G_SOURCE_REMOVE;
+		}, idle, [](gpointer data) {
+			delete static_cast<IdleOwned *>(data);
+		});
 	}
 	else
 	{

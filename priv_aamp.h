@@ -3783,9 +3783,11 @@ public:
 	 *
 	 *   @param[in] task - Task
 	 *   @param[in] arg - Arguments
+	 *   @param[in] taskName - Task name
+	 *   @param[in] owner - Optional owner of arg, kept alive until the task has run or been discarded
 	 *   @return int - task id
 	 */
-	int ScheduleAsyncTask(IdleTask task, void *arg, std::string taskName="");
+	int ScheduleAsyncTask(IdleTask task, void *arg, std::string taskName="", std::shared_ptr<void> owner = nullptr);
 
 	/**
 	 *   @fn RemoveAsyncTask
