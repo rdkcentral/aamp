@@ -13,8 +13,8 @@ added to the model's context whenever a matching file is in play.
   ownership, error handling, and the legacy-code modernisation policy.
   Canonical home for general C++ rules.
 - **`abr.instructions.md`** — Normative functional spec for ABR and
-  latency-control logic. Activates on `abr/**`. Use with the `/abr-*` prompt
-  files in `.github/prompts/`.
+  latency-control logic. Activates on `abr/**`. Use with the `/abr-*` skills
+  in `.github/skills/`.
 - **`l1-tests.instructions.md`** — Short summary of the non-negotiable L1 test
   rules. Activates on `test/utests/**`.
 - **`copilot-review-behaviour.instructions.md`** — Scope and quality rules for
@@ -25,8 +25,9 @@ added to the model's context whenever a matching file is in play.
 - `.github/skills/aamp-l1-testing/` — the full L1 workflow, structure,
   fake/mock, oracle and review guidance. Loaded on demand, and followed by the
   `@l1-test-engineer` agent in `.github/agents/`.
-- `.github/prompts/` — reusable prompt files (`/abr-*`, `/aamp-log-debug`,
-  `/cyclomatic-complexity`, `/l1-contract-first`).
+- `.github/skills/` — task skills (`/abr-*`, `/aamp-log-debug`,
+  `/cyclomatic-complexity`, `/l1-contract-first`,
+  `/verify-direct-rialto-docs`). Each is a folder with a `SKILL.md`.
 - `AGENTS.md` (repository root) — build and run notes for coding agents.
 
 ## Conventions
