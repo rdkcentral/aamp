@@ -24,6 +24,8 @@
 #include <assert.h>
 #include <stdlib.h>
 #include <thread>
+#include <algorithm>
+#include <chrono>
 #include "PlayerLogManager.h"
 #include "GstUtils.h"
 #include <sys/time.h>
@@ -3636,19 +3638,27 @@ static GstState validateStateWithMsTimeout( InterfacePlayerRDK *pInterfacePlayer
 	float timeout = 100.0;
 	InterfacePlayerPriv* privatePlayer = pInterfacePlayerRDK->GetPrivatePlayer();
 	gint gstGetStateCnt = GST_ELEMENT_GET_STATE_RETRY_CNT_MAX;
+	const auto deadline = std::chrono::steady_clock::now() +
+		std::chrono::milliseconds(static_cast<long>((GST_ELEMENT_GET_STATE_RETRY_CNT_MAX + 1) * (timeout + msTimeOut)));
 
 	do
 	{
-		if ((GST_STATE_CHANGE_SUCCESS
-			 == gst_element_get_state(privatePlayer->gstPrivateContext->pipeline, &gst_current, &gst_pending, timeout * GST_MSECOND))
-			&& (gst_current == stateToValidate))
+		GstStateChangeReturn rc = gst_element_get_state(privatePlayer->gstPrivateContext->pipeline, &gst_current, &gst_pending, (timeout + msTimeOut) * GST_MSECOND);
+		if ((GST_STATE_CHANGE_SUCCESS == rc) && (gst_current == stateToValidate))
 		{
 			GST_WARNING(
 						"validateStateWithMsTimeout - PIPELINE gst_element_get_state - SUCCESS : State = %d, Pending = %d",
 						gst_current, gst_pending);
 			return gst_current;
 		}
-		g_usleep (msTimeOut * 1000); // Let pipeline safely transition to required state
+		if (GST_STATE_CHANGE_ASYNC != rc)
+		{
+			auto remaining = std::chrono::duration_cast<std::chrono::microseconds>(deadline - std::chrono::steady_clock::now());
+			if (remaining.count() > 0)
+			{
+				g_usleep(static_cast<gulong>(std::min<long long>(remaining.count(), static_cast<long long>(msTimeOut) * 1000)));
+			}
+		}
 	}
 	while ((gst_current != stateToValidate) && (gstGetStateCnt-- != 0));
 
