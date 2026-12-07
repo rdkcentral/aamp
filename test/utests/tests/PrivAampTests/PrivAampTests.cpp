@@ -6656,6 +6656,74 @@ TEST_F(PrivAampTests, HandleSSLHeaderCallback_ValidHeader_1)
 	void* user_data = NULL;
 	size_t result = p_aamp->HandleSSLHeaderCallback(ptr, size, nmemb, user_data);
 }
+
+/**
+ * @brief Fixture for subscribed manifest response header parsing in HandleSSLHeaderCallback().
+ *
+ * The app subscribes to "X-Foo". Each header line is passed in an exact-size heap
+ * buffer so that any read outside the line is reported by AddressSanitizer.
+ */
+class PrivAampSubscribedHeaderTests : public PrivAampTests
+{
+protected:
+	static constexpr const char *kSubscribedHeader = "X-Foo";
+
+	void SetUp() override
+	{
+		PrivAampTests::SetUp();
+		ON_CALL(*g_mockAampEventManager, IsEventListenerAvailable(AAMP_EVENT_HTTP_RESPONSE_HEADER))
+			.WillByDefault(Return(true));
+		p_aamp->manifestHeadersNeeded = {kSubscribedHeader};
+	}
+
+	size_t ParseHeaderLine(const std::string &line)
+	{
+		std::vector<char> raw(line.begin(), line.end());
+		std::vector<uint8_t> buffer;
+		httpRespHeaderData headerData;
+		CurlCallbackContext context(p_aamp, buffer);
+		context.mediaType = eMEDIATYPE_MANIFEST;
+		context.responseHeaderData = &headerData;
+		return p_aamp->HandleSSLHeaderCallback(raw.data(), 1, raw.size(), &context);
+	}
+};
+
+TEST_F(PrivAampSubscribedHeaderTests, NameWithoutColonIsIgnored)
+{
+	const std::string line = "X-Foo\r\n";
+	EXPECT_EQ(ParseHeaderLine(line), line.size());
+	EXPECT_EQ(p_aamp->httpHeaderResponses.count(kSubscribedHeader), 0u);
+}
+
+TEST_F(PrivAampSubscribedHeaderTests, NameWithColonAndNoValueGivesEmptyValue)
+{
+	const std::string line = "X-Foo:\r\n";
+	EXPECT_EQ(ParseHeaderLine(line), line.size());
+	ASSERT_EQ(p_aamp->httpHeaderResponses.count(kSubscribedHeader), 1u);
+	EXPECT_EQ(p_aamp->httpHeaderResponses[kSubscribedHeader], "");
+}
+
+TEST_F(PrivAampSubscribedHeaderTests, ValueAfterColonAndSpaceIsReported)
+{
+	const std::string line = "X-Foo: bar\r\n";
+	EXPECT_EQ(ParseHeaderLine(line), line.size());
+	EXPECT_EQ(p_aamp->httpHeaderResponses[kSubscribedHeader], "bar");
+}
+
+TEST_F(PrivAampSubscribedHeaderTests, NameMatchIsCaseInsensitiveAndSpaceIsOptional)
+{
+	const std::string line = "x-foo:bar\r\n";
+	EXPECT_EQ(ParseHeaderLine(line), line.size());
+	EXPECT_EQ(p_aamp->httpHeaderResponses[kSubscribedHeader], "bar");
+}
+
+TEST_F(PrivAampSubscribedHeaderTests, LongerHeaderNameSharingPrefixIsIgnored)
+{
+	const std::string line = "X-FooBar: baz\r\n";
+	EXPECT_EQ(ParseHeaderLine(line), line.size());
+	EXPECT_EQ(p_aamp->httpHeaderResponses.count(kSubscribedHeader), 0u);
+}
+
 TEST_F(PrivAampTests, AddHighIdleTaskTest)
 {
 	IdleTask task;
