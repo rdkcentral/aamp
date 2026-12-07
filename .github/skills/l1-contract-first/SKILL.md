@@ -1,6 +1,6 @@
 ---
-agent: 'agent'
-description: 'Derive the intended behavioral contract before writing or reviewing L1 tests'
+name: l1-contract-first
+description: "Derive the intended behavioral contract (invariants, observable outcomes, failure semantics, oracle sources) of AAMP code before writing or reviewing L1 unit tests, so tests check correctness rather than current behavior. Use when starting a new L1 test suite under test/utests/, reviewing whether existing L1 tests have a valid oracle, or when a test risks only mirroring the implementation."
 ---
 Derive the intended behavioral contract before writing or reviewing L1 tests.
 
