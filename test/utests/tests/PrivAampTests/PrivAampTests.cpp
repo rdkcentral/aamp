@@ -22,6 +22,7 @@
 #include <functional>
 #include <future>
 #include <mutex>
+#include <numeric>
 #include <vector>
 #include <thread>
 #include <atomic>
@@ -7493,6 +7494,68 @@ struct GetFileCallbackDataCapture
 			static_cast<const CurlCallbackContext *>(sharedData));
 	}
 };
+
+/**
+ * @brief StripBufferToByteRange() keeps only an inclusive byte range that lies inside the body.
+ *
+ * Bodies are exact-size heap buffers so that any read outside them is reported by AddressSanitizer.
+ */
+class StripBufferToByteRangeTests : public ::testing::Test
+{
+protected:
+	static constexpr size_t kBodySize = 200;
+
+	static std::vector<uint8_t> MakeBody()
+	{
+		std::vector<uint8_t> body(kBodySize);
+		std::iota(body.begin(), body.end(), 0);
+		return body;
+	}
+};
+
+TEST_F(StripBufferToByteRangeTests, RangeInsideBodyIsKept)
+{
+	std::vector<uint8_t> body = MakeBody();
+	EXPECT_TRUE(PrivateInstanceAAMP::StripBufferToByteRange(body, 10, 19));
+	std::vector<uint8_t> expected(10);
+	std::iota(expected.begin(), expected.end(), 10);
+	EXPECT_EQ(body, expected);
+}
+
+TEST_F(StripBufferToByteRangeTests, RangeCoveringWholeBodyKeepsBody)
+{
+	std::vector<uint8_t> body = MakeBody();
+	EXPECT_TRUE(PrivateInstanceAAMP::StripBufferToByteRange(body, 0, kBodySize - 1));
+	EXPECT_EQ(body, MakeBody());
+}
+
+TEST_F(StripBufferToByteRangeTests, LastByteRangeIsKept)
+{
+	std::vector<uint8_t> body = MakeBody();
+	EXPECT_TRUE(PrivateInstanceAAMP::StripBufferToByteRange(body, kBodySize - 1, kBodySize - 1));
+	EXPECT_EQ(body, std::vector<uint8_t>{static_cast<uint8_t>(kBodySize - 1)});
+}
+
+TEST_F(StripBufferToByteRangeTests, RangeStartingPastBodyIsRejected)
+{
+	std::vector<uint8_t> body = MakeBody();
+	EXPECT_FALSE(PrivateInstanceAAMP::StripBufferToByteRange(body, 1000, 1099));
+	EXPECT_EQ(body, MakeBody());
+}
+
+TEST_F(StripBufferToByteRangeTests, RangeEndingPastBodyIsRejected)
+{
+	std::vector<uint8_t> body = MakeBody();
+	EXPECT_FALSE(PrivateInstanceAAMP::StripBufferToByteRange(body, 150, 249));
+	EXPECT_EQ(body, MakeBody());
+}
+
+TEST_F(StripBufferToByteRangeTests, RangeEndingBeforeStartIsRejected)
+{
+	std::vector<uint8_t> body = MakeBody();
+	EXPECT_FALSE(PrivateInstanceAAMP::StripBufferToByteRange(body, 20, 10));
+	EXPECT_EQ(body, MakeBody());
+}
 
 static void SetUpGetFileAudioTest(PrivateInstanceAAMP *aamp, CURL *curlHandle)
 {
