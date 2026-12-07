@@ -13488,9 +13488,11 @@ bool StreamAbstractionAAMP_MPD::onAdEvent(AdEvent evt, double &adOffset)
 						mCdaiObject->MarkVodAdBreakCompleted(mCdaiObject->mCurPlayingBreakId);
 					}
 					reservationEvt2Send = AAMP_EVENT_AD_RESERVATION_END;
-					for (const AdNode &ad : *mCdaiObject->mCurAds)
+					// Up to the last ad that played, as for the placement end. Ads after it were skipped
+					// (e.g. invalidated by a cancelled break) but keep their durations.
+					for (int i = 0; i <= prevAdIdx; i++)
 					{
-						adBreakDurationMs += ad.duration;
+						adBreakDurationMs += mCdaiObject->mCurAds->at(i).duration;
 					}
 					reservationEndReason = GetAdReservationEndReason(curAdFailed, curAdCancelled);
 					sendImmediate = curAdFailed;    //Current Ad failed. Hence may not get discontinuity from gstreamer.
