@@ -299,7 +299,10 @@ guint g_timeout_add_full(gint priority, guint interval, GSourceFunc function, gp
 
 void g_usleep(gulong microseconds)
 {
-
+	if (g_mockGLib != nullptr)
+	{
+		g_mockGLib->g_usleep(microseconds);
+	}
 }
 
 gpointer g_malloc(gsize	 n_bytes)
