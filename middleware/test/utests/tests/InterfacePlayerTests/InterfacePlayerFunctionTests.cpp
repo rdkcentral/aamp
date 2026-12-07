@@ -1618,6 +1618,58 @@ TEST_F(InterfacePlayerTests, Pause_Failure)
 	EXPECT_TRUE(result);
 }
 
+TEST_F(InterfacePlayerTests, Pause_AsyncStateChange_NoSleepAfterBlockingGetState)
+{
+	mPlayerContext->pipeline = &gst_element_pipeline;
+
+	EXPECT_CALL(*g_mockGStreamer, gst_element_set_state(_, GST_STATE_PAUSED))
+		.WillOnce(Return(GST_STATE_CHANGE_ASYNC));
+	EXPECT_CALL(*g_mockGStreamer, gst_element_get_state(_, NotNull(), NotNull(), 0))
+		.WillRepeatedly(DoAll(SetArgPointee<1>(GST_STATE_READY), SetArgPointee<2>(GST_STATE_VOID_PENDING), Return(GST_STATE_CHANGE_SUCCESS)));
+	EXPECT_CALL(*g_mockGStreamer, gst_element_get_state(_, NotNull(), NotNull(), 200 * GST_MSECOND))
+		.WillOnce(DoAll(SetArgPointee<1>(GST_STATE_READY), SetArgPointee<2>(GST_STATE_PAUSED), Return(GST_STATE_CHANGE_ASYNC)))
+		.WillOnce(DoAll(SetArgPointee<1>(GST_STATE_READY), SetArgPointee<2>(GST_STATE_PAUSED), Return(GST_STATE_CHANGE_ASYNC)))
+		.WillOnce(DoAll(SetArgPointee<1>(GST_STATE_PAUSED), SetArgPointee<2>(GST_STATE_VOID_PENDING), Return(GST_STATE_CHANGE_SUCCESS)));
+	EXPECT_CALL(*g_mockGLib, g_usleep(_)).Times(0);
+
+	EXPECT_TRUE(mInterfaceGstPlayer->Pause(true, false));
+	EXPECT_TRUE(mPlayerContext->paused);
+}
+
+TEST_F(InterfacePlayerTests, Pause_GetStateFailsImmediately_SleepsBetweenRetries)
+{
+	mPlayerContext->pipeline = &gst_element_pipeline;
+
+	EXPECT_CALL(*g_mockGStreamer, gst_element_set_state(_, GST_STATE_PAUSED))
+		.WillOnce(Return(GST_STATE_CHANGE_ASYNC));
+	EXPECT_CALL(*g_mockGStreamer, gst_element_get_state(_, NotNull(), NotNull(), 0))
+		.WillRepeatedly(DoAll(SetArgPointee<1>(GST_STATE_READY), SetArgPointee<2>(GST_STATE_VOID_PENDING), Return(GST_STATE_CHANGE_SUCCESS)));
+	EXPECT_CALL(*g_mockGStreamer, gst_element_get_state(_, NotNull(), NotNull(), 200 * GST_MSECOND))
+		.WillOnce(DoAll(SetArgPointee<1>(GST_STATE_READY), SetArgPointee<2>(GST_STATE_PAUSED), Return(GST_STATE_CHANGE_FAILURE)))
+		.WillOnce(DoAll(SetArgPointee<1>(GST_STATE_PAUSED), SetArgPointee<2>(GST_STATE_VOID_PENDING), Return(GST_STATE_CHANGE_SUCCESS)));
+	EXPECT_CALL(*g_mockGLib, g_usleep(100 * 1000)).Times(1);
+
+	EXPECT_TRUE(mInterfaceGstPlayer->Pause(true, false));
+	EXPECT_TRUE(mPlayerContext->paused);
+}
+
+TEST_F(InterfacePlayerTests, Pause_AsyncStateChangeTimesOut_KeepsTotalWaitBudget)
+{
+	mPlayerContext->pipeline = &gst_element_pipeline;
+
+	EXPECT_CALL(*g_mockGStreamer, gst_element_set_state(_, GST_STATE_PAUSED))
+		.WillOnce(Return(GST_STATE_CHANGE_ASYNC));
+	EXPECT_CALL(*g_mockGStreamer, gst_element_get_state(_, NotNull(), NotNull(), 0))
+		.WillRepeatedly(DoAll(SetArgPointee<1>(GST_STATE_READY), SetArgPointee<2>(GST_STATE_VOID_PENDING), Return(GST_STATE_CHANGE_SUCCESS)));
+	EXPECT_CALL(*g_mockGStreamer, gst_element_get_state(_, NotNull(), NotNull(), 200 * GST_MSECOND))
+		.Times(GST_ELEMENT_GET_STATE_RETRY_CNT_MAX + 1)
+		.WillRepeatedly(DoAll(SetArgPointee<1>(GST_STATE_READY), SetArgPointee<2>(GST_STATE_PAUSED), Return(GST_STATE_CHANGE_ASYNC)));
+	EXPECT_CALL(*g_mockGLib, g_usleep(_)).Times(0);
+
+	EXPECT_TRUE(mInterfaceGstPlayer->Pause(true, false));
+	EXPECT_TRUE(mPlayerContext->paused);
+}
+
 TEST_F(InterfacePlayerTests, IsCacheEmpty_SourceNull)
 {
 	int mediaType = eGST_MEDIATYPE_VIDEO;
