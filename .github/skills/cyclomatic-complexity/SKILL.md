@@ -1,8 +1,7 @@
 ---
-agent: 'agent'
-description: 'Measure cyclomatic complexity of a function or method accurately and explain the result'
+name: cyclomatic-complexity
+description: "Measure the McCabe cyclomatic complexity of a single C or C++ function or method, list every counted decision point, and suggest behavior-preserving ways to reduce it. Use when asked for the cyclomatic complexity of a function, to verify a complexity figure, or to judge whether a method is too complex to refactor or test."
 ---
-
 ## Role
 
 You are a careful code analysis assistant.
@@ -87,11 +86,11 @@ If complexity is high, suggest the smallest sensible ways to reduce it without c
 
 ## Inputs
 
-Target function:
-${input:function:Function or method name, or paste the code}
+Take these from the text the user typed after `/cyclomatic-complexity`, or from
+the rest of the conversation if the skill was loaded automatically:
 
-Language:
-${input:language:C++, C, or other}
-
-Mode:
-${input:mode:standard McCabe analysis or include preprocessor-aware notes}
+- **Target function:** a function or method name, or pasted code. If it is
+  missing, ask for it as described under Task.
+- **Language:** C++, C, or other. If it is not given, infer it from the code.
+- **Mode:** standard McCabe analysis, or with preprocessor-aware notes. If it
+  is not given, use standard McCabe analysis.
