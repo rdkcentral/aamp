@@ -30,6 +30,7 @@
 #include "MockAampMPDParseHelper.h"
 #include "MockAampConfig.h"
 #include "MockMediaStreamContext.h"
+#include "MockMediaTrack.h"
 #include "AampDRMLicManager.h"
 
 using ::testing::_;
@@ -73,6 +74,8 @@ public:
 	using StreamAbstractionAAMP_MPD::IsEmptyPeriod;
 	using StreamAbstractionAAMP_MPD::TsbReaderSleep;
 	using StreamAbstractionAAMP_MPD::AbortTsbReader;
+
+	const std::atomic<bool> *GetAbortTsbReaderFlag() const { return &abortTsbReader; }
 
 	void TestCacheEncryptedHeader(int trackIdx, const std::string& headerUrl)
 	{
@@ -213,12 +216,25 @@ TEST_F(StreamAbstractionAAMP_MPD_Test, AdvanceTsbFetchTest_DisabledTrack_NoPushF
  *        and a PushNextTsbFragment() that caches nothing. Returns the cache full state it reports.
  */
 static bool AdvanceTsbFetchWithFailedPush(TestableStreamAbstractionAAMP_MPD *mpdStream, PrivateInstanceAAMP *privateInstanceAAMP,
-										  int numFreeFragments)
+										  int numFreeFragments, bool expectWaitForInitFragmentSpace)
 {
 	const int trackIdx = eMEDIATYPE_VIDEO;
 	const int cacheSize = 4;
 	bool waitForFreeFrag = false;
 	bool bCacheFullState = true;
+
+	g_mockMediaTrack = std::make_shared<NiceMock<MockMediaTrack>>();
+	if (expectWaitForInitFragmentSpace)
+	{
+		// Bounded wait, ended by the TsbReader abort, for room for both the init and the media fragment
+		EXPECT_CALL(*g_mockMediaTrack, WaitForCachedFragmentInjected(MAX_WAIT_TIMEOUT_MS, mpdStream->GetAbortTsbReaderFlag(),
+																	 static_cast<uint32_t>(TSB_FRAGMENTS_NEEDED_WITH_INIT)))
+			.WillOnce(Return(true));
+	}
+	else
+	{
+		EXPECT_CALL(*g_mockMediaTrack, WaitForCachedFragmentInjected(_, _, _)).Times(0);
+	}
 
 	MediaStreamContext* mediaStreamContext = new MediaStreamContext((TrackType)trackIdx, nullptr, privateInstanceAAMP, GetMediaTypeName(AampMediaType(trackIdx)));
 	mediaStreamContext->profileChanged = false;
@@ -236,11 +252,13 @@ static bool AdvanceTsbFetchWithFailedPush(TestableStreamAbstractionAAMP_MPD *mpd
 	EXPECT_CALL(*g_mockTSBSessionManager, PushNextTsbFragment(mediaStreamContext, static_cast<uint32_t>(numFreeFragments))).WillOnce(Return(false));
 
 	EXPECT_FALSE(mpdStream->TestAdvanceTsbFetch(trackIdx, true, 1.0, waitForFreeFrag, bCacheFullState));
+	::testing::Mock::VerifyAndClearExpectations(g_mockMediaTrack.get());
+	g_mockMediaTrack.reset();
 	return bCacheFullState;
 }
 
 /**
- * @brief A fragment not cached with one free slot leaves the video cache marked full.
+ * @brief A fragment not cached with one free slot waits for a second slot and leaves the video cache marked full.
  *
  * A fragment that brings a new init fragment needs two slots. If AdvanceTsbFetch() reported the cache
  * as not full, the TsbReader would take the failure for the end of the TSB during fast forward and wait
@@ -248,18 +266,18 @@ static bool AdvanceTsbFetchWithFailedPush(TestableStreamAbstractionAAMP_MPD *mpd
  */
 TEST_F(StreamAbstractionAAMP_MPD_Test, AdvanceTsbFetch_NoSpaceForInitFragment_KeepsCacheFullState)
 {
-	EXPECT_TRUE(AdvanceTsbFetchWithFailedPush(mMpdStream, mPrivateInstanceAAMP, 1));
+	EXPECT_TRUE(AdvanceTsbFetchWithFailedPush(mMpdStream, mPrivateInstanceAAMP, 1, true));
 }
 
 /**
- * @brief A fragment not cached with room for init and media fragments clears the cache full state.
+ * @brief A fragment not cached with room for init and media fragments clears the cache full state without waiting.
  *
  * Nothing to read with two or more free slots is the end of the TSB (or the live edge), which the
  * TsbReader handles by waiting for new TSB content.
  */
 TEST_F(StreamAbstractionAAMP_MPD_Test, AdvanceTsbFetch_NothingToReadWithSpace_ClearsCacheFullState)
 {
-	EXPECT_FALSE(AdvanceTsbFetchWithFailedPush(mMpdStream, mPrivateInstanceAAMP, 2));
+	EXPECT_FALSE(AdvanceTsbFetchWithFailedPush(mMpdStream, mPrivateInstanceAAMP, 2, false));
 }
 
 /**
