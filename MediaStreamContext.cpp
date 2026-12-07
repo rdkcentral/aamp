@@ -29,6 +29,7 @@
 #include "AampCacheHandler.h"
 #include "AampTSBSessionManager.h"
 #include "AampMPDUtils.h"
+#include <algorithm>
 
 /**
  *  @brief Receives cached fragment and injects to sink.
@@ -248,6 +249,19 @@ bool MediaStreamContext::CacheFragmentChunk(AampMediaType actualType, const uint
 		return false;
 	}
 	bool ret = true;
+	if (aamp->IsLocalAAMPTsb() && IsFragmentCacheFull())
+	{
+		// The cache can fill mid-transfer. Bound the wait so a stalled injector cannot
+		// block this download thread, and with it the TSB write of the fragment.
+		WaitForInjectionCacheWithTsb([this]() { return aamp->DownloadsAreEnabled() && !abort; });
+	}
+	if (mLiveInjectionStalled.load())
+	{
+		// Live injection stalled with AAMP TSB enabled: the full fragment is still
+		// written to the TSB on completion, so skip the (blocking) injection cache.
+		AAMPLOG_TRACE("[%s] live injection stalled, not caching chunk", name);
+		return ret;
+	}
 	if (WaitForCachedFragmentInjected())
 	{
 		CachedFragment *cachedFragment = NULL;
@@ -813,10 +827,12 @@ void MediaStreamContext::OnFragmentDownloadSuccess(DownloadInfoPtr dlInfo)
 				CacheTsbFragment(std::move(fragmentForChunkCache));
 			}
 			SetLocalTSBInjection(false);
+			// Live injection resumes: the live-edge fragment below must be cached for injection
+			ClearLiveInjectionStalled();
 			// If all of the active media contexts are no longer injecting from TSB, update the AAMP flag
 			aamp->UpdateLocalAAMPTsbInjection();
 		}
-		else if (fragmentToTsbSessionMgr->initFragment && !IsLocalTSBInjection() && !aamp->mSinkPaused.load())
+		else if (fragmentToTsbSessionMgr->initFragment && !IsLocalTSBInjection() && !mLiveInjectionStalled.load() && !aamp->mSinkPaused.load())
 		{
 			// In chunk mode, media segments are added to the chunk cache in the SSL callback, but init segments are added here
 			if (aamp->GetLLDashChunkMode())
@@ -849,9 +865,12 @@ void MediaStreamContext::OnFragmentDownloadSuccess(DownloadInfoPtr dlInfo)
 	// Use wasUnderFlowActive (captured before the underflow-monitor notify above) to guard against a race where
 	// GStreamer's buffering(0) message re-sets mSinkPaused=true after SetBufferingState(false) has already
 	// cleared mBufUnderFlowStatus — which would otherwise cause this recovery fragment to be discarded.
+	// Likewise when live injection has stalled: the fragment is already in the AAMP TSB and the scheduled
+	// retune resumes from there, so caching it for injection would only block this download thread.
 	const bool sinkPausedWithoutUnderflow = aamp->IsSinkPausedWithoutUnderflow();
 	if (tsbSessionManager &&
-		(IsLocalTSBInjection() || (sinkPausedWithoutUnderflow && !wasUnderFlowActive)))
+		(IsLocalTSBInjection() || mLiveInjectionStalled.load() ||
+		 (sinkPausedWithoutUnderflow && !wasUnderFlowActive)))
 	{
 		AAMPLOG_TRACE("[%s] cachedFragment %p ptr %p not injecting IsLocalTSBInjection %d, sinkPausedWithoutUnderflow %d, wasUnderFlowActive %d",
 			name, cachedFragment, cachedFragment->fragment.data(), IsLocalTSBInjection(), sinkPausedWithoutUnderflow, wasUnderFlowActive);
@@ -1184,26 +1203,48 @@ bool MediaStreamContext::DownloadFragment(DownloadInfoPtr dlInfo)
 		};
 		// In low-latency mode, wait for needData/enoughData signals before
 		// downloading the next fragment. Skip this wait when injecting from
-		// the local AAMP TSB, or when paused with AAMP TSB (fragments go to
-		// the TSB only).
+		// the local AAMP TSB, when paused without underflow, or when live
+		// injection has stalled. In the latter two cases fragments go to the
+		// AAMP TSB only.
 		auto WaitForLowLatencyDashDownloads = [this, DownloadsEnabled]()
 		{
 			return DownloadsEnabled() &&
 				   !aamp->IsLocalAAMPTsbInjection() &&
 				   !aamp->IsLocalAAMPTsbPausedWithoutUnderflow() &&
+				   !mLiveInjectionStalled.load() &&
 				   aamp->GetLLDashServiceData()->lowLatencyMode &&
 				   !aamp->TrackDownloadsAreEnabled(mediaType);
 		};
 		// Wait for a free cache slot before starting the download.
 		// IsFragmentCacheFull() checks the unified fragment chunk cache usage, so
 		// this wait throttles downloads until shared cache capacity is available.
-		// Skip the wait when playing from local TSB, or when paused with AAMP TSB
-		// (fragments go to the TSB only, so need no cache slot).
-		if (IsFragmentCacheFull() && !aamp->IsLocalAAMPTsbInjection())
+		// Skip the wait when playing from local TSB
+		if (!dlInfo->isInitSegment && dlInfo->fragmentDurationSec > 0)
 		{
-			while (DownloadsEnabled() && !aamp->IsLocalAAMPTsbPausedWithoutUnderflow() && !WaitForFreeFragmentAvailable(MAX_WAIT_TIMEOUT_MS))
+			// fragmentDurationSeconds is also overwritten by init segments (duration 0)
+			mMediaFragmentDuration = dlInfo->fragmentDurationSec;
+		}
+		if (mLiveInjectionStalled.load())
+		{
+			// Fragments go to the AAMP TSB only, so need no cache slot. Live injection
+			// resumes only through the retune from the AAMP TSB, which keeps playback
+			// contiguous, so keep retrying it even if the injection cache has drained.
+			RetryStalledInjectionRetuneIfDue();
+		}
+		else if (IsFragmentCacheFull() &&
+				 !aamp->IsLocalAAMPTsbInjection() &&
+				 !aamp->IsLocalAAMPTsbPausedWithoutUnderflow())
+		{
+			if (aamp->IsLocalAAMPTsb())
 			{
-				AAMPLOG_TRACE("Waiting for free fragment");
+				WaitForInjectionCacheWithTsb(DownloadsEnabled);
+			}
+			else
+			{
+				while (DownloadsEnabled() && !WaitForFreeFragmentAvailable(MAX_WAIT_TIMEOUT_MS))
+				{
+					AAMPLOG_TRACE("Waiting for free fragment");
+				}
 			}
 		}
 		while (WaitForLowLatencyDashDownloads())
@@ -1219,4 +1260,162 @@ bool MediaStreamContext::DownloadFragment(DownloadInfoPtr dlInfo)
 	}
 
 	return retval;
+}
+
+/**
+ * @fn GetInjectionStallTimeoutMs
+ */
+double MediaStreamContext::GetInjectionStallTimeoutMs() const
+{
+	// A healthy injector frees a slot at least once per fragment duration.
+	return std::max(
+		static_cast<double>(GETCONFIGVALUE(eAAMPConfig_StallTimeoutMS)),
+		2.0 * mMediaFragmentDuration.inSeconds() * 1000.0);
+}
+
+/**
+ * @fn WaitForInjectionCacheWithTsb
+ * @param[in] downloadsEnabled - predicate: downloads still enabled
+ */
+void MediaStreamContext::WaitForInjectionCacheWithTsb(const std::function<bool()> &downloadsEnabled)
+{
+	if (mLiveInjectionStalled.load())
+	{
+		return;
+	}
+	const double stallTimeoutMs = GetInjectionStallTimeoutMs();
+	// The latch is cleared only by the retune, so without it keep waiting as before.
+	const bool retunePossible = IsStalledInjectionRetunePossible();
+	long long waitStartMs = aamp_GetCurrentTimeMS();
+	while (downloadsEnabled())
+	{
+		if (aamp->mSinkPaused.load() && !aamp->GetBufUnderFlowStatus())
+		{
+			// Paused: OnFragmentDownloadSuccess() writes to the TSB only.
+			AAMPLOG_TRACE("[%s] paused, not waiting for injection cache", name);
+			return;
+		}
+		if (WaitForFreeFragmentAvailable(MAX_WAIT_TIMEOUT_MS))
+		{
+			return;
+		}
+		const long long nowMs = aamp_GetCurrentTimeMS();
+		if ((aamp->GetState() != eSTATE_PLAYING) || (aamp->rate != AAMP_NORMAL_PLAY_RATE) ||
+			aamp->IsDiscontinuityProcessPending())
+		{
+			// Injection is not expected to progress (preparing, seeking...), or is
+			// held at a discontinuity, which CheckForDiscontinuityStall() handles.
+			waitStartMs = nowMs;
+		}
+		else if (retunePossible && ((nowMs - waitStartMs) >= stallTimeoutMs))
+		{
+			AAMPLOG_WARN("[%s] injection cache full for %lld ms while playing",
+				name, nowMs - waitStartMs);
+			DeclareLiveInjectionStalled();
+			return;
+		}
+		AAMPLOG_TRACE("Waiting for free fragment");
+	}
+}
+
+/**
+ * @fn RetryStalledInjectionRetuneIfDue
+ */
+void MediaStreamContext::RetryStalledInjectionRetuneIfDue()
+{
+	if ((aamp->GetState() != eSTATE_PLAYING) || (aamp->rate != AAMP_NORMAL_PLAY_RATE))
+	{
+		return;
+	}
+	// ScheduleRetune() can decline silently (seek or retune in progress, ...), so
+	// retry until the retune clears the latch. Once the injector drains the cache,
+	// playback underflows until the retune, so retry at once, then at least once
+	// per eAAMPConfig_StallTimeoutMS to beat the underflow stall error.
+	const long long nowMs = aamp_GetCurrentTimeMS();
+	const bool firstSeenDrained = !mStallRetuneRetriedOnDrain && !IsFragmentCacheFull();
+	if (firstSeenDrained ||
+		((nowMs - mLastStallRetuneAttemptMs.load()) >= GETCONFIGVALUE(eAAMPConfig_StallTimeoutMS)))
+	{
+		if (firstSeenDrained)
+		{
+			mStallRetuneRetriedOnDrain = true;
+		}
+		AAMPLOG_WARN("[%s] live injection still stalled, rescheduling retune", name);
+		mLastStallRetuneAttemptMs.store(nowMs);
+		(void)ScheduleStalledInjectionRetune();
+	}
+}
+
+/**
+ * @fn IsStalledInjectionRetunePossible
+ */
+bool MediaStreamContext::IsStalledInjectionRetunePossible() const
+{
+	// Mirrors the permanent conditions under which ScheduleRetune() never retunes.
+	return ISCONFIGSET(eAAMPConfig_InternalReTune) && !aamp->IsEASContent();
+}
+
+/**
+ * @fn ClearLiveInjectionStalled
+ */
+void MediaStreamContext::ClearLiveInjectionStalled()
+{
+	mLiveInjectionStalled.store(false);
+	CancelStalledInjectionRetune();
+}
+
+/**
+ * @fn DeclareLiveInjectionStalled
+ */
+void MediaStreamContext::DeclareLiveInjectionStalled()
+{
+	if (mLiveInjectionStalled.exchange(true))
+	{
+		return;
+	}
+	AAMPLOG_WARN("[%s] live injection stalled - continuing downloads to AAMP TSB only and "
+		"scheduling retune to resume from AAMP TSB", name);
+	mLastStallRetuneAttemptMs.store(aamp_GetCurrentTimeMS());
+	mStallRetuneRetriedOnDrain = false;
+	// If scheduling fails the stall stays latched, so downloads continue to the TSB
+	// only; RetryStalledInjectionRetuneIfDue() retries until a retune happens.
+	(void)ScheduleStalledInjectionRetune();
+}
+
+/**
+ * @fn ScheduleStalledInjectionRetune
+ */
+bool MediaStreamContext::ScheduleStalledInjectionRetune()
+{
+	// Asynchronous: ScheduleRetune() takes locks a tune may hold while it joins
+	// this download thread. The task argument is the player instance, so a task
+	// discarded by the scheduler leaks nothing. The retune is for the whole
+	// player, so like other pipeline-level retunes it is reported against video.
+	// Keep at most one retune queued, so that a restart of injection can cancel it.
+	CancelStalledInjectionRetune();
+	const int taskId = aamp->ScheduleAsyncTask([](void *arg) -> int {
+			static_cast<PrivateInstanceAAMP *>(arg)->ScheduleRetune(eSTALL_LIVE_INJECTION_WITH_TSB,
+				eMEDIATYPE_VIDEO);
+			return 0;
+		}, aamp, "LiveInjectionStalledRetune");
+	mStalledRetuneTaskId.store(taskId);
+	const bool scheduled = (taskId != AAMP_TASK_ID_INVALID);
+	if (!scheduled)
+	{
+		AAMPLOG_ERR("[%s] failed to schedule retune for stalled live injection", name);
+	}
+	return scheduled;
+}
+
+/**
+ * @fn CancelStalledInjectionRetune
+ */
+void MediaStreamContext::CancelStalledInjectionRetune()
+{
+	const int taskId = mStalledRetuneTaskId.exchange(AAMP_TASK_ID_INVALID);
+	// Fails harmlessly if the task has already started or completed.
+	if ((taskId != AAMP_TASK_ID_INVALID) && aamp->RemoveAsyncTask(taskId))
+	{
+		AAMPLOG_MIL("[%s] cancelled pending retune for stalled live injection", name);
+	}
 }

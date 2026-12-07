@@ -28,6 +28,10 @@
 #include "StreamAbstractionAAMP.h"
 #include "fragmentcollector_mpd.h"
 #include "SegmentIndex.h"
+#include <atomic>
+#include <functional>
+#include <memory>
+#include <mutex>
 
 /**
  * @class MediaStreamContext
@@ -304,6 +308,24 @@ public:
 	 */
 	bool DownloadFragment(DownloadInfoPtr downloadInfo);
 
+	/**
+	 * @fn IsLiveInjectionStalled
+	 * @brief Whether live-edge injection was declared stalled while AAMP TSB
+	 *        is enabled. Once set, downloaded fragments are written to the
+	 *        AAMP TSB only (not cached for injection). The latch is cleared
+	 *        only when injection restarts (see ClearLiveInjectionStalled()),
+	 *        so that playback continues contiguously from the AAMP TSB.
+	 */
+	bool IsLiveInjectionStalled() const { return mLiveInjectionStalled.load(); }
+
+	/**
+	 * @fn ClearLiveInjectionStalled
+	 * @brief Clear the live injection stalled latch. Called when injection is
+	 *        (re)started, e.g. a retune resuming from the AAMP TSB, or when the
+	 *        reader hands over from the TSB to the live edge.
+	 */
+	void ClearLiveInjectionStalled();
+
 	AampMediaType mediaType;
 	struct FragmentDescriptor fragmentDescriptor;
 	const IAdaptationSet *adaptationSet{nullptr};
@@ -355,6 +377,67 @@ private:
 	 *        thread (non-LLD DASH path only).
 	 */
 	void CacheStagingFragmentForInjection();
+
+	/**
+	 * @fn WaitForInjectionCacheWithTsb
+	 * @brief Waits for a free injection cache slot; returns early if paused
+	 *        or already stalled.
+	 *
+	 * If a retune is possible (see IsStalledInjectionRetunePossible()),
+	 * declares live injection stalled and schedules a retune after
+	 * max(eAAMPConfig_StallTimeoutMS, 2 media fragment durations) with the
+	 * cache full while PLAYING at normal rate and no discontinuity pending.
+	 *
+	 * @param[in] downloadsEnabled - predicate: downloads still enabled
+	 */
+	void WaitForInjectionCacheWithTsb(const std::function<bool()> &downloadsEnabled);
+
+	/**
+	 * @fn GetInjectionStallTimeoutMs
+	 * @brief max(eAAMPConfig_StallTimeoutMS, 2 media fragment durations).
+	 */
+	double GetInjectionStallTimeoutMs() const;
+
+	/**
+	 * @fn RetryStalledInjectionRetuneIfDue
+	 * @brief While stalled and PLAYING, reschedule the retune the first time
+	 *        the injection cache is seen drained, and otherwise once per
+	 *        eAAMPConfig_StallTimeoutMS. Download thread only.
+	 */
+	void RetryStalledInjectionRetuneIfDue();
+
+	/**
+	 * @fn IsStalledInjectionRetunePossible
+	 * @brief Whether ScheduleRetune() can ever retune this playback; if not,
+	 *        a stall is never latched because nothing could clear it.
+	 */
+	bool IsStalledInjectionRetunePossible() const;
+
+	/**
+	 * @fn DeclareLiveInjectionStalled
+	 * @brief Latch mLiveInjectionStalled and schedule an asynchronous retune.
+	 */
+	void DeclareLiveInjectionStalled();
+
+	/**
+	 * @fn ScheduleStalledInjectionRetune
+	 * @brief Schedule the asynchronous retune for a stalled live injection.
+	 * @retval true if the retune task was scheduled
+	 */
+	bool ScheduleStalledInjectionRetune();
+
+	/**
+	 * @fn CancelStalledInjectionRetune
+	 * @brief Remove the stalled-injection retune task if it is still queued,
+	 *        so that a restarted injection is not retuned again.
+	 */
+	void CancelStalledInjectionRetune();
+
+	AampTime mMediaFragmentDuration{0.0};	/**< Duration of the latest media (non-init) fragment requested; floors the stall timeout */
+	std::atomic<long long> mLastStallRetuneAttemptMs{0};	/**< Time of the last stall retune attempt */
+	bool mStallRetuneRetriedOnDrain{false};	/**< Retune retried on the first drained cache since the stall; download thread only */
+	std::atomic<int> mStalledRetuneTaskId{AAMP_TASK_ID_INVALID};	/**< Latest stalled-injection retune task; see CancelStalledInjectionRetune() */
+	std::atomic_bool mLiveInjectionStalled{false};	/**< Live injection stalled with AAMP TSB enabled; see IsLiveInjectionStalled() */
 }; // MediaStreamContext
 
 #endif /* MEDIASTREAMCONTEXT_H */

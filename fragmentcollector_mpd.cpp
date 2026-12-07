@@ -3759,14 +3759,20 @@ AAMPStatusType StreamAbstractionAAMP_MPD::InitTsbReader(TuneType tuneType)
 			seekPosition = position;
 			mFirstPTS = tsbSessionManager->GetTsbReader(PrimaryMediaType())->GetFirstPTS();
 			AAMPLOG_MIL("Updated position: %lfs, pts:%lfs", seekPosition, mFirstPTS);
-			if (aamp->IsLocalAAMPTsbInjection())
+			// Injection restarts here (e.g. retune after a stalled live injection).
+			// Within each track, SetLocalTSBInjection() is called before
+			// ClearLiveInjectionStalled() so that no download completes with
+			// the latch cleared but local TSB injection not yet set.
+			const bool localTsbInjection = aamp->IsLocalAAMPTsbInjection();
+			for (const AampMediaType mediaType : mActiveTracks.Load())
 			{
-				for (const AampMediaType mediaType : mActiveTracks.Load())
+				if (mMediaStreamContext[mediaType] != NULL)
 				{
-					if (mMediaStreamContext[mediaType] != NULL)
+					if (localTsbInjection)
 					{
 						mMediaStreamContext[mediaType]->SetLocalTSBInjection(true);
 					}
+					mMediaStreamContext[mediaType]->ClearLiveInjectionStalled();
 				}
 			}
 		}
@@ -9337,8 +9343,8 @@ void StreamAbstractionAAMP_MPD::FetchAndInjectInitialization(int trackIdx, bool 
 						std::string fragmentUrl;
 						ConstructFragmentURL(fragmentUrl, &pMediaStreamContext->fragmentDescriptor, "", aamp->mConfig);
 
-						// AAMP TSB paused: init goes to TSB only, no cache slot needed.
-						if(aamp->IsLocalAAMPTsbPausedWithoutUnderflow() || pMediaStreamContext->WaitForFreeFragmentAvailable(0))
+						// AAMP TSB paused or live injection stalled: init goes to TSB only, no cache slot needed.
+						if(aamp->IsLocalAAMPTsbPausedWithoutUnderflow() || pMediaStreamContext->IsLiveInjectionStalled() || pMediaStreamContext->WaitForFreeFragmentAvailable(0))
 						{
 							if(!nextrange.empty())
 							{
@@ -9441,8 +9447,8 @@ void StreamAbstractionAAMP_MPD::FetchAndInjectInitialization(int trackIdx, bool 
 									AAMPLOG_INFO("%s [%s]", GetMediaTypeName(pMediaStreamContext->mediaType),
 											range.c_str());
 
-									// AAMP TSB paused: init goes to TSB only, no cache slot needed.
-									if(aamp->IsLocalAAMPTsbPausedWithoutUnderflow() || pMediaStreamContext->WaitForFreeFragmentAvailable(0))
+									// AAMP TSB paused or live injection stalled: init goes to TSB only, no cache slot needed.
+									if(aamp->IsLocalAAMPTsbPausedWithoutUnderflow() || pMediaStreamContext->IsLiveInjectionStalled() || pMediaStreamContext->WaitForFreeFragmentAvailable(0))
 									{
 										if(nextsegurl != NULL && (mIsFogTSB != true))
 										{
