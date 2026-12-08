@@ -93,11 +93,11 @@ void AampTsbReader::AbortCheckForWaitIfReaderDone()
 
 bool AampTsbReader::IsEos()
 {
-	bool mEosReached = false;
-
+	// The global mock, when installed, answers for every reader. Otherwise each
+	// reader reports its own state so tests can put readers at different EOS states.
 	if (g_mockTSBReader)
 	{
-		mEosReached = g_mockTSBReader->IsEos();
+		return g_mockTSBReader->IsEos();
 	}
 
 	return mEosReached;
