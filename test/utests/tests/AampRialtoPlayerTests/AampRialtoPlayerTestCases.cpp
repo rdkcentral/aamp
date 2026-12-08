@@ -3904,6 +3904,70 @@ TEST_F(AampRialtoPlayerTest,
 	EXPECT_TRUE(result);
 }
 
+/**
+ * @test When Discontinuity() arms the deferred position window and nothing
+ *       else is unresolved (Configure()'s own arm already closed by the first
+ *       sample), the previous period is still playing, so
+ *       GetPositionMilliseconds() must keep querying the pipeline instead of
+ *       reporting 0 until the deferred Flush().
+ */
+TEST_F(AampRialtoPlayerTest,
+	GetPositionMilliseconds_DiscontinuityOnlyPending_QueriesPipeline)
+{
+	Configure(FORMAT_INVALID, FORMAT_ISO_BMFF);
+	m_player->SetStreamCaps(eMEDIATYPE_AUDIO, MakeAudioAacCodecInfo());
+
+	EXPECT_CALL(*m_mockPipelinePtr, setPosition(_)).WillOnce(Return(false));
+	EXPECT_CALL(*m_mockSources[eMEDIATYPE_AUDIO],
+		processDataFragment(_, _, /*fpts=*/1.0, _, _, _))
+		.WillOnce(Return(true));
+	std::vector<uint8_t> firstBuffer = {0x01, 0x02, 0x03, 0x04};
+	ASSERT_TRUE(m_player->SendCopy(eMEDIATYPE_AUDIO, std::move(firstBuffer),
+		/*fpts=*/1.0, /*fdts=*/1.0, /*fDuration=*/0.1));
+	testing::Mock::VerifyAndClearExpectations(m_mockPipelinePtr);
+	testing::Mock::VerifyAndClearExpectations(m_mockSources[eMEDIATYPE_AUDIO]);
+
+	ON_CALL(*m_mockSources[eMEDIATYPE_AUDIO], firstPtsMs())
+		.WillByDefault(Return(0));
+	ON_CALL(*g_mockAampConfig, IsConfigSet(eAAMPConfig_EnablePTSReStamp))
+		.WillByDefault(Return(true));
+	ON_CALL(*g_mockPrivateInstanceAAMP, ReconfigureForElementaryStreamUpdate())
+		.WillByDefault(Return(false));
+	ON_CALL(*g_mockPrivateInstanceAAMP, WillFlushOnDiscontinuity())
+		.WillByDefault(Return(false));
+	ASSERT_TRUE(m_player->Discontinuity(eMEDIATYPE_AUDIO));
+
+	EXPECT_CALL(*m_mockPipelinePtr, getPosition(_))
+		.WillOnce(DoAll(SetArgReferee<0>(100'000'000'000LL), Return(true)));
+	EXPECT_GT(m_player->GetPositionMilliseconds(), 0LL);
+}
+
+/**
+ * @test A Discontinuity() arriving while Configure()'s position is still
+ *       unresolved must not make the position queryable: the segment-start
+ *       baseline is not authoritative yet, so GetPositionMilliseconds() must
+ *       keep reporting 0 without querying the pipeline.
+ */
+TEST_F(AampRialtoPlayerTest,
+	GetPositionMilliseconds_DiscontinuityWhileConfigurePending_ReportsZero)
+{
+	Configure(FORMAT_INVALID, FORMAT_ISO_BMFF);
+	m_player->SetStreamCaps(eMEDIATYPE_AUDIO, MakeAudioAacCodecInfo());
+
+	ON_CALL(*m_mockSources[eMEDIATYPE_AUDIO], firstPtsMs())
+		.WillByDefault(Return(0));
+	ON_CALL(*g_mockAampConfig, IsConfigSet(eAAMPConfig_EnablePTSReStamp))
+		.WillByDefault(Return(true));
+	ON_CALL(*g_mockPrivateInstanceAAMP, ReconfigureForElementaryStreamUpdate())
+		.WillByDefault(Return(false));
+	ON_CALL(*g_mockPrivateInstanceAAMP, WillFlushOnDiscontinuity())
+		.WillByDefault(Return(false));
+	ASSERT_TRUE(m_player->Discontinuity(eMEDIATYPE_AUDIO));
+
+	EXPECT_CALL(*m_mockPipelinePtr, getPosition(_)).Times(0);
+	EXPECT_EQ(m_player->GetPositionMilliseconds(), 0LL);
+}
+
 // ===========================================================================
 // SendSample — per-sample injection via external demuxer path
 // ===========================================================================
