@@ -6119,12 +6119,17 @@ std::vector<AudioTrackInfo> &ac4Tracks, std::string &audioTrackIndex)
 			}
 
 			auto role = adaptationSet->GetRole();
+			bool isAlternateRole = false;
 			for (unsigned iRole = 0; iRole < role.size(); iRole++)
 			{
 				auto rendition = role.at(iRole);
 				if (rendition->GetSchemeIdUri().find("urn:mpeg:dash:role:2011") != std::string::npos)
 				{
 					const auto& trackRendition = rendition->GetValue();
+					if (trackRendition == "alternate")
+					{
+						isAlternateRole = true;
+					}
 					if (!aamp->preferredRenditionString.empty())
 					{
 						if (aamp->preferredRenditionString.compare(trackRendition) == 0)
@@ -6277,6 +6282,28 @@ std::vector<AudioTrackInfo> &ac4Tracks, std::string &audioTrackIndex)
 				score += ac4SelectedScore;
 				//KC
 				//PrasePreselection and found language match and add points for language role match type match
+			}
+			/**
+			 * An audio description track (Accessibility "description", or role "alternate" in
+			 * urn:mpeg:dash:role:2011) has the same language and role (e.g. "dub") as the normal track.
+			 * Unless the application asks for it, lower its score so that it does not win only because
+			 * it is listed first in the manifest.
+			 */
+			bool isAudioDescription = isAlternateRole;
+			for( auto iter : adaptationSet->GetAccessibility() )
+			{
+				if ((iter->GetSchemeIdUri().find("urn:mpeg:dash:role:2011") != std::string::npos) && (iter->GetValue() == "description"))
+				{
+					isAudioDescription = true;
+				}
+			}
+			bool isAudioDescriptionRequested = (aamp->preferredRenditionString.find("alternate") != std::string::npos) ||
+				(aamp->preferredTypeString.find("description") != std::string::npos) ||
+				(!aamp->preferredAudioAccessibilityNode.getSchemeId().empty() && (accessibilityNode == aamp->preferredAudioAccessibilityNode));
+			if (isAudioDescription && !isAudioDescriptionRequested)
+			{
+				score = (score > AAMP_AD_PENALTY_SCORE) ? (score - AAMP_AD_PENALTY_SCORE) : 0;
+				AAMPLOG_INFO("track#%d is audio description and not requested, score lowered", iAdaptationSet);
 			}
 			if (disabled || (audioRepresentationIndex < 0))
 			{
