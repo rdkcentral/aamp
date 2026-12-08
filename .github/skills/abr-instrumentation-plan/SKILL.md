@@ -1,8 +1,7 @@
 ---
-description: Design assertions and log events to make ABR spec compliance auditable at runtime
-agent: agent
+name: abr-instrumentation-plan
+description: "Design assertions and structured log events that make every MUST/MUST NOT rule of the ABR spec auditable at runtime, including an event schema and example log lines. Use when planning ABR logging or assertions, or when a compliance check came back Not determinable because logs lack the needed data."
 ---
-
 You are designing assertions and instrumentation to make ABR spec compliance auditable.
 Every MUST/MUST NOT rule should be detectable from logs or assertions.
 Be precise about required event fields. Do not propose redesigns.
