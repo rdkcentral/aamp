@@ -454,6 +454,22 @@ protected:
 		client->notifyPlaybackError(sourceId, error);
 	}
 
+	/// Post Rialto video/audio data notifications via the captured client.
+	void PostMediaData(firebolt::rialto::MediaSourceType type, bool hasData)
+	{
+		auto client = m_capturedClient.lock();
+		ASSERT_NE(client, nullptr)
+			<< "Configure() must be called before PostMediaData";
+		if (type == firebolt::rialto::MediaSourceType::VIDEO)
+		{
+			client->notifyVideoData(hasData);
+		}
+		else
+		{
+			client->notifyAudioData(hasData);
+		}
+	}
+
 	/// Call Configure() with specific formats.
 	/// Recreate m_mockPipeline with fresh default behaviours.
 	/// Must be called before every player Configure() so the factory lambda
@@ -4421,6 +4437,111 @@ TEST_F(AampRialtoPlayerTest,
 
 	PostPlaybackError(/*sourceId=*/0,
 		firebolt::rialto::PlaybackError::OUTPUT_PROTECTION);
+}
+
+// Rialto PlaybackError::OUTPUT_RESTRICTED (value 3) — spelled as a cast so
+// the test builds against Rialto headers that predate the enum value.
+static constexpr auto kOutputRestricted =
+	static_cast<firebolt::rialto::PlaybackError>(3);
+
+TEST_F(AampRialtoPlayerTest,
+	OnPlaybackError_OutputRestricted_IsNonFatalAndDoesNotRetune)
+{
+	// HDCP loss must not surface as an error: AAMP keeps the session and
+	// waits for recovery, as it does on the Rialto sink path.
+	Configure();
+
+	EXPECT_CALL(m_mockNotifiable, NotifyPlaybackError(_, _, _)).Times(0);
+	EXPECT_CALL(m_mockNotifiable, NotifyOutputProtectionRecovered()).Times(0);
+
+	PostPlaybackError(/*sourceId=*/0, kOutputRestricted);
+}
+
+TEST_F(AampRialtoPlayerTest,
+	OutputRestricted_ThenVideoDataAvailable_SchedulesRetune)
+{
+	Configure();
+
+	EXPECT_CALL(m_mockNotifiable, NotifyPlaybackError(_, _, _)).Times(0);
+	EXPECT_CALL(m_mockNotifiable, NotifyOutputProtectionRecovered()).Times(1);
+
+	PostPlaybackError(/*sourceId=*/0, kOutputRestricted);
+	PostMediaData(firebolt::rialto::MediaSourceType::VIDEO, true);
+}
+
+TEST_F(AampRialtoPlayerTest,
+	OutputRestricted_ThenAudioDataAvailable_SchedulesRetune)
+{
+	Configure();
+
+	EXPECT_CALL(m_mockNotifiable, NotifyOutputProtectionRecovered()).Times(1);
+
+	PostPlaybackError(/*sourceId=*/1, kOutputRestricted);
+	PostMediaData(firebolt::rialto::MediaSourceType::AUDIO, true);
+}
+
+TEST_F(AampRialtoPlayerTest,
+	OutputRestricted_RecoveryOnBothSources_RetunesOnce)
+{
+	// Audio and video decryptors each report recovery; one retune is enough.
+	Configure();
+
+	EXPECT_CALL(m_mockNotifiable, NotifyOutputProtectionRecovered()).Times(1);
+
+	PostPlaybackError(/*sourceId=*/0, kOutputRestricted);
+	PostPlaybackError(/*sourceId=*/1, kOutputRestricted);
+	PostMediaData(firebolt::rialto::MediaSourceType::VIDEO, true);
+	PostMediaData(firebolt::rialto::MediaSourceType::AUDIO, true);
+}
+
+TEST_F(AampRialtoPlayerTest,
+	OutputRestricted_RetunesAgainForNextRestriction)
+{
+	Configure();
+
+	EXPECT_CALL(m_mockNotifiable, NotifyOutputProtectionRecovered()).Times(2);
+
+	PostPlaybackError(/*sourceId=*/0, kOutputRestricted);
+	PostMediaData(firebolt::rialto::MediaSourceType::VIDEO, true);
+	PostPlaybackError(/*sourceId=*/0, kOutputRestricted);
+	PostMediaData(firebolt::rialto::MediaSourceType::VIDEO, true);
+}
+
+TEST_F(AampRialtoPlayerTest,
+	MediaDataAvailable_WithoutRestriction_DoesNotRetune)
+{
+	Configure();
+
+	EXPECT_CALL(m_mockNotifiable, NotifyOutputProtectionRecovered()).Times(0);
+
+	PostMediaData(firebolt::rialto::MediaSourceType::VIDEO, true);
+	PostMediaData(firebolt::rialto::MediaSourceType::AUDIO, true);
+}
+
+TEST_F(AampRialtoPlayerTest,
+	OutputRestricted_MediaDataNotAvailable_DoesNotRetune)
+{
+	Configure();
+
+	EXPECT_CALL(m_mockNotifiable, NotifyOutputProtectionRecovered()).Times(0);
+
+	PostPlaybackError(/*sourceId=*/0, kOutputRestricted);
+	PostMediaData(firebolt::rialto::MediaSourceType::VIDEO, false);
+}
+
+TEST_F(AampRialtoPlayerTest,
+	OutputRestricted_ThenLegacyOutputProtection_RetunesOnce)
+{
+	// An older server reports recovery as OUTPUT_PROTECTION; a later data
+	// notification must not retune a second time.
+	Configure();
+
+	EXPECT_CALL(m_mockNotifiable, NotifyOutputProtectionRecovered()).Times(1);
+
+	PostPlaybackError(/*sourceId=*/0, kOutputRestricted);
+	PostPlaybackError(/*sourceId=*/0,
+		firebolt::rialto::PlaybackError::OUTPUT_PROTECTION);
+	PostMediaData(firebolt::rialto::MediaSourceType::VIDEO, true);
 }
 
 TEST_F(AampRialtoPlayerTest,
