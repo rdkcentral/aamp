@@ -27,6 +27,9 @@
 #include <memory>
 #include <thread>
 #include <mutex>
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
 #include "priv_aamp.h"
 #include "AampConfig.h"
 #include "AampUtils.h"
@@ -296,18 +299,23 @@ TEST_F(AdManagerMPDTests, InsertToPeriodMapTest)
  *
  * This test case verifies that the `PrunePeriodMaps` function correctly removes ad breaks and periods
  * that are not present in the provided list of new period IDs.
- * This test case also verifies that the `ClearMaps` function correctly removes all ad breaks and periods
  *
  * @note This test case is part of the AdManagerMPDTests fixture.
  */
 TEST_F(AdManagerMPDTests, PrunePeriodMapsTest)
 {
-  // Add some ad breaks and periods to the period maps
-  mPrivateCDAIObjectMPD->mAdBreaks = {
-    {"testPeriodId1", AdBreakObject()},
-    {"testPeriodId2", AdBreakObject()},
-    {"testPeriodId3", AdBreakObject()}
-  };
+  // Add some ad breaks, each owning an ad with its own MPD, and periods to the period maps
+  std::map<std::string, std::weak_ptr<MPD>> adMpds;
+  for (const std::string id : {"testPeriodId1", "testPeriodId2", "testPeriodId3"})
+  {
+    auto adMpd = std::make_shared<MPD>();
+    adMpds[id] = adMpd;
+    AdBreakObject adBreak;
+    adBreak.ads = std::make_shared<std::vector<AdNode>>();
+    adBreak.ads->emplace_back(false, false, true, "ad" + id, "http://ad/" + id,
+                              1000, "", 0, adMpd);
+    mPrivateCDAIObjectMPD->mAdBreaks.emplace(id, std::move(adBreak));
+  }
   mPrivateCDAIObjectMPD->mPeriodMap = {
     {"testPeriodId1", Period2AdData()},
     {"testPeriodId2", Period2AdData()},
@@ -331,10 +339,108 @@ TEST_F(AdManagerMPDTests, PrunePeriodMapsTest)
   EXPECT_FALSE(mPrivateCDAIObjectMPD->isAdBreakObjectExist("testPeriodId1"));
   EXPECT_FALSE(mPrivateCDAIObjectMPD->isPeriodExist("testPeriodId1"));
 
-  // Call the function to test
-  mPrivateCDAIObjectMPD->ClearMaps();
-  EXPECT_EQ(mPrivateCDAIObjectMPD->mAdBreaks.size(), 0);
-  EXPECT_EQ(mPrivateCDAIObjectMPD->mPeriodMap.size(), 0);
+  // The MPD of the pruned ad break is freed; the retained ones stay alive
+  EXPECT_TRUE(adMpds["testPeriodId1"].expired());
+  EXPECT_FALSE(adMpds["testPeriodId2"].expired());
+  EXPECT_FALSE(adMpds["testPeriodId3"].expired());
+}
+
+/**
+ * @brief PrunePeriodMaps drops an ad break that mCurAds still references.
+ *
+ * mCurAds shares the ads vector of the break (see mCurAds = abObj.ads), so the
+ * ad MPD must stay alive after the break is erased, until mCurAds is released.
+ *
+ * @note This test case is part of the AdManagerMPDTests fixture.
+ */
+TEST_F(AdManagerMPDTests, PrunePeriodMapsKeepsMpdAliveWhileCurAdsHoldsBreakTest)
+{
+  auto adMpd = std::make_shared<MPD>();
+  std::weak_ptr<MPD> weakMpd = adMpd;
+
+  AdBreakObject adBreak;
+  adBreak.ads = std::make_shared<std::vector<AdNode>>();
+  adBreak.ads->emplace_back(false, false, true, "ad1", "http://ad/1",
+                            1000, "", 0, std::move(adMpd));
+  mPrivateCDAIObjectMPD->mAdBreaks.emplace("testPeriodId1", std::move(adBreak));
+  mPrivateCDAIObjectMPD->mPeriodMap = {{"testPeriodId1", Period2AdData()}};
+
+  // Same sharing as the playback path: mCurAds points at the break's ads, but
+  // mCurPlayingBreakId does not protect the break from pruning
+  mPrivateCDAIObjectMPD->mCurAds =
+      mPrivateCDAIObjectMPD->mAdBreaks["testPeriodId1"].ads;
+  mPrivateCDAIObjectMPD->mCurPlayingBreakId.clear();
+
+  std::vector<std::string> newPeriodIds = {"testPeriodId2"};
+  mPrivateCDAIObjectMPD->PrunePeriodMaps(newPeriodIds);
+
+  EXPECT_FALSE(mPrivateCDAIObjectMPD->isAdBreakObjectExist("testPeriodId1"));
+  EXPECT_FALSE(mPrivateCDAIObjectMPD->isPeriodExist("testPeriodId1"));
+
+  // The break is gone, but the MPD is still usable through mCurAds
+  ASSERT_NE(mPrivateCDAIObjectMPD->mCurAds, nullptr);
+  ASSERT_EQ(mPrivateCDAIObjectMPD->mCurAds->size(), 1);
+  EXPECT_FALSE(weakMpd.expired());
+  EXPECT_EQ(mPrivateCDAIObjectMPD->mCurAds->at(0).mpd, weakMpd.lock());
+
+  // Releasing the last reference frees the MPD
+  mPrivateCDAIObjectMPD->mCurAds = nullptr;
+  EXPECT_TRUE(weakMpd.expired());
+}
+
+/**
+ * @brief FulFillAdObject must not leak the downloaded ad MPD when no AdNode matches.
+ *
+ * The ad break exists and is not empty, but none of its nodes has the fulfilled
+ * ad id, so nothing takes ownership of the downloaded MPD and FulFillAdObject
+ * has to release it. The ad nodes must stay untouched. Where glibc can report
+ * heap usage, the test also checks the heap does not grow with each call.
+ */
+TEST_F(AdManagerMPDTests, FulFillAdObject_NoMatchingNodeReleasesMpd)
+{
+  const std::string periodId = "testPeriodId";
+  const std::string otherAdId = "otherAdId";
+  const std::string fulfilledAdId = "unknownAdId";
+  const std::string url = TEST_AD_MANIFEST_URL;
+  mManifest = kSharedTenSecondAdManifest;
+
+  EXPECT_CALL(*g_mockPrivateInstanceAAMP, GetFile(_, _, _, _, _, _, _, _, _, _, _, _, _, _, _))
+      .WillRepeatedly(WithArgs<0, 2, 3, 4>(Invoke(this, &AdManagerMPDTests::GetManifest)));
+  EXPECT_CALL(*g_mockPrivateInstanceAAMP, SendAdResolvedEvent(fulfilledAdId, false, _, _, eCDAI_ERROR_UNKNOWN))
+      .WillRepeatedly(Return());
+
+  mPrivateCDAIObjectMPD->SetAlternateContents(periodId, "", "", 0, 10000);
+  auto &ads = mPrivateCDAIObjectMPD->mAdBreaks[periodId].ads;
+  ads->emplace_back(false, false, false, otherAdId, "http://host/other.mpd", 0, "", 0, nullptr);
+  mPrivateCDAIObjectMPD->mAdFulfillObj = AdFulfillObj(periodId, fulfilledAdId, url);
+
+  auto fulfil = [&]
+  {
+    EXPECT_TRUE(mPrivateCDAIObjectMPD->FulFillAdObject());
+  };
+
+  // Warm up so one-off allocations are not counted as growth
+  fulfil();
+
+#if defined(__GLIBC__) && __GLIBC_PREREQ(2, 33)
+  const size_t before = mallinfo2().uordblks;
+#endif
+  constexpr int kIterations = 200;
+  for (int i = 0; i < kIterations; i++)
+  {
+    fulfil();
+  }
+#if defined(__GLIBC__) && __GLIBC_PREREQ(2, 33)
+  const size_t growth = mallinfo2().uordblks - before;
+  // A leaked MPD is several KB, so a leak would be well over 1 MB in total
+  EXPECT_LT(growth, 256u * 1024u) << "Heap grew by " << growth << " bytes over " << kIterations << " calls";
+#endif
+
+  ASSERT_EQ(ads->size(), 1);
+  EXPECT_EQ(ads->at(0).adId, otherAdId);
+  EXPECT_EQ(ads->at(0).mpd, nullptr);
+  EXPECT_FALSE(ads->at(0).resolved);
+  EXPECT_FALSE(ads->at(0).invalid);
 }
 
 /**
@@ -2046,6 +2152,36 @@ TEST_F(AdManagerMPDTests, CheckForAdTerminateTests_1)
   // mCurAdIdx is present in mCurAds, should return false when offset -ve
   ret = mPrivateCDAIObjectMPD->CheckForAdTerminate(-1);
   EXPECT_EQ(ret, false);
+}
+
+/**
+ * @brief Destroying the CDAI object must release every MPD reference it holds,
+ * both from the ad break and from mCurAds, so an MPD is not leaked.
+ */
+TEST_F(AdManagerMPDTests, DestroyReleasesAdMPD)
+{
+  std::weak_ptr<MPD> weakMpd;
+  {
+    auto adMpd = std::make_shared<MPD>();
+    weakMpd = adMpd;
+
+    AdBreakObject abObj;
+    abObj.ads = std::make_shared<std::vector<AdNode>>();
+    abObj.ads->emplace_back(false, false, true, "adId1", "url", 10000, "testPeriodId0", 0, adMpd);
+    mPrivateCDAIObjectMPD->mCurAds = abObj.ads;
+    mPrivateCDAIObjectMPD->mAdBreaks.emplace("testPeriodId0", std::move(abObj));
+
+    // The ad break vector's node and the test's local both own the MPD
+    EXPECT_FALSE(weakMpd.expired());
+  }
+  // Only the CDAI object's references remain
+  ASSERT_FALSE(weakMpd.expired());
+
+  delete mCdaiObj;
+  mCdaiObj = nullptr;
+  mPrivateCDAIObjectMPD = nullptr;
+
+  EXPECT_TRUE(weakMpd.expired());
 }
 
 /**
@@ -5478,14 +5614,14 @@ TEST_F(AdManagerMPDTests, GetAdMPD_RedirectPropagation)
 {
   const char *manifest = kSharedTenSecondAdManifest;
   mManifest = manifest;
-  
+
   const std::string originUrl = "http://origin.example.com/ad/manifest.mpd";
   const std::string cdnUrl = "http://cdn.example.com/ad/manifest.mpd";
-  
+
   // Mock GetFile to simulate a 302 redirect by returning a different effective URL
   // We use a more permissive matcher to catch all GetFile calls since GetAdMPD makes multiple calls
   EXPECT_CALL(*g_mockPrivateInstanceAAMP, GetFile(_, _, _, _, _, _, _, _, _, _, _, _, _, _, _))
-      .WillRepeatedly(WithArgs<0, 2, 3, 4>(Invoke([this, originUrl, cdnUrl](std::string remoteUrl, std::vector<uint8_t> &buffer, 
+      .WillRepeatedly(WithArgs<0, 2, 3, 4>(Invoke([this, originUrl, cdnUrl](std::string remoteUrl, std::vector<uint8_t> &buffer,
                                                        std::string& effectiveUrl, int& httpError) {
         // For the manifest URL, simulate redirect
         if (remoteUrl == originUrl) {
@@ -5500,28 +5636,22 @@ TEST_F(AdManagerMPDTests, GetAdMPD_RedirectPropagation)
         httpError = 200;
         return true;
       })));
-  
+
   std::string manifestUrl = originUrl;
   bool finalManifest = false;
   int http_error = 0;
   double downloadTime = 0.0;
   AAMPCDAIError errorCode = eCDAI_ERROR_NONE;
-  
+
   // Call GetAdMPD with the origin URL
-  MPD* adMpd = mPrivateCDAIObjectMPD->GetAdMPD(manifestUrl, finalManifest, http_error, downloadTime, errorCode, false);
-  
+  std::shared_ptr<MPD> adMpd = mPrivateCDAIObjectMPD->GetAdMPD(manifestUrl, finalManifest, http_error, downloadTime, errorCode, false);
+
   // Verify that the manifestUrl parameter was updated to the effective URL
-  EXPECT_EQ(manifestUrl, cdnUrl) 
+  EXPECT_EQ(manifestUrl, cdnUrl)
       << "GetAdMPD must propagate effective URL back to manifestUrl parameter after 302 redirect";
-  
+
   // Verify that the MPD was successfully parsed
   EXPECT_NE(adMpd, nullptr) << "GetAdMPD should return valid MPD after redirect";
-  
-  // Clean up
-  if (adMpd)
-  {
-    delete adMpd;
-  }
 }
 
 /**
@@ -5755,8 +5885,7 @@ TEST_F(AdManagerMPDTests, GetAdMPD_ConcurrentDownloadsAreSerialised)
     int http_error = 0;
     double downloadTime = 0.0;
     AAMPCDAIError errorCode = eCDAI_ERROR_NONE;
-    MPD *mpd = mPrivateCDAIObjectMPD->GetAdMPD(url, finalManifest, http_error, downloadTime, errorCode, false);
-    delete mpd;
+    mPrivateCDAIObjectMPD->GetAdMPD(url, finalManifest, http_error, downloadTime, errorCode, false);
   };
 
   std::future<void> first;
