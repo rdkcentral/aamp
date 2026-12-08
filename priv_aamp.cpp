@@ -6057,6 +6057,7 @@ void PrivateInstanceAAMP::TeardownStream(bool newTune, bool disableDownloads)
 	{
 		std::lock_guard<std::mutex> lock(mAdEventQMtx);
 		std::swap( mAdEventsQ, emptyEvQ );
+		mLastQueuedAdEndTargetMs = 0;
 	}
 	{
 		CDAIObjectMPD *cdaiMpd = dynamic_cast<CDAIObjectMPD *>(mCdaiObject);
@@ -10943,6 +10944,23 @@ void PrivateInstanceAAMP::DeliverAdEvents(bool immediate, double position)
 }
 
 /**
+ * @brief Keep a START target from preceding the END queued before it
+ */
+void PrivateInstanceAAMP::AlignAdEventTarget(bool isStart, bool isEnd, uint64_t &absolutePositionMs)
+{
+	if (isStart && absolutePositionMs < mLastQueuedAdEndTargetMs)
+	{
+		AAMPLOG_WARN("[CDAI] Aligning Ad START target original=%" PRIu64 "ms aligned=%" PRIu64 "ms",
+			absolutePositionMs, mLastQueuedAdEndTargetMs);
+		absolutePositionMs = mLastQueuedAdEndTargetMs;
+	}
+	else if (isEnd)
+	{
+		mLastQueuedAdEndTargetMs = absolutePositionMs;
+	}
+}
+
+/**
  * @brief Send Ad reservation event
  */
 void PrivateInstanceAAMP::SendAdReservationEvent(AAMPEventType type, const std::string &adBreakId, uint64_t position, uint64_t absolutePositionMs, bool immediate, const std::string &reason)
@@ -10951,18 +10969,17 @@ void PrivateInstanceAAMP::SendAdReservationEvent(AAMPEventType type, const std::
 	{
 		AAMPLOG_INFO("PrivateInstanceAAMP: [CDAI] Pushed [%s] of adBreakId[%s] to Queue.", ADEVENT2STRING(type), adBreakId.c_str());
 
-		AdReservationEventPtr e = std::make_shared<AdReservationEvent>(type, adBreakId, position, absolutePositionMs, GetSessionId(), reason);
-
+		AdReservationEventPtr e;
 		{
-			{
-				std::lock_guard<std::mutex> lock(mAdEventQMtx);
-				mAdEventsQ.push(e);
-			}
-			if(immediate)
-			{
-				//dispatch all ad events now
-				DeliverAdEvents(true);
-			}
+			std::lock_guard<std::mutex> lock(mAdEventQMtx);
+			AlignAdEventTarget(AAMP_EVENT_AD_RESERVATION_START == type, AAMP_EVENT_AD_RESERVATION_END == type, absolutePositionMs);
+			e = std::make_shared<AdReservationEvent>(type, adBreakId, position, absolutePositionMs, GetSessionId(), reason);
+			mAdEventsQ.push(e);
+		}
+		if(immediate)
+		{
+			//dispatch all ad events now
+			DeliverAdEvents(true);
 		}
 	}
 }
@@ -10976,18 +10993,17 @@ void PrivateInstanceAAMP::SendAdPlacementEvent(AAMPEventType type, const std::st
 	{
 		AAMPLOG_INFO("PrivateInstanceAAMP: [CDAI] Pushed [%s] of adId[%s] to Queue.", ADEVENT2STRING(type), adId.c_str());
 
-		AdPlacementEventPtr e = std::make_shared<AdPlacementEvent>(type, adId, position, absolutePositionMs, GetSessionId(), adOffset * 1000 /*MS*/, adDuration, error_code);
-
+		AdPlacementEventPtr e;
 		{
-			{
-				std::lock_guard<std::mutex> lock(mAdEventQMtx);
-				mAdEventsQ.push(e);
-			}
-			if(immediate)
-			{
-				//dispatch all ad events now
-				DeliverAdEvents(true);
-			}
+			std::lock_guard<std::mutex> lock(mAdEventQMtx);
+			AlignAdEventTarget(AAMP_EVENT_AD_PLACEMENT_START == type, AAMP_EVENT_AD_PLACEMENT_START != type, absolutePositionMs);
+			e = std::make_shared<AdPlacementEvent>(type, adId, position, absolutePositionMs, GetSessionId(), adOffset * 1000 /*MS*/, adDuration, error_code);
+			mAdEventsQ.push(e);
+		}
+		if(immediate)
+		{
+			//dispatch all ad events now
+			DeliverAdEvents(true);
 		}
 	}
 }

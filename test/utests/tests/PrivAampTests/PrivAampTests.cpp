@@ -295,6 +295,26 @@ public:
 		 DeliverAdEvents(true);
 	}
 
+	std::vector<uint64_t> queuedAdTargets()
+	{
+		std::vector<uint64_t> targets;
+		auto q = mAdEventsQ;
+		while (!q.empty())
+		{
+			auto e = q.front();
+			q.pop();
+			if (auto p = std::dynamic_pointer_cast<AdPlacementEvent>(e))
+			{
+				targets.push_back(p->getAbsolutePositionMs());
+			}
+			else if (auto r = std::dynamic_pointer_cast<AdReservationEvent>(e))
+			{
+				targets.push_back(r->getAbsolutePositionMs());
+			}
+		}
+		return targets;
+	}
+
 	bool callDiscontinuitySeenInAllTracks()
 	{
 	 return DiscontinuitySeenInAllTracks();
@@ -887,6 +907,15 @@ TEST_F(PrivAampPrivTests,DeliverAdEventsTest_3)
 {
 	AAMPEventObject event(AAMP_EVENT_AD_PLACEMENT_END, session_id);
 	testp_aamp->callDeliverAdEvents(true);
+}
+
+TEST_F(PrivAampPrivTests,AdStartTargetAlignedToPreviousEnd)
+{
+	testp_aamp->SendAdReservationEvent(AAMP_EVENT_AD_RESERVATION_END, "break1", 0, 100016);
+	testp_aamp->SendAdPlacementEvent(AAMP_EVENT_AD_PLACEMENT_START, "ad2", 0, 100000, 0, 10000);
+	testp_aamp->SendAdPlacementEvent(AAMP_EVENT_AD_PLACEMENT_END, "ad2", 10000, 110000, 0, 10000);
+	testp_aamp->SendAdPlacementEvent(AAMP_EVENT_AD_PLACEMENT_START, "ad3", 0, 120000, 0, 10000);
+	EXPECT_EQ(testp_aamp->queuedAdTargets(), (std::vector<uint64_t>{100016, 100016, 110000, 120000}));
 }
 
 TEST_F(PrivAampPrivTests,DiscontinuitySeenInAllTracksTest1)
