@@ -1006,10 +1006,10 @@ public:
 	std::queue<AAMPEventPtr> mAdEventsQ;   		/**< A Queue of Ad events */
 	std::mutex mAdEventQMtx;            		/**< Add events' queue protector */
 	bool mInitSuccess;				/**< TODO: Need to replace with player state */
-	StreamOutputFormat mVideoFormat;
-	StreamOutputFormat mAudioFormat;
-	StreamOutputFormat mPreviousAudioType; 		/**< Previous selected audio output format */
-	StreamOutputFormat mSubtitleFormat{FORMAT_UNKNOWN};
+	std::atomic<StreamOutputFormat> mVideoFormat;
+	std::atomic<StreamOutputFormat> mAudioFormat;
+	StreamOutputFormat mPreviousAudioType; 		/**< Used to maintain previous audio type of HLS playback */
+	std::atomic<StreamOutputFormat> mSubtitleFormat{FORMAT_UNKNOWN};
 	std::condition_variable_any mDownloadsDisabled;
 	bool mDownloadsEnabled;
 	std::map<AampMediaType, bool> mMediaDownloadsEnabled; /* Used to enable/Disable individual mediaType downloads */
@@ -4641,7 +4641,7 @@ protected:
 	bool mbTrackDownloadsBlocked[AAMP_TRACK_COUNT];
 	DrmHelperPtr mCurrentDrm;
 	int  mPersistedProfileIndex;
-	bool mProcessingDiscontinuity[AAMP_TRACK_COUNT];
+	std::atomic<bool> mProcessingDiscontinuity[AAMP_TRACK_COUNT];
 	bool mIsDiscontinuityIgnored[AAMP_TRACK_COUNT];
 	bool mDiscontinuityTuneOperationInProgress;
 	ContentType mContentType;
