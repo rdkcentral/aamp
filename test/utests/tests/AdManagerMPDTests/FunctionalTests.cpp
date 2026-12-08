@@ -301,12 +301,18 @@ TEST_F(AdManagerMPDTests, InsertToPeriodMapTest)
  */
 TEST_F(AdManagerMPDTests, PrunePeriodMapsTest)
 {
-  // Add some ad breaks and periods to the period maps
-  mPrivateCDAIObjectMPD->mAdBreaks = {
-    {"testPeriodId1", AdBreakObject()},
-    {"testPeriodId2", AdBreakObject()},
-    {"testPeriodId3", AdBreakObject()}
-  };
+  // Add some ad breaks, each owning an ad with its own MPD, and periods to the period maps
+  std::map<std::string, std::weak_ptr<MPD>> adMpds;
+  for (const std::string id : {"testPeriodId1", "testPeriodId2", "testPeriodId3"})
+  {
+    auto adMpd = std::make_shared<MPD>();
+    adMpds[id] = adMpd;
+    AdBreakObject adBreak;
+    adBreak.ads = std::make_shared<std::vector<AdNode>>();
+    adBreak.ads->emplace_back(false, false, true, "ad" + id, "http://ad/" + id,
+                              1000, "", 0, adMpd);
+    mPrivateCDAIObjectMPD->mAdBreaks.emplace(id, std::move(adBreak));
+  }
   mPrivateCDAIObjectMPD->mPeriodMap = {
     {"testPeriodId1", Period2AdData()},
     {"testPeriodId2", Period2AdData()},
@@ -329,6 +335,11 @@ TEST_F(AdManagerMPDTests, PrunePeriodMapsTest)
 
   EXPECT_FALSE(mPrivateCDAIObjectMPD->isAdBreakObjectExist("testPeriodId1"));
   EXPECT_FALSE(mPrivateCDAIObjectMPD->isPeriodExist("testPeriodId1"));
+
+  // The MPD of the pruned ad break is freed; the retained ones stay alive
+  EXPECT_TRUE(adMpds["testPeriodId1"].expired());
+  EXPECT_FALSE(adMpds["testPeriodId2"].expired());
+  EXPECT_FALSE(adMpds["testPeriodId3"].expired());
 }
 
 /**

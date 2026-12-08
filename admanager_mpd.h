@@ -123,7 +123,7 @@ public:
 	 */
 	virtual void CancelVodAdBreak(const std::string &breakId) override;
 
-	/** 
+	/**
 	 * @brief Check if an ad is currently playing
 	 * @return true if an ad is playing, false otherwise
 	 */
@@ -166,7 +166,7 @@ struct AdNode {
 	uint32_t     placedDuration;   /**< Duration of the Ad placed so far in milliseconds */
 	std::string  basePeriodId;     /**< Id of the base period at the beginning of the Ad */
 	int          basePeriodOffset; /**< Offset of the base period at the beginning of the Ad in milliseconds */
-	std::shared_ptr<MPD> mpd;      /**< Shared pointer to the MPD object */
+	std::shared_ptr<MPD> mpd;      /**< Shared pointer to parsed AD manifest as a MPD object */
 
 	/**
 	* @brief AdNode default constructor
@@ -863,7 +863,7 @@ public:
 
 	/**
 	 * @brief Clear current ad break tracking state
-	 * 
+	 *
 	 * Resets the current playing break ID, ads vector, and ad index to initial state.
 	 * This is used when exiting an ad break or when ad playback is invalidated.
 	 */
