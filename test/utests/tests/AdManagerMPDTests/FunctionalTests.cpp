@@ -2156,7 +2156,7 @@ TEST_F(AdManagerMPDTests, CheckForAdTerminateTests_1)
 
 /**
  * @brief Destroying the CDAI object must release every MPD reference it holds,
- * both from the ad break and from mCurAds, so an MPD is not leaked on channel change.
+ * both from the ad break and from mCurAds, so an MPD is not leaked.
  */
 TEST_F(AdManagerMPDTests, DestroyReleasesAdMPD)
 {
@@ -5614,14 +5614,14 @@ TEST_F(AdManagerMPDTests, GetAdMPD_RedirectPropagation)
 {
   const char *manifest = kSharedTenSecondAdManifest;
   mManifest = manifest;
-  
+
   const std::string originUrl = "http://origin.example.com/ad/manifest.mpd";
   const std::string cdnUrl = "http://cdn.example.com/ad/manifest.mpd";
-  
+
   // Mock GetFile to simulate a 302 redirect by returning a different effective URL
   // We use a more permissive matcher to catch all GetFile calls since GetAdMPD makes multiple calls
   EXPECT_CALL(*g_mockPrivateInstanceAAMP, GetFile(_, _, _, _, _, _, _, _, _, _, _, _, _, _, _))
-      .WillRepeatedly(WithArgs<0, 2, 3, 4>(Invoke([this, originUrl, cdnUrl](std::string remoteUrl, std::vector<uint8_t> &buffer, 
+      .WillRepeatedly(WithArgs<0, 2, 3, 4>(Invoke([this, originUrl, cdnUrl](std::string remoteUrl, std::vector<uint8_t> &buffer,
                                                        std::string& effectiveUrl, int& httpError) {
         // For the manifest URL, simulate redirect
         if (remoteUrl == originUrl) {
@@ -5636,20 +5636,20 @@ TEST_F(AdManagerMPDTests, GetAdMPD_RedirectPropagation)
         httpError = 200;
         return true;
       })));
-  
+
   std::string manifestUrl = originUrl;
   bool finalManifest = false;
   int http_error = 0;
   double downloadTime = 0.0;
   AAMPCDAIError errorCode = eCDAI_ERROR_NONE;
-  
+
   // Call GetAdMPD with the origin URL
   std::shared_ptr<MPD> adMpd = mPrivateCDAIObjectMPD->GetAdMPD(manifestUrl, finalManifest, http_error, downloadTime, errorCode, false);
-  
+
   // Verify that the manifestUrl parameter was updated to the effective URL
-  EXPECT_EQ(manifestUrl, cdnUrl) 
+  EXPECT_EQ(manifestUrl, cdnUrl)
       << "GetAdMPD must propagate effective URL back to manifestUrl parameter after 302 redirect";
-  
+
   // Verify that the MPD was successfully parsed
   EXPECT_NE(adMpd, nullptr) << "GetAdMPD should return valid MPD after redirect";
 }
