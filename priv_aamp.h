@@ -1008,6 +1008,8 @@ public:
 	StreamOutputFormat mVideoFormat;
 	StreamOutputFormat mAudioFormat;
 	StreamOutputFormat mPreviousAudioType; 		/**< Audio format used by the most recent pipeline Configure() */
+	bool mHasConfiguredAudioType{false};		/**< True once mPreviousAudioType records a configured audio stream */
+	StreamOutputFormat mSelectedAudioType{FORMAT_UNKNOWN}; /**< DASH audio format selected for the current period */
 	StreamOutputFormat mSubtitleFormat{FORMAT_UNKNOWN};
 	std::condition_variable_any mDownloadsDisabled;
 	bool mDownloadsEnabled;

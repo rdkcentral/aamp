@@ -7057,6 +7057,7 @@ void StreamAbstractionAAMP_MPD::SelectAudioTrack(std::vector<AudioTrackInfo> &aT
 	int desiredRepIdx = -1;
 	StreamOutputFormat selectedCodecType = FORMAT_UNKNOWN;
 	bool disableAC4 = ISCONFIGSET(eAAMPConfig_DisableAC4);
+	aamp->mSelectedAudioType = FORMAT_UNKNOWN;
 
 	if (!period)
 	{
@@ -7083,6 +7084,7 @@ void StreamAbstractionAAMP_MPD::SelectAudioTrack(std::vector<AudioTrackInfo> &aT
 		{
 			audioRepresentationIndex = desiredRepIdx;
 			mAudioType = selectedCodecType;
+			aamp->mSelectedAudioType = selectedCodecType;
 		}
 		AAMPLOG_MIL("StreamAbstractionAAMP_MPD: lang[%s] AudioType[%d]", lang.c_str(), selectedCodecType);
 	}
@@ -7099,7 +7101,7 @@ void StreamAbstractionAAMP_MPD::SelectAudioTrack(std::vector<AudioTrackInfo> &aT
 	if (aamp->mPreviousAudioType != selectedCodecType)
 	{
 		AAMPLOG_MIL("StreamAbstractionAAMP_MPD: AudioType Changed %d -> %d", aamp->mPreviousAudioType, selectedCodecType);
-		if(aamp->mPreviousAudioType != FORMAT_UNKNOWN)
+		if(aamp->mHasConfiguredAudioType)
 		{
 			SetCodecChangedStatus();
 		}

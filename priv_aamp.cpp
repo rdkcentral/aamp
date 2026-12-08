@@ -479,15 +479,10 @@ static MediaTypeTelemetry aamp_GetMediaTypeForTelemetry(AampMediaType type)
 
 static void UpdateLastConfiguredAudioFormat(PrivateInstanceAAMP *aamp)
 {
-	AudioTrackInfo audioTrack;
-	if (aamp->mpStreamAbstractionAAMP &&
-		aamp->mpStreamAbstractionAAMP->GetCurrentAudioTrack(audioTrack))
+	if (aamp->mSelectedAudioType!= FORMAT_INVALID)
 	{
-		const FormatMap *format = GetAudioFormatForCodec(audioTrack.codec.c_str());
-		if (format)
-		{
-			aamp->mPreviousAudioType = format->format;
-		}
+		aamp->mPreviousAudioType = aamp->mSelectedAudioType;
+		aamp->mHasConfiguredAudioType = true;
 	}
 }
 

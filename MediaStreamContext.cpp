@@ -82,7 +82,6 @@ bool MediaStreamContext::CacheFragment(std::string fragmentUrl, unsigned int cur
 		cachedFragment->timeScale = mActiveDownloadInfo->timeScale;
 		cachedFragment->PTSOffsetSec = mActiveDownloadInfo->ptsOffset.inSeconds();
 		cachedFragment->codecChanged = mActiveDownloadInfo->isCodecChanged;
-		AAMPLOG_INFO("[CacheFragment]: CachedFragment->codecChanged %d", cachedFragment->codecChanged);
 	}
 	else
 	{

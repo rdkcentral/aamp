@@ -814,7 +814,6 @@ bool MediaTrack::CheckForDiscontinuity(CachedFragment* cachedFragment, bool& fra
 	{
 		if (cachedFragment->codecChanged)
 		{
-			AAMPLOG_INFO("Setting ES change status due to codec change");
 			context->SetESChangeStatus();
 		}
 		if ((cachedFragment->discontinuity || ptsError) && (AAMP_NORMAL_PLAY_RATE == aamp->rate))

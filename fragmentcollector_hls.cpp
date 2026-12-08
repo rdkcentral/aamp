@@ -6889,6 +6889,7 @@ void StreamAbstractionAAMP_HLS::ConfigureVideoProfiles()
 									streamInfo.enabled = true;
 									vProfileCountSelected ++;
 									selectedAudioType = streamInfo.audioFormat;
+									aamp->mSelectedAudioType = selectedAudioType;
 								}
 							}
 						}
@@ -6902,9 +6903,8 @@ void StreamAbstractionAAMP_HLS::ConfigureVideoProfiles()
 
 			if (aamp->mPreviousAudioType != selectedAudioType)
 			{
-				AAMPLOG_WARN("Audio format changed %d -> %d",
+				AAMPLOG_WARN("AudioType Changed %d -> %d",
 						aamp->mPreviousAudioType, selectedAudioType);
-				AAMPLOG_INFO("ConfigureVidioProfiles: Audio codec change detected; setting codec changed status");
 				SetCodecChangedStatus();
 			}
 
