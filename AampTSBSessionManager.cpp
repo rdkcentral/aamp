@@ -136,6 +136,11 @@ void AampTSBSessionManager::InitializeDataManagers()
  */
 void AampTSBSessionManager::InitializeMetaDataManager()
 {
+	{
+		std::lock_guard<std::mutex> lock(mAdMetaDataWriteMutex);
+		mLastRecordedAdReservation.reset();
+		mLastRecordedAdPlacement.reset();
+	}
 	// Initialize the metadata manager
 	mMetaDataManager.Initialize();
 
@@ -1142,6 +1147,69 @@ BitsPerSecond AampTSBSessionManager::GetVideoBitrate()
 	return bitrate;
 }
 
+bool AampTSBSessionManager::AddAdMetaData(
+	const std::shared_ptr<AampTsbAdMetaData>& metaData)
+{
+	std::lock_guard<std::mutex> lock(mAdMetaDataWriteMutex);
+
+	using AdType = AampTsbAdMetaData::AdType;
+	using EventType = AampTsbAdMetaData::EventType;
+
+	const AdType adType = metaData->GetAdType();
+
+	if (metaData->GetEventType() == EventType::START)
+	{
+		const AampTime originalPosition = metaData->GetPosition();
+		AampTime position = originalPosition;
+
+		auto useBoundary = [&position](
+			const std::shared_ptr<AampTsbAdMetaData>& previous)
+		{
+			if (previous && position < previous->GetPosition())
+			{
+				position = previous->GetPosition();
+			}
+		};
+
+		if (mLastRecordedAdPlacement &&
+			mLastRecordedAdPlacement->GetEventType() != EventType::START)
+		{
+			useBoundary(mLastRecordedAdPlacement);
+		}
+		if (mLastRecordedAdReservation &&
+			(mLastRecordedAdReservation->GetEventType() == EventType::END ||
+			 (adType == AdType::PLACEMENT &&
+			  mLastRecordedAdReservation->GetEventType() == EventType::START)))
+		{
+			useBoundary(mLastRecordedAdReservation);
+		}
+
+		if (position != originalPosition)
+		{
+			AAMPLOG_WARN(
+				"[CDAI] Aligning TSB START target: AdType=%d "
+				"original=%" PRId64 "ms aligned=%" PRId64 "ms",
+				static_cast<int>(adType), originalPosition.milliseconds(),
+				position.milliseconds());
+			metaData->SetPosition(position);
+		}
+	}
+
+	const bool added = mMetaDataManager.AddMetaData(metaData);
+	if (added)
+	{
+		if (adType == AdType::RESERVATION)
+		{
+			mLastRecordedAdReservation = metaData;
+		}
+		else
+		{
+			mLastRecordedAdPlacement = metaData;
+		}
+	}
+	return added;
+}
+
 /**
  * @brief Start an ad reservation
  * @param[in] adBreakId - ID of the ad break
@@ -1156,7 +1224,7 @@ bool AampTSBSessionManager::StartAdReservation(const std::string &adBreakId, uin
 		absPosition,
 		adBreakId,
 		periodPosition);
-	return mMetaDataManager.AddMetaData(metaData);
+	return AddAdMetaData(metaData);
 }
 
 /**
@@ -1174,7 +1242,7 @@ bool AampTSBSessionManager::EndAdReservation(const std::string &adBreakId, uint6
 		adBreakId,
 		periodPosition,
 		reason);
-	return mMetaDataManager.AddMetaData(metaData);
+	return AddAdMetaData(metaData);
 }
 
 /**
@@ -1195,7 +1263,7 @@ bool AampTSBSessionManager::StartAdPlacement(const std::string &adId, uint32_t r
 		adId,
 		relativePosition,
 		offset);
-	return mMetaDataManager.AddMetaData(metaData);
+	return AddAdMetaData(metaData);
 }
 
 /**
@@ -1216,7 +1284,7 @@ bool AampTSBSessionManager::EndAdPlacement(const std::string &adId, uint32_t rel
 		adId,
 		relativePosition,
 		offset);
-	return mMetaDataManager.AddMetaData(metaData);
+	return AddAdMetaData(metaData);
 }
 
 /**
@@ -1237,13 +1305,14 @@ bool AampTSBSessionManager::EndAdPlacementWithError(const std::string &adId, uin
 		adId,
 		relativePosition,
 		offset);
-	return mMetaDataManager.AddMetaData(metaData);
+	return AddAdMetaData(metaData);
 }
 
 // Need a method that simulates the send immediate flag for ads
 // Shifts all current and future positions to the current position.
 void AampTSBSessionManager::ShiftFutureAdEvents()
 {
+	std::lock_guard<std::mutex> adLock(mAdMetaDataWriteMutex);
 	AampTime currentWritePosition;
 	{
 		// Protect this assignment with the write queue mutex

@@ -20,6 +20,7 @@
 #include <gtest/gtest.h>
 #include <gmock/gmock.h>
 #include <chrono>
+#include <vector>
 
 // Core headers
 #include "AampTSBSessionManager.h"
@@ -717,6 +718,149 @@ TEST_F(FunctionalTests, AdMetadataBoundaryTest)
 	// Test with zero duration
 	EXPECT_TRUE(mAampTSBSessionManager->StartAdPlacement(
 		TEST_AD_ID, TEST_REL_POSITION, zeroPos, 0.0, TEST_OFFSET));
+}
+
+/**
+ * @brief Overlapping START targets are aligned to the preceding END.
+ */
+TEST_F(FunctionalTests, AdStartClampedToPreviousEnd)
+{
+	std::vector<std::shared_ptr<AampTsbMetaData>> added;
+	EXPECT_CALL(*g_mockAampTsbMetaDataManager, AddMetaData(
+		testing::An<const std::shared_ptr<AampTsbMetaData>&>()))
+		.Times(4)
+		.WillRepeatedly(Invoke(
+			[&added](const std::shared_ptr<AampTsbMetaData>& meta)
+			{
+				added.push_back(meta);
+				return true;
+			}));
+
+	const AampTime previousEnd(130.0);
+	const AampTime nextStart(129.984);
+	EXPECT_TRUE(mAampTSBSessionManager->EndAdPlacement(
+		"ad4", 30000, previousEnd, 30000, 0));
+	EXPECT_TRUE(mAampTSBSessionManager->EndAdReservation(
+		"brk4", 30000, previousEnd, "completed"));
+	EXPECT_TRUE(mAampTSBSessionManager->StartAdReservation(
+		"brk5", 0, nextStart));
+	EXPECT_TRUE(mAampTSBSessionManager->StartAdPlacement(
+		"ad5", 0, nextStart, 10000, 0));
+
+	ASSERT_EQ(added.size(), 4u);
+	for (const auto& meta : added)
+	{
+		EXPECT_EQ(meta->GetPosition().milliseconds(), 130000);
+	}
+}
+
+/**
+ * @brief A START after the preceding END retains its target.
+ */
+TEST_F(FunctionalTests, AdStartNotMovedWhenAfterPreviousEnd)
+{
+	std::shared_ptr<AampTsbMetaData> start;
+	{
+		InSequence sequence;
+		EXPECT_CALL(*g_mockAampTsbMetaDataManager, AddMetaData(_))
+			.WillOnce(Return(true));
+		EXPECT_CALL(*g_mockAampTsbMetaDataManager, AddMetaData(_))
+			.WillOnce(DoAll(testing::SaveArg<0>(&start), Return(true)));
+	}
+
+	EXPECT_TRUE(mAampTSBSessionManager->EndAdReservation(
+		"brk4", 0, AampTime(100.0), "completed"));
+	EXPECT_TRUE(mAampTSBSessionManager->StartAdReservation(
+		"brk5", 0, AampTime(130.0)));
+
+	ASSERT_NE(start, nullptr);
+	EXPECT_EQ(start->GetPosition().milliseconds(), 130000);
+}
+
+/**
+ * @brief Placements within a break retain their non-overlapping targets.
+ */
+TEST_F(FunctionalTests, AdPlacementsInsideBreakNotShifted)
+{
+	std::vector<std::shared_ptr<AampTsbMetaData>> added;
+	EXPECT_CALL(*g_mockAampTsbMetaDataManager, AddMetaData(
+		testing::An<const std::shared_ptr<AampTsbMetaData>&>()))
+		.Times(4)
+		.WillRepeatedly(Invoke(
+			[&added](const std::shared_ptr<AampTsbMetaData>& meta)
+			{
+				added.push_back(meta);
+				return true;
+			}));
+
+	EXPECT_TRUE(mAampTSBSessionManager->StartAdReservation(
+		"brk", 0, AampTime(100.0)));
+	EXPECT_TRUE(mAampTSBSessionManager->StartAdPlacement(
+		"ad1", 0, AampTime(100.0), 10000, 0));
+	EXPECT_TRUE(mAampTSBSessionManager->EndAdPlacement(
+		"ad1", 10000, AampTime(110.0), 10000, 0));
+	EXPECT_TRUE(mAampTSBSessionManager->StartAdPlacement(
+		"ad2", 0, AampTime(110.0), 10000, 0));
+
+	ASSERT_EQ(added.size(), 4u);
+	EXPECT_EQ(added[1]->GetPosition().milliseconds(), 100000);
+	EXPECT_EQ(added[3]->GetPosition().milliseconds(), 110000);
+}
+
+/**
+ * @brief A rejected END must not influence the next START target.
+ */
+TEST_F(FunctionalTests, AdFailedAddDoesNotAffectClamp)
+{
+	std::shared_ptr<AampTsbMetaData> start;
+	{
+		InSequence sequence;
+		EXPECT_CALL(*g_mockAampTsbMetaDataManager, AddMetaData(_))
+			.WillOnce(Return(false));
+		EXPECT_CALL(*g_mockAampTsbMetaDataManager, AddMetaData(_))
+			.WillOnce(DoAll(testing::SaveArg<0>(&start), Return(true)));
+	}
+
+	EXPECT_FALSE(mAampTSBSessionManager->EndAdReservation(
+		"brk4", 0, AampTime(200.0), "completed"));
+	EXPECT_TRUE(mAampTSBSessionManager->StartAdReservation(
+		"brk5", 0, AampTime(150.0)));
+
+	ASSERT_NE(start, nullptr);
+	EXPECT_EQ(start->GetPosition().milliseconds(), 150000);
+}
+
+/**
+ * @brief Placement START follows a reservation START aligned to a later END.
+ */
+TEST_F(FunctionalTests, AdPlacementStartFollowsAlignedReservationStart)
+{
+	std::vector<std::shared_ptr<AampTsbMetaData>> added;
+	EXPECT_CALL(*g_mockAampTsbMetaDataManager, AddMetaData(
+		testing::An<const std::shared_ptr<AampTsbMetaData>&>()))
+		.Times(4)
+		.WillRepeatedly(Invoke(
+			[&added](const std::shared_ptr<AampTsbMetaData>& meta)
+			{
+				added.push_back(meta);
+				return true;
+			}));
+
+	const AampTime reservationEnd(101.0);
+	EXPECT_TRUE(mAampTSBSessionManager->EndAdPlacement(
+		"ad4", 30000, AampTime(100.0), 30000, 0));
+	EXPECT_TRUE(mAampTSBSessionManager->EndAdReservation(
+		"brk4", 30000, reservationEnd, "completed"));
+	EXPECT_TRUE(mAampTSBSessionManager->StartAdReservation(
+		"brk5", 0, AampTime(100.0)));
+	EXPECT_TRUE(mAampTSBSessionManager->StartAdPlacement(
+		"ad5", 0, AampTime(100.0), 10000, 0));
+
+	ASSERT_EQ(added.size(), 4u);
+	EXPECT_EQ(added[0]->GetPosition().milliseconds(), 100000);
+	EXPECT_EQ(added[1]->GetPosition().milliseconds(), 101000);
+	EXPECT_EQ(added[2]->GetPosition().milliseconds(), 101000);
+	EXPECT_EQ(added[3]->GetPosition().milliseconds(), 101000);
 }
 
 /**
