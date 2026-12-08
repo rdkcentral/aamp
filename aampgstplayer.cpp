@@ -862,7 +862,7 @@ void AAMPGstPlayer::Stream()
 /**
  * @brief Configure pipeline based on A/V formats
  */
-void AAMPGstPlayer::Configure(StreamCodecInfo&& codecInfo, bool bESChangeStatus, bool setReadyAfterPipelineCreation)
+bool AAMPGstPlayer::Configure(StreamCodecInfo&& codecInfo, bool bESChangeStatus, bool setReadyAfterPipelineCreation)
 {
 	bool isSubEnable = aamp->IsGstreamerSubsEnabled();
 	int32_t trackId = aamp->GetCurrentAudioTrackId();
@@ -883,11 +883,16 @@ void AAMPGstPlayer::Configure(StreamCodecInfo&& codecInfo, bool bESChangeStatus,
 	bool FirstFrameFlag = aamp->IsFirstVideoFrameDisplayedRequired();
 	bool isLiveRateCorrection = aamp->mConfig->IsConfigSet(eAAMPConfig_EnableLiveLatencyRateCorrection) && aamp->IsLive();
 	/*Configure and create the pipeline*/
-	playerInstance->ConfigurePipeline(std::move(codecInfo),
-									  bESChangeStatus, setReadyAfterPipelineCreation,
-									  isSubEnable, trackId, rate, PIPELINE_NAME, PipelinePriority, FirstFrameFlag, aamp->GetManifestUrl().c_str(), isLiveRateCorrection);
+	if (!playerInstance->ConfigurePipeline(std::move(codecInfo),
+										   bESChangeStatus, setReadyAfterPipelineCreation,
+										   isSubEnable, trackId, rate, PIPELINE_NAME, PipelinePriority, FirstFrameFlag, aamp->GetManifestUrl().c_str(), isLiveRateCorrection))
+	{
+		AAMPLOG_ERR("AAMPGstPlayer::Configure: pipeline configuration failed");
+		return false;
+	}
 	AAMPLOG_TRACE("exiting AAMPGstPlayer");
 	StartMonitorAvTimer();
+	return true;
 }
 
 /**

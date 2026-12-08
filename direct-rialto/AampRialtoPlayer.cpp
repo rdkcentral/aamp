@@ -476,7 +476,7 @@ void AampRialtoPlayer::WaitForFlushToComplete()
 	});
 }
 
-void AampRialtoPlayer::Configure(
+bool AampRialtoPlayer::Configure(
 	StreamCodecInfo&& codecInfo,
 	bool bESChangeStatus,
 	bool setReadyAfterPipelineCreation)
@@ -617,7 +617,7 @@ void AampRialtoPlayer::Configure(
 			}
 
 			AAMPLOG_INFO("EXIT - source set unchanged, skipping pipeline recreation");
-			return;
+			return true;
 		}
 	}
 
@@ -838,7 +838,7 @@ void AampRialtoPlayer::Configure(
 	if (!m_pipeline)
 	{
 		AAMPLOG_INFO("EXIT - no pipeline created");
-		return;
+		return false;
 	}
 
 	// Must precede source creation: ResumeTrackDownloads() below maps slot to
@@ -952,6 +952,7 @@ void AampRialtoPlayer::Configure(
 	}
 #endif
 	AAMPLOG_INFO("EXIT");
+	return true;
 }
 
 static GstStreamOutputFormat toGstStreamOutputFormat(StreamOutputFormat fmt)

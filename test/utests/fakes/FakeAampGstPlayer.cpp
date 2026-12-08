@@ -37,12 +37,13 @@ AAMPGstPlayer::~AAMPGstPlayer()
 {
 }
 
-void AAMPGstPlayer::Configure(StreamCodecInfo&& codecInfo, bool bESChangeStatus, bool setReadyAfterPipelineCreation)
+bool AAMPGstPlayer::Configure(StreamCodecInfo&& codecInfo, bool bESChangeStatus, bool setReadyAfterPipelineCreation)
 {
 	if (g_mockAampGstPlayer != nullptr)
 	{
-		g_mockAampGstPlayer->Configure(std::move(codecInfo), bESChangeStatus, setReadyAfterPipelineCreation);
+		return g_mockAampGstPlayer->Configure(std::move(codecInfo), bESChangeStatus, setReadyAfterPipelineCreation);
 	}
+	return true;
 }
 
 bool AAMPGstPlayer::SendCopy( AampMediaType mediaType, std::vector<uint8_t>&& buffer, double fpts, double fdts, double duration)

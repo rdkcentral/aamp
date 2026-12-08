@@ -42,7 +42,7 @@ AampRialtoPlayer::AampRialtoPlayer(
 
 AampRialtoPlayer::~AampRialtoPlayer() {}
 
-void AampRialtoPlayer::Configure(StreamCodecInfo&&, bool, bool) {}
+bool AampRialtoPlayer::Configure(StreamCodecInfo&&, bool, bool) { return true; }
 
 bool AampRialtoPlayer::SendCopy(
 	AampMediaType, std::vector<uint8_t> &&, double, double, double)

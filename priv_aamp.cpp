@@ -3712,7 +3712,7 @@ double PrivateInstanceAAMP::getLastInjectedPosition()
 /**
  *   @brief Process pending discontinuity and continue playback of stream after discontinuity
  *
- *   @return true if pending discontinuity was processed successful, false if interrupted
+ *   @return true if processing was not interrupted by a concurrent operation
  */
 bool PrivateInstanceAAMP::ProcessPendingDiscontinuity()
 {
@@ -3810,13 +3810,17 @@ bool PrivateInstanceAAMP::ProcessPendingDiscontinuity()
 			GetStreamFormat(mVideoFormat, mAudioFormat, mSubtitleFormat);
 
 			StreamSink *sink = AampStreamSinkManager::GetInstance().GetStreamSink(this);
+			bool configurationSucceeded = true;
 			if (sink)
 			{
-				sink->Configure(
+				configurationSucceeded = sink->Configure(
 					GetStreamCodecInfo(),
 					mpStreamAbstractionAAMP->GetESChangeStatus(),
 					mIsTrackIdMismatch /*setReadyAfterPipelineCreation*/);
+			}
 
+			if (configurationSucceeded)
+			{
 				/*
 				*  Truth table for Flush call as per previous impl for reference
 				*  ContentType   | PTS ReStamp | Video Format | DoStreamSinkFlushOnDiscontinuity | Flush
@@ -3873,6 +3877,11 @@ bool PrivateInstanceAAMP::ProcessPendingDiscontinuity()
 			if (rateCorrectionStatus)
 			{
 				EnableLatencyMonitor(true);
+			}
+			}
+			else
+			{
+				AAMPLOG_ERR("ProcessPendingDiscontinuity: sink configuration failed; leaving injection stopped");
 			}
 		}
 		else
@@ -6627,8 +6636,18 @@ void PrivateInstanceAAMP::TuneHelper(TuneType tuneType, bool seekWhilePaused)
 				sink->SetAudioVolume(volume);
 				if (mbPlayEnabled)
 				{
-					sink->Configure(GetStreamCodecInfo(),
-						mpStreamAbstractionAAMP->GetESChangeStatus());
+					if (!sink->Configure(GetStreamCodecInfo(),
+						mpStreamAbstractionAAMP->GetESChangeStatus()))
+					{
+						AAMPLOG_ERR("TuneHelper: sink configuration failed; aborting playback setup");
+						StopLatencyMonitor();
+						if (newTune)
+						{
+							mInitSuccess = false;
+							SendErrorEvent(AAMP_TUNE_INIT_FAILED);
+						}
+						return;
+					}
 				}
 			}
 			else
@@ -12720,8 +12739,11 @@ void PrivateInstanceAAMP::SetStreamFormat(StreamOutputFormat videoFormat, Stream
 		StreamSink *sink = AampStreamSinkManager::GetInstance().GetStreamSink(this);
 		if (sink)
 		{
-			sink->Configure(GetStreamCodecInfo(),
-				false);
+			if (!sink->Configure(GetStreamCodecInfo(),
+				false))
+			{
+				AAMPLOG_ERR("SetStreamFormat: sink configuration failed");
+			}
 		}
 	}
 }

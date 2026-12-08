@@ -30,7 +30,11 @@ class MockAAMPGstPlayer : public AAMPGstPlayer
 {
 public:
 
-    MockAAMPGstPlayer( PrivateInstanceAAMP *aamp) : AAMPGstPlayer( aamp, mock_id3_callback) { }
+    MockAAMPGstPlayer( PrivateInstanceAAMP *aamp) : AAMPGstPlayer( aamp, mock_id3_callback)
+    {
+        ON_CALL(*this, Configure(::testing::_, ::testing::_, ::testing::_))
+            .WillByDefault(::testing::Return(true));
+    }
 
     MOCK_METHOD( long long, GetPositionMilliseconds, (), (override));
 
@@ -58,7 +62,7 @@ public:
 
     MOCK_METHOD(void, SeekStreamSink, (double , double ), (override));
 
-    MOCK_METHOD(void, Configure, (StreamCodecInfo&& codecInfo, bool bESChangeStatus, bool setReadyAfterPipelineCreation), (override));
+    MOCK_METHOD(bool, Configure, (StreamCodecInfo&& codecInfo, bool bESChangeStatus, bool setReadyAfterPipelineCreation), (override));
 };
 
 extern std::shared_ptr<MockAAMPGstPlayer> g_mockAampGstPlayer;

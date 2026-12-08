@@ -55,8 +55,8 @@ std::string InterfacePlayerRDK::GetPreferredDRM() const { return {}; }
 void InterfacePlayerRDK::setEncryption(void* /*mEncrypt*/, void* /*mDRMSessionManager*/) {}
 void InterfacePlayerRDK::EnableGstDebugLogging(std::string /*debugLevel*/) {}
 
-void InterfacePlayerRDK::ConfigurePipeline(StreamCodecInfo&&, bool, bool, bool, int32_t, gint, const char*, int, bool, std::string, bool) {}
-void InterfacePlayerRDK::ConfigurePipeline(int, int, int, bool, bool, bool, int32_t, gint, const char*, int, bool, std::string, bool) {}
+bool InterfacePlayerRDK::ConfigurePipeline(StreamCodecInfo&&, bool, bool, bool, int32_t, gint, const char*, int, bool, std::string, bool) { return true; }
+bool InterfacePlayerRDK::ConfigurePipeline(int, int, int, bool, bool, bool, int32_t, gint, const char*, int, bool, std::string, bool) { return true; }
 bool InterfacePlayerRDK::CreatePipeline(const char* /*pipelineName*/, int /*PipelinePriority*/) { return false; }
 void InterfacePlayerRDK::DestroyPipeline() {}
 void InterfacePlayerRDK::Stop(bool /*keepLastFrame*/) {}

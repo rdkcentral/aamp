@@ -109,8 +109,9 @@ public:
 		 * @param[in] codecInfo Stream codec information
 		 * @param[in] bESChangeStatus flag to indicate if the audio type changed in mid stream
 		 * @param[in] setReadyAfterPipelineCreation True/False for pipeline is created
+	 * @return true if the pipeline configuration succeeds
 		 */
-	void Configure(StreamCodecInfo&& codecInfo, bool bESChangeStatus, bool setReadyAfterPipelineCreation=false) override;
+	bool Configure(StreamCodecInfo&& codecInfo, bool bESChangeStatus, bool setReadyAfterPipelineCreation=false) override;
 	/**
 		 * @fn SendCopy
 		 * @param[in] mediaType stream type

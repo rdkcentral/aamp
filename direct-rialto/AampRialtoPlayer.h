@@ -120,7 +120,7 @@ public:
 		SourceCreator sourceCreator = nullptr);
 
 	/// @copydoc StreamSink::Configure
-	void Configure(
+	bool Configure(
 		StreamCodecInfo&& codecInfo,
 		bool bESChangeStatus,
 		bool setReadyAfterPipelineCreation = false) override;

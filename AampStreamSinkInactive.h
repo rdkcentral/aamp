@@ -47,12 +47,13 @@ public:
      *   @fn Configure
 	 *   @brief stub implementation for Inactive aamp instance
 	 */
-	virtual void Configure(StreamCodecInfo&& codecInfo, bool bESChangeStatus, bool setReadyAfterPipelineCreation=false)
+	virtual bool Configure(StreamCodecInfo&& codecInfo, bool bESChangeStatus, bool setReadyAfterPipelineCreation=false)
 	{
 		(void)codecInfo;
 		(void)bESChangeStatus;
 		(void)setReadyAfterPipelineCreation;
 		AAMPLOG_WARN("Called AAMPGstPlayer()::%s stub", __FUNCTION__);
+		return true;
 	}
 	/**
      *   @fn SendCopy

@@ -56,9 +56,15 @@ public:
      *   @param[in]  codecInfo - Pipeline codec information (consumed).
      *   @param[in]  bESChangeStatus - Flag to keep force configure the pipeline value
      *   @param[in]  setReadyAfterPipelineCreation - Flag denotes if pipeline has to be reset to ready or not
-     *   @return void
+     *   @return true if configuration was accepted, false if it failed
      */
-    virtual void Configure(StreamCodecInfo&& codecInfo,bool bESChangeStatus, bool setReadyAfterPipelineCreation=false){}
+    virtual bool Configure(StreamCodecInfo&& codecInfo,bool bESChangeStatus, bool setReadyAfterPipelineCreation=false)
+    {
+        (void)codecInfo;
+        (void)bESChangeStatus;
+        (void)setReadyAfterPipelineCreation;
+        return true;
+    }
     /**
      *   @brief  API to send audio/video buffer into the sink.
      *
