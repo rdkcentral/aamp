@@ -238,13 +238,15 @@ struct AdBreakObject{
 	bool                                 reservationComplete; /**< reservation-complete signal received for this adbreak */
 	bool                                 mIsPostRollAdBreak; /**< Set in PlaceAds when this ad break is a post-roll on a static manifest */
 	AampTime                             mAbsoluteAdBreakStartTime; /**< Period start time */
+	AampTime                             mEventPositionOffset; /**< Overrun of earlier breaks, added to this break's reported event positions */
+	bool                                 mEventPositionInitialized{false}; ///< Event origin captured, including a zero period start.
 	std::string                          cancelAtPeriodId; /**< Period at which this adbreak should be cancelled (applies to the whole break) */
 	/**
 	* @brief AdBreakObject default constructor
 	*/
 	AdBreakObject()
 		: brkDuration(0), ads(), endPeriodId(), endPeriodOffset(0), adsDuration(0), adjustEndPeriodOffset(false),
-		mAdBreakPlaced(false), mAdFailed(false), mSplitPeriod(false), invalid(false), resolved(false), reservationComplete(false), mIsPostRollAdBreak(false), mAbsoluteAdBreakStartTime(0.0), cancelAtPeriodId()
+		mAdBreakPlaced(false), mAdFailed(false), mSplitPeriod(false), invalid(false), resolved(false), reservationComplete(false), mIsPostRollAdBreak(false), mAbsoluteAdBreakStartTime(0.0), mEventPositionOffset(0.0), cancelAtPeriodId()
 	{
 	}
 
@@ -260,7 +262,7 @@ struct AdBreakObject{
 	AdBreakObject(uint32_t _duration, AdNodeVectorPtr _ads, std::string _endPeriodId,
 		uint64_t _endPeriodOffset, uint32_t _adsDuration)
 		: brkDuration(_duration), ads(std::move(_ads)), endPeriodId(std::move(_endPeriodId)), endPeriodOffset(_endPeriodOffset),
-		adsDuration(_adsDuration), adjustEndPeriodOffset(false), mAdBreakPlaced(false), mAdFailed(false), mSplitPeriod(false), invalid(false), resolved(false), reservationComplete(false), mIsPostRollAdBreak(false), mAbsoluteAdBreakStartTime(0.0), cancelAtPeriodId()
+		adsDuration(_adsDuration), adjustEndPeriodOffset(false), mAdBreakPlaced(false), mAdFailed(false), mSplitPeriod(false), invalid(false), resolved(false), 		reservationComplete(false), mIsPostRollAdBreak(false), mAbsoluteAdBreakStartTime(0.0), mEventPositionOffset(0.0), cancelAtPeriodId()
 	{
 	}
 };
@@ -455,6 +457,7 @@ public:
 	AdFulfillObj                                   mAdFulfillObj;       /**< Temporary object for Ad fulfillment (to pass to the fulfillment thread) */
 	PlacementObj                                   mPlacementObj;       /**< Temporary object for Ad placement over period */
 	double                                         mContentSeekOffset;  /**< Seek offset after the Ad playback */
+	AampTime                                       mAdOverrun;          /**< Played ad time minus manifest time consumed, accumulated over finished breaks */
 	AdState                                        mAdState;            /**< Current state of the CDAI state machine */
 	bool                                           currentAdPeriodClosed;/**< The very next open period should be processed only when the flag is true*/
 	std::vector<PlacementObj>                      mAdtoInsertInNextBreakVec;/**<Stores the PlacementObj yet to be placed*/
@@ -870,6 +873,25 @@ public:
 	void ClearCurrentAdBreak();
 
 	/**
+	 * @brief Capture a break's event offset, or reuse it during replay.
+	 * @param[in] breakId Ad break ID
+	 * @return Accumulated overrun before this break first started.
+	 */
+	AampTime GetAdBreakEventOffset(const std::string &breakId);
+
+	/**
+	 * @brief Account for a finished break's aligned duration difference once.
+	 *
+	 * Differences up to OFFSET_ALIGN_FACTOR are retained across playback resets
+	 * and manifest pruning. ClearMaps starts a new recording timeline.
+	 *
+	 * @param[in] breakId Completed ad break ID
+	 * @param[in] playedDurationMs Duration of the ads played in milliseconds
+	 */
+	void AccumulateAdOverrun(const std::string &breakId,
+		uint32_t playedDurationMs);
+
+	/**
 	 * @brief Check if all ads in an adbreak are resolved.
 	 * @param[in] periodId Ad break ID
 	 * @return true if all ads in the break are resolved
@@ -920,6 +942,17 @@ public:
 	 *        ad boundaries again (mirrors live-CDAI TSB behaviour).
 	 */
 	void ResetVodAdEventTracker();
+
+private:
+	/**
+	 * @brief Timing retained after manifest pruning, without retaining media.
+	 */
+	struct AdBreakEventTiming
+	{
+		AampTime offset; ///< Accumulated overrun at the first encounter.
+		bool accounted{false}; ///< Completion has updated the recording timeline.
+	};
+	std::unordered_map<std::string, AdBreakEventTiming> mAdBreakEventTiming{};
 };
 
 #endif /* ADMANAGER_MPD_H_ */
