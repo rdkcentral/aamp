@@ -294,6 +294,12 @@ void OCDMGSTSessionAdapter::ExtractSEI( GstBuffer *buffer)
 int OCDMGSTSessionAdapter::decrypt(GstBuffer *keyIDBuffer, GstBuffer *ivBuffer, GstBuffer *buffer, unsigned subSampleCount, GstBuffer *subSamplesBuffer, GstCaps* caps)
 {
 	int retValue = -1;
+	/* tune profiling: where one decrypt call spends its time (checks + SEI, wait for decryptMutex, the OCDM/TEE call) */
+	const gint64 decryptStartUs = g_get_monotonic_time();
+	gint64 preDoneUs = decryptStartUs;
+	gint64 lockedUs = decryptStartUs;
+	gint64 callDoneUs = decryptStartUs;
+	bool decryptCalled = false;
 
 	if (m_pOpenCDMSession)
 	{
@@ -307,6 +313,7 @@ int OCDMGSTSessionAdapter::decrypt(GstBuffer *keyIDBuffer, GstBuffer *ivBuffer, 
 		 */
 		MW_LOG_TRACE("DEBUG: Extract the SEI timestamps from encrypted content.");
 		ExtractSEI(buffer);
+		preDoneUs = g_get_monotonic_time();
 
 		if ((keyIDBuffer == nullptr) 
 			&& (false == m_drmHelper->isDecryptClearSamplesRequired())
@@ -318,6 +325,7 @@ int OCDMGSTSessionAdapter::decrypt(GstBuffer *keyIDBuffer, GstBuffer *ivBuffer, 
 		else
 		{
 			std::lock_guard<std::mutex> guard(decryptMutex);
+			lockedUs = g_get_monotonic_time();
 			uint64_t start_decrypt_time = GetCurrentTimeStampInMSec();
 
 			/* Added GST_IS_CAPS check also before passing gst caps to OCDM decrypt() as gst_caps_is_empty returns false when caps object is not of 
@@ -338,6 +346,8 @@ int OCDMGSTSessionAdapter::decrypt(GstBuffer *keyIDBuffer, GstBuffer *ivBuffer, 
 				/* CID:328751 - Waiting while holding a lock, got detected due to usage of external API. It may be replaced if approach is redesigned in future */
 				retValue = opencdm_gstreamer_session_decrypt(m_pOpenCDMSession, buffer, subSamplesBuffer, subSampleCount, ivBuffer, keyIDBuffer, 0);
 			uint64_t end_decrypt_time = GetCurrentTimeStampInMSec();
+			callDoneUs = g_get_monotonic_time();
+			decryptCalled = true;
 			if (retValue != 0)
 			{
 				GstMapInfo keyIDMap;
@@ -378,6 +388,24 @@ int OCDMGSTSessionAdapter::decrypt(GstBuffer *keyIDBuffer, GstBuffer *ivBuffer, 
 				}
 				gst_buffer_unmap(buffer, &mapInfo);
 			}
+		}
+	}
+	if (decryptCalled && PIIsTuneProfileActive())
+	{
+		const double preMs = (preDoneUs - decryptStartUs) / 1000.0;
+		const double lockMs = (lockedUs - preDoneUs) / 1000.0;
+		const double callMs = (callDoneUs - lockedUs) / 1000.0;
+		const double totalMs = (g_get_monotonic_time() - decryptStartUs) / 1000.0;
+		PITuneProfileCount("ocdm_decrypt_pre_ms", preMs);
+		PITuneProfileCount("ocdm_decrypt_lock_wait_ms", lockMs);
+		PITuneProfileCount("ocdm_decrypt_call_ms", callMs);
+		const unsigned calls = PITuneProfileCount("ocdm_decrypt_total_ms", totalMs);
+		if (calls <= 10)
+		{
+			char detail[200];
+			snprintf(detail, sizeof(detail), "n=%u size=%" G_GSIZE_FORMAT " subsamples=%u pre_ms=%.2f lock_wait_ms=%.2f ocdm_call_ms=%.2f total_ms=%.2f rc=%d",
+				calls, buffer ? gst_buffer_get_size(buffer) : static_cast<gsize>(0), subSampleCount, preMs, lockMs, callMs, totalMs, retValue);
+			PILogTuneProfileEvent("ocdm_decrypt_call", detail);
 		}
 	}
 	return retValue;

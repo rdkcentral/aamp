@@ -53,6 +53,12 @@ void PITuneProfileBegin(const char* label);
 void PITuneProfileEnd(const char* result);
 /** @brief Logs a tune-relative event while a tune profile window is active. */
 void PILogTuneProfileEvent(const char* event, const char* detail = "");
+/**
+ * @brief Adds one sample to a named per-tune counter (reported as COUNTER: calls, sum, avg, max).
+ *        Use it for hot paths that must not log every call (decrypt, appsrc push, need-data).
+ * @return the number of samples recorded so far in this tune window including this one, or 0 when no tune is being profiled
+ */
+unsigned PITuneProfileCount(const char* name, double value = 0.0);
 
 /**
  * @brief Handle for one measured middleware scope, see PIProfileScopeEnter().
@@ -61,6 +67,7 @@ struct PIScopeToken
 {
 	unsigned epoch = 0;
 	long long startNs = 0;
+	long long startCpuNs = 0;
 	bool tracked = false;
 	bool callout = false;
 };

@@ -1936,6 +1936,361 @@ static gboolean gstappsrc_seek(void *src, guint64 offset, void* _this)
 	MW_LOG_TRACE("appsrc %p seek-signal - offset %" G_GUINT64_FORMAT, src, offset);
 	return TRUE;
 }
+/* ---------------------------------------------------------------------------------------------
+ * Tune profiling helpers.
+ * Observation only: they add pad probes, signal loggers and log lines and never change pipeline
+ * behaviour. Everything is reported through PILogTuneProfileEvent / PITuneProfileCount, which are
+ * silent unless a tune profile window is open. Probes and handlers capture no player pointer, so
+ * they stay safe if they fire while the pipeline is being torn down.
+ * --------------------------------------------------------------------------------------------- */
+static const unsigned kGstProfileMaxEventsPerPad = 12;
+static const unsigned kGstProfileBuffersLoggedIndividually = 8;
+static const unsigned kGstProfileMaxBuffersPerPad = 48;
+static const unsigned kGstProfileMaxBusStreamStatus = 60;
+static const unsigned kGstProfileMaxTopologyElements = 150;
+
+static const char* GstProfileObjectName(GstObject* object)
+{
+	const gchar* name = object ? GST_OBJECT_NAME(object) : nullptr;
+	return name ? name : "unknown";
+}
+
+struct GstProfileFlowTrace
+{
+	explicit GstProfileFlowTrace(const char* traceLabel) : label(traceLabel ? traceLabel : ""), buffers(0), events(0), bytes(0) {}
+	std::string label;
+	std::atomic<unsigned> buffers;
+	std::atomic<unsigned> events;
+	std::atomic<guint64> bytes;
+};
+
+static void GstProfileFlowTraceDestroy(gpointer data)
+{
+	delete static_cast<GstProfileFlowTrace*>(data);
+}
+
+/* Logs serialized events and the first buffers crossing a pad, then removes itself. */
+static GstPadProbeReturn GstProfileFlowProbeCallback(GstPad* pad, GstPadProbeInfo* info, gpointer data)
+{
+	auto* trace = static_cast<GstProfileFlowTrace*>(data);
+	if (!trace || !PIIsTuneProfileActive())
+	{
+		return GST_PAD_PROBE_REMOVE;
+	}
+	char detail[256];
+	if (info->type & GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM)
+	{
+		GstEvent* event = GST_PAD_PROBE_INFO_EVENT(info);
+		if (event && trace->events.fetch_add(1) < kGstProfileMaxEventsPerPad)
+		{
+			char extra[96] = "";
+			if (GST_EVENT_TYPE(event) == GST_EVENT_CAPS)
+			{
+				GstCaps* caps = nullptr;
+				gst_event_parse_caps(event, &caps);
+				if (caps && gst_caps_get_size(caps) > 0)
+				{
+					snprintf(extra, sizeof(extra), " caps=%s", gst_structure_get_name(gst_caps_get_structure(caps, 0)));
+				}
+			}
+			snprintf(detail, sizeof(detail), "pad=%s event=%s%s", trace->label.c_str(), GST_EVENT_TYPE_NAME(event), extra);
+			PILogTuneProfileEvent("gst_pad_event", detail);
+		}
+	}
+	else if (info->type & GST_PAD_PROBE_TYPE_BUFFER_LIST)
+	{
+		GstBufferList* list = GST_PAD_PROBE_INFO_BUFFER_LIST(info);
+		if (list && trace->buffers.fetch_add(gst_buffer_list_length(list)) == 0)
+		{
+			snprintf(detail, sizeof(detail), "pad=%s buffer_list_length=%u", trace->label.c_str(), gst_buffer_list_length(list));
+			PILogTuneProfileEvent("gst_pad_buffer", detail);
+		}
+	}
+	else if (info->type & GST_PAD_PROBE_TYPE_BUFFER)
+	{
+		GstBuffer* buffer = GST_PAD_PROBE_INFO_BUFFER(info);
+		if (buffer)
+		{
+			const unsigned count = trace->buffers.fetch_add(1) + 1;
+			const gsize size = gst_buffer_get_size(buffer);
+			const guint64 totalBytes = trace->bytes.fetch_add(size) + size;
+			if (count <= kGstProfileBuffersLoggedIndividually || count == 16 || count == 32)
+			{
+				snprintf(detail, sizeof(detail),
+					"pad=%s n=%u size=%" G_GSIZE_FORMAT " total_bytes=%" G_GUINT64_FORMAT " pts_ms=%" G_GUINT64_FORMAT " key=%d",
+					trace->label.c_str(), count, size, totalBytes,
+					GST_BUFFER_PTS_IS_VALID(buffer) ? static_cast<guint64>(GST_BUFFER_PTS(buffer) / GST_MSECOND) : G_MAXUINT64,
+					GST_BUFFER_FLAG_IS_SET(buffer, GST_BUFFER_FLAG_DELTA_UNIT) ? 0 : 1);
+				PILogTuneProfileEvent("gst_pad_buffer", detail);
+			}
+			if (count >= kGstProfileMaxBuffersPerPad)
+			{
+				return GST_PAD_PROBE_REMOVE;
+			}
+		}
+	}
+	return GST_PAD_PROBE_OK;
+}
+
+static void GstProfileAttachFlowProbe(GstElement* element, const char* padName, const char* label)
+{
+	if (!element || !PIIsTuneProfileActive())
+	{
+		return;
+	}
+	GstPad* pad = gst_element_get_static_pad(element, padName);
+	if (!pad)
+	{
+		return;
+	}
+	auto* trace = new GstProfileFlowTrace(label);
+	const GstPadProbeType mask = static_cast<GstPadProbeType>(
+		GST_PAD_PROBE_TYPE_BUFFER | GST_PAD_PROBE_TYPE_BUFFER_LIST | GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM);
+	if (!gst_pad_add_probe(pad, mask, GstProfileFlowProbeCallback, trace, GstProfileFlowTraceDestroy))
+	{
+		delete trace;
+	}
+	gst_object_unref(pad);
+}
+
+static void GstProfileOnElementPadAdded(GstElement* element, GstPad* pad, gpointer)
+{
+	char detail[160];
+	snprintf(detail, sizeof(detail), "element=%s pad=%s",
+		GstProfileObjectName(GST_OBJECT(element)), GstProfileObjectName(GST_OBJECT(pad)));
+	PILogTuneProfileEvent("gst_element_pad_added", detail);
+}
+
+static void GstProfileOnElementNoMorePads(GstElement* element, gpointer)
+{
+	PILogTuneProfileEvent("gst_element_no_more_pads", GstProfileObjectName(GST_OBJECT(element)));
+}
+
+/* Logs creation of every element decodebin builds inside a per-track playbin, plus its pad/no-more-pads
+ * signals, and attaches flow probes to the DRM decryptor (the element that blocks on the license). */
+static void GstProfileOnElementSetup(void* playbin, GstElement* element)
+{
+	if (!element || !PIIsTuneProfileActive())
+	{
+		return;
+	}
+	GstElementFactory* factory = gst_element_get_factory(element);
+	const char* elementName = GstProfileObjectName(GST_OBJECT(element));
+	const char* playbinName = GstProfileObjectName(static_cast<GstObject*>(playbin));
+	char detail[256];
+	snprintf(detail, sizeof(detail), "playbin=%s element=%s factory=%s",
+		playbinName, elementName, factory ? GST_OBJECT_NAME(factory) : "none");
+	PILogTuneProfileEvent("gst_element_setup", detail);
+	g_signal_connect(element, "pad-added", G_CALLBACK(GstProfileOnElementPadAdded), nullptr);
+	g_signal_connect(element, "no-more-pads", G_CALLBACK(GstProfileOnElementNoMorePads), nullptr);
+	if (gst_StartsWith(elementName, GstPluginNamePR) || gst_StartsWith(elementName, GstPluginNameWV) ||
+		gst_StartsWith(elementName, GstPluginNameCK) || gst_StartsWith(elementName, GstPluginNameVMX))
+	{
+		char label[128];
+		snprintf(label, sizeof(label), "%s/%s.sink", playbinName, elementName);
+		GstProfileAttachFlowProbe(element, "sink", label);
+		snprintf(label, sizeof(label), "%s/%s.src", playbinName, elementName);
+		GstProfileAttachFlowProbe(element, "src", label);
+	}
+}
+
+/* Logs bus messages the player does not otherwise record: they explain async state changes, latency,
+ * buffering and any warning raised by an element while the pipeline prerolls. */
+static void GstProfileLogBusMessage(GstMessage* msg)
+{
+	if (!msg || !PIIsTuneProfileActive())
+	{
+		return;
+	}
+	const GstMessageType type = GST_MESSAGE_TYPE(msg);
+	const char* source = GstProfileObjectName(GST_MESSAGE_SRC(msg));
+	char detail[256];
+	switch (type)
+	{
+		case GST_MESSAGE_ERROR:
+		case GST_MESSAGE_WARNING:
+		case GST_MESSAGE_INFO:
+		{
+			GError* error = nullptr;
+			gchar* debug = nullptr;
+			if (type == GST_MESSAGE_ERROR)
+			{
+				gst_message_parse_error(msg, &error, &debug);
+			}
+			else if (type == GST_MESSAGE_WARNING)
+			{
+				gst_message_parse_warning(msg, &error, &debug);
+			}
+			else
+			{
+				gst_message_parse_info(msg, &error, &debug);
+			}
+			snprintf(detail, sizeof(detail), "type=%s src=%s text=%.150s",
+				GST_MESSAGE_TYPE_NAME(msg), source, (error && error->message) ? error->message : "none");
+			PILogTuneProfileEvent("gst_bus_message", detail);
+			if (error)
+			{
+				g_error_free(error);
+			}
+			g_free(debug);
+			break;
+		}
+		case GST_MESSAGE_BUFFERING:
+		{
+			gint percent = 0;
+			gst_message_parse_buffering(msg, &percent);
+			snprintf(detail, sizeof(detail), "type=BUFFERING src=%s percent=%d", source, percent);
+			PILogTuneProfileEvent("gst_bus_message", detail);
+			break;
+		}
+		case GST_MESSAGE_STREAM_STATUS:
+		{
+			if (PITuneProfileCount("bus_stream_status") <= kGstProfileMaxBusStreamStatus)
+			{
+				GstStreamStatusType status = GST_STREAM_STATUS_TYPE_CREATE;
+				GstElement* owner = nullptr;
+				gst_message_parse_stream_status(msg, &status, &owner);
+				snprintf(detail, sizeof(detail), "type=STREAM_STATUS src=%s owner=%s status=%d",
+					source, GstProfileObjectName(GST_OBJECT(owner)), static_cast<int>(status));
+				PILogTuneProfileEvent("gst_bus_message", detail);
+			}
+			break;
+		}
+		case GST_MESSAGE_ELEMENT:
+		{
+			if (!gst_StartsWith(source, "rialtomse"))
+			{
+				const GstStructure* structure = gst_message_get_structure(msg);
+				snprintf(detail, sizeof(detail), "type=ELEMENT src=%s structure=%s",
+					source, structure ? gst_structure_get_name(structure) : "none");
+				PILogTuneProfileEvent("gst_bus_message", detail);
+			}
+			break;
+		}
+		case GST_MESSAGE_ASYNC_START:
+		case GST_MESSAGE_LATENCY:
+		case GST_MESSAGE_NEW_CLOCK:
+		case GST_MESSAGE_STREAM_START:
+		case GST_MESSAGE_REQUEST_STATE:
+		case GST_MESSAGE_RESET_TIME:
+		{
+			snprintf(detail, sizeof(detail), "type=%s src=%s", GST_MESSAGE_TYPE_NAME(msg), source);
+			PILogTuneProfileEvent("gst_bus_message", detail);
+			break;
+		}
+		default:
+			break;
+	}
+}
+
+/* Logs every readable scalar property of an element in chunks that fit one log line. */
+static void GstProfileLogObjectProperties(const char* event, const char* prefix, GObject* object)
+{
+	if (!object)
+	{
+		return;
+	}
+	guint propertyCount = 0;
+	GParamSpec** properties = g_object_class_list_properties(G_OBJECT_GET_CLASS(object), &propertyCount);
+	if (!properties)
+	{
+		return;
+	}
+	const std::string header = std::string(prefix) + " ";
+	std::string line = header;
+	for (guint i = 0; i < propertyCount; ++i)
+	{
+		GParamSpec* spec = properties[i];
+		const GType valueType = G_PARAM_SPEC_VALUE_TYPE(spec);
+		if (!(spec->flags & G_PARAM_READABLE) || G_TYPE_IS_OBJECT(valueType) || valueType == G_TYPE_POINTER ||
+			!g_strcmp0(spec->name, "last-sample") || !g_strcmp0(spec->name, "name") || !g_strcmp0(spec->name, "parent"))
+		{
+			continue;
+		}
+		GValue value = G_VALUE_INIT;
+		g_value_init(&value, valueType);
+		g_object_get_property(object, spec->name, &value);
+		gchar* text = g_strdup_value_contents(&value);
+		std::string item = std::string(spec->name) + "=" + (text ? text : "null") + " ";
+		if (item.size() > 300)
+		{
+			item.resize(300);
+		}
+		if (line.size() + item.size() > 380 && line.size() > header.size())
+		{
+			PILogTuneProfileEvent(event, line.c_str());
+			line = header;
+		}
+		line += item;
+		g_free(text);
+		g_value_unset(&value);
+	}
+	if (line.size() > header.size())
+	{
+		PILogTuneProfileEvent(event, line.c_str());
+	}
+	g_free(properties);
+}
+
+/* One-shot snapshot at first frame: every element in the pipeline with its factory, parent and state,
+ * and the full property set of the Rialto sinks (async/sync/ts-offset/... decide preroll behaviour).
+ * Its own cost is logged so the small perturbation it adds to the measured tune is known. */
+static void GstProfileDumpPipelineState(GstElement* pipeline)
+{
+	if (!pipeline || !PIIsTuneProfileActive() || PITuneProfileCount("pipeline_state_dump") != 1)
+	{
+		return;
+	}
+	const gint64 startUs = g_get_monotonic_time();
+	GstIterator* iterator = gst_bin_iterate_recurse(GST_BIN(pipeline));
+	if (iterator)
+	{
+		GValue item = G_VALUE_INIT;
+		gboolean done = FALSE;
+		while (!done)
+		{
+			switch (gst_iterator_next(iterator, &item))
+			{
+				case GST_ITERATOR_OK:
+				{
+					GstElement* element = GST_ELEMENT(g_value_get_object(&item));
+					GstState current = GST_STATE_VOID_PENDING;
+					GstState pending = GST_STATE_VOID_PENDING;
+					gst_element_get_state(element, &current, &pending, 0);
+					GstElementFactory* factory = gst_element_get_factory(element);
+					const char* elementName = GstProfileObjectName(GST_OBJECT(element));
+					if (PITuneProfileCount("pipeline_topology_elements") <= kGstProfileMaxTopologyElements)
+					{
+						char detail[256];
+						snprintf(detail, sizeof(detail), "element=%s factory=%s parent=%s state=%s pending=%s",
+							elementName, factory ? GST_OBJECT_NAME(factory) : "none",
+							GstProfileObjectName(GST_OBJECT_PARENT(GST_OBJECT(element))),
+							gst_element_state_get_name(current), gst_element_state_get_name(pending));
+						PILogTuneProfileEvent("gst_topology_element", detail);
+					}
+					if (gst_StartsWith(elementName, "rialtomse"))
+					{
+						GstProfileLogObjectProperties("gst_sink_properties", elementName, G_OBJECT(element));
+					}
+					g_value_reset(&item);
+					break;
+				}
+				case GST_ITERATOR_RESYNC:
+					gst_iterator_resync(iterator);
+					break;
+				default:
+					done = TRUE;
+					break;
+			}
+		}
+		g_value_unset(&item);
+		gst_iterator_free(iterator);
+	}
+	char detail[64];
+	snprintf(detail, sizeof(detail), "cost_ms=%.2f", (g_get_monotonic_time() - startUs) / 1000.0);
+	PILogTuneProfileEvent("gst_pipeline_state_dump_cost", detail);
+}
+
 static GstMediaType gstGetMediaTypeForSource(const void  *source, const void *_this)
 {
 	if (source && _this)
@@ -1984,6 +2339,20 @@ static void gst_need_data(void *source, guint size, void *_this)
 					gstGetMediaTypeName(mediaType), size);
 				PILogTuneProfileEvent("gst_appsrc_first_need_data", detail);
 			}
+			else if (PIIsTuneProfileActive())
+			{
+				/* need-data cadence: shows whether appsrc is being fed as fast as it asks */
+				char counterName[48];
+				snprintf(counterName, sizeof(counterName), "appsrc_need_data_%s", gstGetMediaTypeName(mediaType));
+				const unsigned calls = PITuneProfileCount(counterName, size);
+				if (calls <= 8)
+				{
+					char detail[96];
+					snprintf(detail, sizeof(detail), "media=%s n=%u requested_bytes=%u",
+						gstGetMediaTypeName(mediaType), calls + 1, size);
+					PILogTuneProfileEvent("gst_appsrc_need_data", detail);
+				}
+			}
 			int media = static_cast<int>(mediaType);
 			{
 				PI_PROFILE_CALLOUT("client_callback::NeedData");
@@ -2012,6 +2381,18 @@ static void gst_enough_data(GstElement *source, void *_this)
 				struct gst_media_stream *stream = &privatePlayer->gstPrivateContext->stream[mediaType];
 				if(stream)
 				{
+					if (PIIsTuneProfileActive())
+					{
+						char counterName[48];
+						snprintf(counterName, sizeof(counterName), "appsrc_enough_data_%s", gstGetMediaTypeName(mediaType));
+						const unsigned calls = PITuneProfileCount(counterName);
+						if (calls <= 4)
+						{
+							char detail[64];
+							snprintf(detail, sizeof(detail), "media=%s n=%u", gstGetMediaTypeName(mediaType), calls);
+							PILogTuneProfileEvent("gst_appsrc_enough_data", detail);
+						}
+					}
 					int media = static_cast<int>(mediaType);
 					{
 						PI_PROFILE_CALLOUT("client_callback::EnoughData");
@@ -2041,6 +2422,12 @@ void InterfacePlayerRDK::InitializeSourceForPlayer(void *PlayerInstance, void * 
 	privatePlayer->SignalConnect(source, "need-data", G_CALLBACK(gst_need_data), _this);
 	privatePlayer->SignalConnect(source, "enough-data", G_CALLBACK(gst_enough_data), _this);	/* Sets up the call back function for enough data event */
 	privatePlayer->SignalConnect(source, "seek-data", G_CALLBACK(gstappsrc_seek), _this);		/* Sets up the call back function for seek data event */
+	if (PIIsTuneProfileActive())
+	{
+		char probeLabel[64];
+		snprintf(probeLabel, sizeof(probeLabel), "appsrc_%s.src", gstGetMediaTypeName(mediaType));
+		GstProfileAttachFlowProbe(GST_ELEMENT(source), "src", probeLabel);
+	}
 	PI_PROFILE_GST_CALL("gst_app_src_set_stream_type", gst_app_src_set_stream_type(GST_APP_SRC(source), GST_APP_STREAM_TYPE_SEEKABLE));
 	if (eGST_MEDIATYPE_VIDEO == mediaType )
 	{
@@ -2298,6 +2685,7 @@ static void GstPlayer_OnDemuxPadAddedCb(GstElement* demux, GstPad* newPad, void*
 static void element_setup_cb(void *playbin, void *element, void *instance)
 {
 	PI_PROFILE_SCOPE("gst_cb::element_setup");
+	GstProfileOnElementSetup(playbin, static_cast<GstElement*>(element));
 	gchar* elemName = gst_element_get_name((GstElement*)element);
 	if (elemName && gst_StartsWith(elemName, "qtdemux"))
 	{
@@ -3497,6 +3885,7 @@ void InterfacePlayerRDK::SetPlayerName(std::string name)
 bool InterfacePlayerRDK::SendHelper(int type, const void *ptr, size_t len, double fpts, double fdts, double fDuration, double fragmentPTSoffset, bool copy, bool initFragment, bool &discontinuity, bool &notifyFirstBufferProcessed, bool &sendNewSegmentEvent, bool &resetTrickUTC, bool &firstBufferPushed)
 {
 	PI_PROFILE_SCOPE("InterfacePlayerRDK::SendHelper");
+	const gint64 sendHelperStartUs = g_get_monotonic_time();
 	GstMediaType mediaType = static_cast<GstMediaType>(type);
 	GstClockTime pts = (GstClockTime)(fpts * GST_SECOND);
 	GstClockTime dts = (GstClockTime)(fdts * GST_SECOND);
@@ -3519,7 +3908,10 @@ bool InterfacePlayerRDK::SendHelper(int type, const void *ptr, size_t len, doubl
 	bool firstAppSrcPushSucceeded = false;
 	// Make sure source element is present before data is injected
 	// If format is FORMAT_INVALID, we don't know what we are doing here
-	pthread_mutex_lock(&stream->sourceLock);
+	{
+		PI_PROFILE_SCOPE("SendHelper::source_lock_wait");
+		pthread_mutex_lock(&stream->sourceLock);
+	}
 
 	if (!stream->sourceConfigured && stream->format != GST_FORMAT_INVALID)
 	{
@@ -3721,6 +4113,29 @@ bool InterfacePlayerRDK::SendHelper(int type, const void *ptr, size_t len, doubl
 		}
 	}
 	discontinuity = isFirstBuffer || discontinuity;
+	if (bPushBuffer && PIIsTuneProfileActive())
+	{
+		/* Every injected fragment until the tune ends: which track, how big, how long SendHelper took
+		 * and how full appsrc already was. Shows whether preroll waits for AAMP's data or for the sinks. */
+		char counterName[48];
+		snprintf(counterName, sizeof(counterName), "sendhelper_%s", gstGetMediaTypeName(mediaType));
+		const double callMs = (g_get_monotonic_time() - sendHelperStartUs) / 1000.0;
+		const unsigned calls = PITuneProfileCount(counterName, callMs);
+		if (calls <= 16)
+		{
+			guint64 queuedBytes = 0;
+			if (stream->source && GST_IS_APP_SRC(stream->source))
+			{
+				g_object_get(stream->source, "current-level-bytes", &queuedBytes, NULL);
+			}
+			char detail[256];
+			snprintf(detail, sizeof(detail),
+				"media=%s n=%u init=%d ok=%d size=%zu pts_s=%.3f dts_s=%.3f dur_ms=%.0f first=%d discont=%d call_ms=%.2f appsrc_queued_bytes=%" G_GUINT64_FORMAT,
+				gstGetMediaTypeName(mediaType), calls, initFragment, firstAppSrcPushSucceeded, len, fpts, fdts,
+				fDuration * 1000.0, isFirstBuffer, discontinuity, callMs, queuedBytes);
+			PILogTuneProfileEvent("gst_appsrc_push", detail);
+		}
+	}
 	pthread_mutex_unlock(&stream->sourceLock);
 	if (firstAppSrcPushSucceeded && PIIsTuneProfileActive() &&
 		!stream->tuneTraceAppSrcFirstBufferLogged.exchange(true))
@@ -4357,6 +4772,9 @@ void InterfacePlayerRDK::NotifyFirstFrame(int mediaType, const char* trigger)
 		PlayerLogManager::setLogLevel(mLOGLEVEL_WARN);				//Align with player LogTuneComplete once the first frame starts, required for prod builds
 	}
 	interfacePlayerPriv->gstPrivateContext->RecordConfigureToFirstFrame();
+	/* configure_to_first_frame is already recorded above, so this snapshot does not distort that metric;
+	 * its own cost is logged as gst_pipeline_state_dump_cost. */
+	GstProfileDumpPipelineState(interfacePlayerPriv->gstPrivateContext->pipeline);
 	if(notifyFirstFrameCallback)
 	{
 		{
@@ -5462,6 +5880,7 @@ static GstBusSyncReply bus_sync_handler(GstBus * bus, GstMessage * msg, Interfac
 	PI_PROFILE_SCOPE("gst_cb::bus_sync_handler");
 	InterfacePlayerPriv* privatePlayer = pInterfacePlayerRDK->GetPrivatePlayer();
 	HANDLER_CONTROL_HELPER( privatePlayer->gstPrivateContext->syncControl, GST_BUS_PASS);
+	GstProfileLogBusMessage(msg);
 	switch(GST_MESSAGE_TYPE(msg))
 	{
 		case GST_MESSAGE_STATE_CHANGED:
@@ -5490,6 +5909,17 @@ static GstBusSyncReply bus_sync_handler(GstBus * bus, GstMessage * msg, Interfac
 					: isPipeline ? "gst_pipeline_state_changed" : "gst_rialto_sink_state_changed";
 				PILogTuneProfileEvent(event, stateDetail);
 			}
+			else if (PIIsTuneProfileActive())
+			{
+				/* every other element (playbins, demux, decryptor, queues, ...): shows which one is slow to preroll */
+				char stateDetail[256];
+				snprintf(stateDetail, sizeof(stateDetail), "src=%s old=%s new=%s pending=%s",
+					sourceName ? sourceName : "unknown",
+					gst_element_state_get_name(old_state),
+					gst_element_state_get_name(new_state),
+					gst_element_state_get_name(pending_state));
+				PILogTuneProfileEvent("gst_element_state_changed", stateDetail);
+			}
 			/* Moved the below code block from bus_message() async handler to bus_sync_handler()
 			 * to avoid a timing case crash when accessing wrong video_sink element after it got deleted during pipeline reconfigure on codec change in mid of playback.
 			 */
@@ -5511,11 +5941,11 @@ static GstBusSyncReply bus_sync_handler(GstBus * bus, GstMessage * msg, Interfac
 						{
 							MW_LOG_MIL("InterfacePlayerRDK - using %s, setting cached rectangle(%s)",
 								GST_OBJECT_NAME(msg->src), privatePlayer->gstPrivateContext->videoRectangle);
-							g_object_set(msg->src, "rectangle", privatePlayer->gstPrivateContext->videoRectangle, NULL);
+							PI_PROFILE_GST_CALL("g_object_set_rectangle", g_object_set(msg->src, "rectangle", privatePlayer->gstPrivateContext->videoRectangle, NULL));
 						}
 						MW_LOG_MIL("InterfacePlayerRDK - using %s, setting cached video mute(%d)",
 							GST_OBJECT_NAME(msg->src), privatePlayer->gstPrivateContext->videoMuted);
-						g_object_set(msg->src, "show-video-window", !privatePlayer->gstPrivateContext->videoMuted, NULL);
+						PI_PROFILE_GST_CALL("g_object_set_show_video_window", g_object_set(msg->src, "show-video-window", !privatePlayer->gstPrivateContext->videoMuted, NULL));
 					}
 					else if ((privatePlayer->gstPrivateContext->using_westerossink) && !(pInterfacePlayerRDK->m_gstConfigParam->enableRectPropertyCfg))
 					{
@@ -5555,6 +5985,13 @@ static GstBusSyncReply bus_sync_handler(GstBus * bus, GstMessage * msg, Interfac
 			}
 			if (old_state == GST_STATE_NULL && new_state == GST_STATE_READY)
 			{
+				if (isRialtoSink && PIIsTuneProfileActive())
+				{
+					/* sees exactly when buffers and events reach each Rialto sink, independent of the sink's own state messages */
+					char probeLabel[96];
+					snprintf(probeLabel, sizeof(probeLabel), "%s.sink", sourceName);
+					GstProfileAttachFlowProbe(GST_ELEMENT(msg->src), "sink", probeLabel);
+				}
 				if ((NULL != msg->src) && GstPlayer_isVideoOrAudioDecoder(GST_OBJECT_NAME(msg->src), pInterfacePlayerRDK))
 				{
 					if (GstPlayer_isVideoDecoder(GST_OBJECT_NAME(msg->src), pInterfacePlayerRDK))

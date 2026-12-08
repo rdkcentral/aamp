@@ -109,7 +109,11 @@ namespace
 	using SteadyClock = std::chrono::steady_clock;
 	constexpr char kPathSeparator = '\x1f';
 	constexpr size_t kMaxIntervals = 50000;
-	constexpr size_t kMaxReportRows = 250;
+	constexpr size_t kMaxReportRows = 400;
+	constexpr size_t kMaxScopeIntervals = 3000;
+	constexpr size_t kMaxMilestones = 3000;
+	/* Scopes shorter than this are only aggregated in the call tree, not listed in the scope timeline. */
+	constexpr long long kMinScopeIntervalNs = 300000;
 	constexpr size_t kNoCalloutIndex = static_cast<size_t>(-1);
 	std::atomic<unsigned long long> gNextApiCallId{1};
 	std::atomic<unsigned long long> gNextGstApiCallId{1};
@@ -123,20 +127,101 @@ namespace
 		return static_cast<double>(ns) / 1e6;
 	}
 
+	long long CpuClockNs(clockid_t clock)
+	{
+		struct timespec ts;
+		if (clock_gettime(clock, &ts) != 0)
+		{
+			return 0;
+		}
+		return static_cast<long long>(ts.tv_sec) * 1000000000LL + ts.tv_nsec;
+	}
+	/* CPU time consumed by the calling thread: a scope with cpu << wall spent its time waiting, not computing. */
+	long long ThreadCpuNs()
+	{
+		return CpuClockNs(CLOCK_THREAD_CPUTIME_ID);
+	}
+	long long ProcessCpuNs()
+	{
+		return CpuClockNs(CLOCK_PROCESS_CPUTIME_ID);
+	}
+
 	struct ScopeStat
 	{
 		unsigned long long count = 0;
 		long long totalNs = 0;
+		long long cpuNs = 0;
 		long long maxNs = 0;
 		long long minNs = LLONG_MAX;
-		void Add(long long ns)
+		void Add(long long ns, long long cpu = 0)
 		{
 			count++;
 			totalNs += ns;
+			cpuNs += cpu;
 			maxNs = std::max(maxNs, ns);
 			minNs = std::min(minNs, ns);
 		}
 	};
+
+	struct ScopeInterval
+	{
+		unsigned long long rootCallId;
+		std::string name;
+		std::string parent;
+		size_t depth;
+		size_t threadId;
+		long long startNs;
+		long long endNs;
+		long long cpuNs;
+		bool callout;
+	};
+
+	struct MilestoneRecord
+	{
+		long long timeNs;
+		long long procCpuNs;
+		size_t threadId;
+		std::string event;
+		std::string detail;
+	};
+
+	struct CounterStat
+	{
+		unsigned long long calls = 0;
+		double sum = 0.0;
+		double max = 0.0;
+	};
+
+	/* Aggregate jiffies from the first line of /proc/stat (all cores). */
+	struct SystemCpuSample
+	{
+		unsigned long long user = 0;
+		unsigned long long nice = 0;
+		unsigned long long sys = 0;
+		unsigned long long idle = 0;
+		unsigned long long iowait = 0;
+		unsigned long long irq = 0;
+		unsigned long long softirq = 0;
+		unsigned long long steal = 0;
+		bool valid = false;
+	};
+
+	SystemCpuSample ReadSystemCpu()
+	{
+		SystemCpuSample sample;
+		FILE* file = fopen("/proc/stat", "r");
+		if (file)
+		{
+			char label[16] = {0};
+			if (fscanf(file, "%15s %llu %llu %llu %llu %llu %llu %llu %llu", label, &sample.user, &sample.nice,
+				&sample.sys, &sample.idle, &sample.iowait, &sample.irq, &sample.softirq, &sample.steal) >= 5)
+			{
+				sample.valid = true;
+			}
+			fclose(file);
+		}
+		return sample;
+	}
 
 	struct ThreadStat
 	{
@@ -208,10 +293,17 @@ namespace
 		Intervals calloutIntervals;
 		std::vector<ApiInterval> apiIntervals;
 		std::vector<GstApiInterval> gstApiIntervals;
+		std::vector<ScopeInterval> scopeIntervals;
+		std::vector<MilestoneRecord> milestones;
+		std::map<std::string, CounterStat> counters;
 		std::map<unsigned long long, ActiveGstApiCall> activeGstApiCalls;
 		std::map<unsigned long long, ActiveApiCall> activeApiCalls;
 		std::map<size_t, ThreadStat> threads;
+		SystemCpuSample startSystemCpu;
+		long long startProcessCpuNs = 0;
 		bool intervalsTruncated = false;
+		bool scopeIntervalsTruncated = false;
+		bool milestonesTruncated = false;
 	};
 
 	TuneProfileData& Data()
@@ -355,6 +447,7 @@ namespace
 			const ScopeStat& s = child.second.stat;
 			f.stat.count += s.count;
 			f.stat.totalNs += s.totalNs;
+			f.stat.cpuNs += s.cpuNs;
 			f.stat.maxNs = std::max(f.stat.maxNs, s.maxNs);
 			f.stat.minNs = std::min(f.stat.minNs, s.minNs);
 			f.selfNs += std::max(0LL, s.totalNs - ChildrenTotalNs(child.second));
@@ -385,8 +478,8 @@ namespace
 			gRowsPrinted++;
 			const ScopeStat& s = child->second.stat;
 			const long long selfNs = std::max(0LL, s.totalNs - ChildrenTotalNs(child->second));
-			MW_LOG_MIL("PI_PERF   %*s%s  calls=%llu total=%.2f self=%.2f avg=%.2f max=%.2f ms (%.1f%% of tune)",
-				depth * 3, "", child->first.c_str(), s.count, ToMs(s.totalNs), ToMs(selfNs),
+			MW_LOG_MIL("PI_PERF   %*s%s  calls=%llu total=%.2f self=%.2f cpu=%.2f avg=%.2f max=%.2f ms (%.1f%% of tune)",
+				depth * 3, "", child->first.c_str(), s.count, ToMs(s.totalNs), ToMs(selfNs), ToMs(s.cpuNs),
 				s.count ? ToMs(s.totalNs) / s.count : 0.0, ToMs(s.maxNs),
 				windowNs > 0 ? 100.0 * s.totalNs / windowNs : 0.0);
 			PrintTree(child->second, depth + 1, windowNs);
@@ -401,13 +494,20 @@ namespace
 		d.calloutIntervals.clear();
 		d.apiIntervals.clear();
 		d.gstApiIntervals.clear();
+		d.scopeIntervals.clear();
+		d.milestones.clear();
+		d.counters.clear();
 		d.activeGstApiCalls.clear();
 		d.activeApiCalls.clear();
 		d.threads.clear();
 		d.intervalsTruncated = false;
+		d.scopeIntervalsTruncated = false;
+		d.milestonesTruncated = false;
 		d.label = label ? label : "";
 		d.result = "n/a";
 		d.windowStartNs = NowNs();
+		d.startSystemCpu = ReadSystemCpu();
+		d.startProcessCpuNs = ProcessCpuNs();
 		d.epoch.fetch_add(1, std::memory_order_acq_rel);
 	}
 
@@ -418,14 +518,21 @@ namespace
 		Intervals intervals, calloutIntervals;
 		std::vector<ApiInterval> apiIntervals;
 		std::vector<GstApiInterval> gstApiIntervals;
+		std::vector<ScopeInterval> scopeIntervals;
+		std::vector<MilestoneRecord> milestones;
+		std::map<std::string, CounterStat> counters;
 		std::map<unsigned long long, ActiveGstApiCall> activeGstApiCalls;
 		std::map<unsigned long long, ActiveApiCall> activeApiCalls;
 		std::map<size_t, ThreadStat> threads;
 		std::string label, result;
 		long long windowNs, windowStartNs, windowEndNs;
-		bool truncated;
+		bool truncated, scopeIntervalsTruncated, milestonesTruncated;
+		SystemCpuSample startSystemCpu;
+		long long startProcessCpuNs;
 		{
 			std::lock_guard<std::mutex> lock(d.mutex);
+			startSystemCpu = d.startSystemCpu;
+			startProcessCpuNs = d.startProcessCpuNs;
 			d.epoch.fetch_add(1, std::memory_order_acq_rel);
 			windowEndNs = NowNs();
 			windowStartNs = d.windowStartNs;
@@ -435,12 +542,17 @@ namespace
 			calloutIntervals.swap(d.calloutIntervals);
 			apiIntervals.swap(d.apiIntervals);
 			gstApiIntervals.swap(d.gstApiIntervals);
+			scopeIntervals.swap(d.scopeIntervals);
+			milestones.swap(d.milestones);
+			counters.swap(d.counters);
 			activeGstApiCalls.swap(d.activeGstApiCalls);
 			activeApiCalls.swap(d.activeApiCalls);
 			threads.swap(d.threads);
 			label = d.label;
 			result = d.result;
 			truncated = d.intervalsTruncated;
+			scopeIntervalsTruncated = d.scopeIntervalsTruncated;
+			milestonesTruncated = d.milestonesTruncated;
 		}
 		for (const auto& activeGstApi : activeGstApiCalls)
 		{
@@ -766,6 +878,81 @@ namespace
 				ToMs(call.overlappingNs), call.clippedAtTuneEnd, partners.c_str());
 		}
 
+		MW_LOG_MIL("PI_PERF ---- scope timeline: every scope >= 0.3 ms; cpu_ms is the thread's CPU time, wait_ms = wall - cpu (blocked: IPC, locks, sleeps) ----");
+		std::sort(scopeIntervals.begin(), scopeIntervals.end(), [](const ScopeInterval& a, const ScopeInterval& b)
+		{
+			return a.startNs != b.startNs ? a.startNs < b.startNs : a.depth < b.depth;
+		});
+		for (size_t i = 0; i < scopeIntervals.size(); ++i)
+		{
+			const ScopeInterval& s = scopeIntervals[i];
+			const long long wallNs = s.endNs - s.startNs;
+			MW_LOG_MIL("PI_PERF SCOPE_INTERVAL seq=%zu root_call_id=%llu depth=%zu scope=\"%s\" parent=\"%s\" thread=%zx start_ms=%.2f end_ms=%.2f wall_ms=%.2f cpu_ms=%.2f wait_ms=%.2f client=%d",
+				i + 1, s.rootCallId, s.depth, s.name.c_str(), s.parent.c_str(), s.threadId,
+				ToMs(s.startNs - windowStartNs), ToMs(s.endNs - windowStartNs), ToMs(wallNs), ToMs(s.cpuNs),
+				ToMs(std::max(0LL, wallNs - s.cpuNs)), s.callout);
+		}
+		if (scopeIntervalsTruncated)
+		{
+			MW_LOG_MIL("PI_PERF SCOPE_INTERVAL_TRUNCATED limit=%zu", kMaxScopeIntervals);
+		}
+
+		std::sort(milestones.begin(), milestones.end(), [](const MilestoneRecord& a, const MilestoneRecord& b)
+		{
+			return a.timeNs < b.timeNs;
+		});
+		MW_LOG_MIL("PI_PERF ---- milestone timeline (same events as the live MILESTONE lines, repeated so this report is self-contained) ----");
+		for (size_t i = 0; i < milestones.size(); ++i)
+		{
+			const MilestoneRecord& m = milestones[i];
+			MW_LOG_MIL("PI_PERF TIMELINE_EVENT seq=%zu tune_ms=%.2f thread=%zx proc_cpu_ms=%.2f event=%s detail=%s",
+				i + 1, ToMs(m.timeNs - windowStartNs), m.threadId, ToMs(m.procCpuNs), m.event.c_str(), m.detail.c_str());
+		}
+		if (milestonesTruncated)
+		{
+			MW_LOG_MIL("PI_PERF TIMELINE_EVENT_TRUNCATED limit=%zu", kMaxMilestones);
+		}
+
+		MW_LOG_MIL("PI_PERF ---- named counters (hot paths aggregated instead of logged per call) ----");
+		for (const auto& c : counters)
+		{
+			MW_LOG_MIL("PI_PERF COUNTER name=%s calls=%llu sum=%.2f avg=%.3f max=%.2f",
+				c.first.c_str(), c.second.calls, c.second.sum,
+				c.second.calls ? c.second.sum / c.second.calls : 0.0, c.second.max);
+		}
+
+		/* System-wide load during the tune window: tells a CPU-starved device from a genuinely waiting pipeline. */
+		const SystemCpuSample endSystemCpu = ReadSystemCpu();
+		if (startSystemCpu.valid && endSystemCpu.valid)
+		{
+			const auto delta = [](unsigned long long end, unsigned long long start) { return end >= start ? end - start : 0ULL; };
+			const unsigned long long user = delta(endSystemCpu.user, startSystemCpu.user) + delta(endSystemCpu.nice, startSystemCpu.nice);
+			const unsigned long long sys = delta(endSystemCpu.sys, startSystemCpu.sys);
+			const unsigned long long idle = delta(endSystemCpu.idle, startSystemCpu.idle);
+			const unsigned long long iowait = delta(endSystemCpu.iowait, startSystemCpu.iowait);
+			const unsigned long long irq = delta(endSystemCpu.irq, startSystemCpu.irq) + delta(endSystemCpu.softirq, startSystemCpu.softirq);
+			const unsigned long long steal = delta(endSystemCpu.steal, startSystemCpu.steal);
+			const double total = static_cast<double>(user + sys + idle + iowait + irq + steal);
+			const auto pctOf = [total](unsigned long long part) { return total > 0.0 ? 100.0 * part / total : 0.0; };
+			const long long processCpuNs = std::max(0LL, ProcessCpuNs() - startProcessCpuNs);
+			MW_LOG_MIL("PI_PERF SYSTEM_CPU cores=%u busy_pct=%.1f user_pct=%.1f sys_pct=%.1f iowait_pct=%.1f irq_pct=%.1f steal_pct=%.1f process_cpu_ms=%.2f process_cpu_pct_of_one_core=%.1f",
+				std::thread::hardware_concurrency(), 100.0 - pctOf(idle) - pctOf(iowait), pctOf(user), pctOf(sys),
+				pctOf(iowait), pctOf(irq), pctOf(steal), ToMs(processCpuNs),
+				windowNs > 0 ? 100.0 * processCpuNs / windowNs : 0.0);
+		}
+		{
+			double load1 = 0.0, load5 = 0.0, load15 = 0.0;
+			FILE* loadFile = fopen("/proc/loadavg", "r");
+			if (loadFile)
+			{
+				if (fscanf(loadFile, "%lf %lf %lf", &load1, &load5, &load15) == 3)
+				{
+					MW_LOG_MIL("PI_PERF SYSTEM_LOADAVG load1=%.2f load5=%.2f load15=%.2f", load1, load5, load15);
+				}
+				fclose(loadFile);
+			}
+		}
+
 		MW_LOG_MIL("PI_PERF ---- per thread (entry-point time) ----");
 		for (const auto& t : threads)
 		{
@@ -790,8 +977,8 @@ namespace
 				break;
 			}
 			const ScopeStat& s = f->second.stat;
-			MW_LOG_MIL("PI_PERF   %c %s  calls=%llu total=%.2f self=%.2f avg=%.2f max=%.2f min=%.2f ms (%.1f%% of tune)",
-				f->second.isEntryPoint ? 'E' : ' ', f->first.c_str(), s.count, ToMs(s.totalNs), ToMs(f->second.selfNs),
+			MW_LOG_MIL("PI_PERF   %c %s  calls=%llu total=%.2f self=%.2f cpu=%.2f avg=%.2f max=%.2f min=%.2f ms (%.1f%% of tune)",
+				f->second.isEntryPoint ? 'E' : ' ', f->first.c_str(), s.count, ToMs(s.totalNs), ToMs(f->second.selfNs), ToMs(s.cpuNs),
 				s.count ? ToMs(s.totalNs) / s.count : 0.0, ToMs(s.maxNs), ToMs(s.minNs == LLONG_MAX ? 0 : s.minNs),
 				windowNs > 0 ? 100.0 * s.totalNs / windowNs : 0.0);
 		}
@@ -814,6 +1001,7 @@ PIScopeToken PIProfileScopeEnter(const char* name, bool callout)
 		token.tracked = true;
 		token.callout = callout;
 		token.startNs = NowNs();
+		token.startCpuNs = ThreadCpuNs();
 		std::vector<StackEntry>& stack = ThreadScopeStack();
 		const bool isRoot = stack.empty();
 		const unsigned long long apiCallId = isRoot && !callout
@@ -876,6 +1064,7 @@ void PIProfileScopeExit(const PIScopeToken& token)
 	}
 	const long long endNs = NowNs();
 	const long long durNs = endNs - token.startNs;
+	const long long cpuNs = std::max(0LL, ThreadCpuNs() - token.startCpuNs);
 	std::vector<StackEntry>& stack = ThreadScopeStack();
 	const StackEntry frame = stack.back();
 	const bool isGstApiScope = frame.name && std::strncmp(frame.name, "gst_api::", 9) == 0;
@@ -897,6 +1086,8 @@ void PIProfileScopeExit(const PIScopeToken& token)
 	const bool isRoot = (stack.size() == 1);
 	const bool rootIsEntryPoint = !stack.front().callout;
 	stack.pop_back();
+	const size_t scopeDepth = stack.size();
+	const char* parentName = stack.empty() ? "" : stack.back().name;
 
 	static thread_local Intervals tlCallouts;
 	Intervals segments;
@@ -959,7 +1150,19 @@ void PIProfileScopeExit(const PIScopeToken& token)
 			active->second.callouts[frame.calloutIndex].second = endNs;
 		}
 	}
-	d.paths[path].Add(durNs);
+	d.paths[path].Add(durNs, cpuNs);
+	if (!isGstApiScope && durNs >= kMinScopeIntervalNs)
+	{
+		if (d.scopeIntervals.size() < kMaxScopeIntervals)
+		{
+			d.scopeIntervals.push_back({frame.apiCallId, frame.name ? frame.name : "", parentName ? parentName : "",
+				scopeDepth, GetPlayerPrintableThreadID(), token.startNs, endNs, cpuNs, token.callout});
+		}
+		else
+		{
+			d.scopeIntervalsTruncated = true;
+		}
+	}
 	if (isNestedCallout)
 	{
 		AppendInterval(d, d.calloutIntervals, token.startNs, endNs);
@@ -1017,6 +1220,8 @@ void PITuneProfileBegin(const char* label)
 	if (!firstWindow)
 	{
 		d.windowStartNs = NowNs();
+		d.startSystemCpu = ReadSystemCpu();
+		d.startProcessCpuNs = ProcessCpuNs();
 	}
 }
 
@@ -1047,16 +1252,48 @@ void PILogTuneProfileEvent(const char* event, const char* detail)
 
 	TuneProfileData& d = Data();
 	long long elapsedNs = 0;
+	const long long procCpuNs = ProcessCpuNs();
 	{
 		std::lock_guard<std::mutex> lock(d.mutex);
 		if (!PIIsTuneProfileActive() || d.windowStartNs == 0)
 		{
 			return;
 		}
-		elapsedNs = NowNs() - d.windowStartNs;
+		const long long nowNs = NowNs();
+		elapsedNs = nowNs - d.windowStartNs;
+		if (d.milestones.size() < kMaxMilestones)
+		{
+			d.milestones.push_back({nowNs, procCpuNs, GetPlayerPrintableThreadID(), event, detail ? detail : ""});
+		}
+		else
+		{
+			d.milestonesTruncated = true;
+		}
 	}
-	MW_LOG_MIL("PI_PERF MILESTONE event=%s tune_ms=%.2f thread=%zx detail=%s",
-		event, ToMs(elapsedNs), GetPlayerPrintableThreadID(), detail ? detail : "");
+	MW_LOG_MIL("PI_PERF MILESTONE event=%s tune_ms=%.2f thread=%zx proc_cpu_ms=%.2f detail=%s",
+		event, ToMs(elapsedNs), GetPlayerPrintableThreadID(), ToMs(procCpuNs), detail ? detail : "");
+}
+
+unsigned PITuneProfileCount(const char* name, double value)
+{
+	if (!name || !PIIsTuneProfileActive())
+	{
+		return 0;
+	}
+	TuneProfileData& d = Data();
+	std::lock_guard<std::mutex> lock(d.mutex);
+	if (d.windowStartNs == 0)
+	{
+		return 0;
+	}
+	CounterStat& counter = d.counters[name];
+	counter.calls++;
+	counter.sum += value;
+	if (counter.calls == 1 || value > counter.max)
+	{
+		counter.max = value;
+	}
+	return static_cast<unsigned>(counter.calls);
 }
 
 static std::atomic<bool>& ProfileAlwaysOnFlag()
