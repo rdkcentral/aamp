@@ -827,6 +827,7 @@ void PlayerInstanceAAMP::SetRateInternal(float rate,int overshootcorrection)
 					{
 						sink->Configure(aamp->GetStreamCodecInfo(),
 							aamp->mpStreamAbstractionAAMP->GetESChangeStatus());
+						aamp->UpdateLastConfiguredAudioFormat();
 						aamp->ResumeDownloads(); //To make sure that the playback resumes after a player switch if player was in paused state before being at background
 						aamp->mpStreamAbstractionAAMP->StartInjection();
 						sink->Stream();
