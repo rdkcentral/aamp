@@ -4103,28 +4103,11 @@ void PrivateInstanceAAMP::NotifyEOSReached()
 		A more complete (larger, higher risk, more time consuming, threadsafe) change to scheduling is required in the future.
 		*/
 		{
-			std::unique_lock<std::recursive_mutex> lock(mStreamLock, std::try_to_lock);
-			if( lock.owns_lock() )
+			std::lock_guard<std::recursive_mutex> lock(mStreamLock);
+			if(!mpStreamAbstractionAAMP || !mpStreamAbstractionAAMP->IsEOSReached())
 			{
-				int ret = false;
-				if(!mpStreamAbstractionAAMP)
-				{
-					AAMPLOG_ERR("null Stream Abstraction AAMP");
-					ret = true;
-				}
-				else if (!mpStreamAbstractionAAMP->IsEOSReached())
-				{
-					AAMPLOG_ERR("Bogus EOS event received from GStreamer, discarding it!");
-					ret = true;
-				}
-				if (ret)
-				{
-					return; // lock released automatically
-				}
-			}
-			else
-			{
-				AAMPLOG_WARN("StreamLock not available");
+				AAMPLOG_ERR("Bogus EOS event received from GStreamer, discarding it!");
+				return;
 			}
 		}
 

@@ -7184,6 +7184,53 @@ TEST_F(PrivAampTests, NotifyEOSReachedFFSeekPositionCalculation)
 	EXPECT_EQ(p_aamp->GetTuneType(), eTUNETYPE_SEEKTOLIVE);
 }
 
+/**
+ * @test PrivAampTests::NotifyEOSReached
+ * @brief EOS from the sink is discarded when there is no stream abstraction.
+ */
+TEST_F(PrivAampTests, NotifyEOSReachedDiscardedWhenStreamAbstractionNull)
+{
+	p_aamp->mpStreamAbstractionAAMP = nullptr;
+	p_aamp->SetIsLive(false);
+	p_aamp->rate = AAMP_NORMAL_PLAY_RATE;
+	p_aamp->SetState(eSTATE_PLAYING, true);
+
+	p_aamp->NotifyEOSReached();
+	EXPECT_EQ(p_aamp->GetState(), eSTATE_PLAYING);
+}
+
+/**
+ * @test PrivAampTests::NotifyEOSReached
+ * @brief EOS from the sink is discarded when the stream has not reached its end.
+ */
+TEST_F(PrivAampTests, NotifyEOSReachedDiscardedWhenEndNotReached)
+{
+	p_aamp->mpStreamAbstractionAAMP = g_mockStreamAbstractionAAMP.get();
+	p_aamp->SetIsLive(false);
+	p_aamp->rate = AAMP_NORMAL_PLAY_RATE;
+	p_aamp->SetState(eSTATE_PLAYING, true);
+
+	EXPECT_CALL(*g_mockStreamAbstractionAAMP, IsEOSReached()).WillOnce(Return(false));
+	p_aamp->NotifyEOSReached();
+	EXPECT_EQ(p_aamp->GetState(), eSTATE_PLAYING);
+}
+
+/**
+ * @test PrivAampTests::NotifyEOSReached
+ * @brief Control case: a genuine VOD EOS moves the player to COMPLETE.
+ */
+TEST_F(PrivAampTests, NotifyEOSReachedCompletesWhenEndReached)
+{
+	p_aamp->mpStreamAbstractionAAMP = g_mockStreamAbstractionAAMP.get();
+	p_aamp->SetIsLive(false);
+	p_aamp->rate = AAMP_NORMAL_PLAY_RATE;
+	p_aamp->SetState(eSTATE_PLAYING, true);
+
+	EXPECT_CALL(*g_mockStreamAbstractionAAMP, IsEOSReached()).WillOnce(Return(true));
+	p_aamp->NotifyEOSReached();
+	EXPECT_EQ(p_aamp->GetState(), eSTATE_COMPLETE);
+}
+
 TEST_F(PrivAampTests, GetLivePlayPositionTest)
 {
 	constexpr double kLiveEdgeDeltaFromCurrentTime = 10.0;
