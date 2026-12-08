@@ -1710,7 +1710,6 @@ void TrackState::FetchFragment()
 			cachedFragment->position = position.inSeconds();
 			cachedFragment->absPosition = playlistPosition.inSeconds();
 			cachedFragment->codecChanged = (type == eTRACK_AUDIO) && context->ClaimCodecChangedStatus();
-			AAMPLOG_INFO("[FetchFragment_HLS]: Assigning the codec changed status: %s", cachedFragment->codecChanged ? "true" : "false");
 			// in case of tsb, GetCurrentBandWidth does not return correct bandwidth as it is updated after this point
 			// hence getting from context which is updated in FetchFragmentHelper
 			long lbwd = aamp->IsFogTSBSupported() ? context->GetTsbBandwidth() : this->GetCurrentBandWidth();
@@ -6138,7 +6137,6 @@ void TrackState::FetchInitFragment()
 				cachedFragment->position = playTarget.inSeconds() - playTargetOffset.inSeconds();
 				cachedFragment->discontinuity = discontinuity;
 				cachedFragment->codecChanged = (type == eTRACK_AUDIO) && context->ClaimCodecChangedStatus();
-				AAMPLOG_INFO("[FetchFragment_HLS]: Assigning the codec changed status: %s", cachedFragment->codecChanged ? "true" : "false");
 
 			}
 
@@ -6889,6 +6887,7 @@ void StreamAbstractionAAMP_HLS::ConfigureVideoProfiles()
 									streamInfo.enabled = true;
 									vProfileCountSelected ++;
 									selectedAudioType = streamInfo.audioFormat;
+									aamp->mSelectedAudioType = selectedAudioType;
 								}
 							}
 						}
@@ -6902,10 +6901,12 @@ void StreamAbstractionAAMP_HLS::ConfigureVideoProfiles()
 
 			if (aamp->mPreviousAudioType != selectedAudioType)
 			{
-				AAMPLOG_WARN("Audio format changed %d -> %d",
+				AAMPLOG_WARN("AudioType Changed %d -> %d",
 						aamp->mPreviousAudioType, selectedAudioType);
-				AAMPLOG_INFO("ConfigureVidioProfiles: Audio codec change detected; setting codec changed status");
-				SetCodecChangedStatus();
+				if(aamp->mHasConfiguredAudioType)
+				{
+					SetCodecChangedStatus();
+				}
 			}
 
 			// Now comes next set of complex checks for bad streams

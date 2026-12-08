@@ -6844,6 +6844,21 @@ TEST_F(PrivAampPrivTests,ReconfigureForElementaryStreamUpdateTest1)
 	EXPECT_FALSE(testp_aamp->ReconfigureForElementaryStreamUpdate());
 }
 
+TEST_F(PrivAampTests, SetStreamFormat_UpdatesConfiguredAudioCodecAfterConfigure)
+{
+	p_aamp->mPreviousAudioType = FORMAT_AUDIO_ES_AC3;
+	p_aamp->mSelectedAudioType = FORMAT_AUDIO_ES_AAC;
+
+	// Selection alone must not advance the configured-codec baseline.
+	EXPECT_EQ(p_aamp->mPreviousAudioType, FORMAT_AUDIO_ES_AC3);
+	EXPECT_CALL(*g_mockAampStreamSinkManager, GetStreamSink(p_aamp))
+		.WillOnce(Return(g_mockAampGstPlayer.get()));
+	EXPECT_CALL(*g_mockAampGstPlayer, Configure(_, false, false)).Times(1);
+
+	p_aamp->SetStreamFormat(FORMAT_VIDEO_ES_H264, FORMAT_ISO_BMFF);
+	EXPECT_EQ(p_aamp->mPreviousAudioType, FORMAT_AUDIO_ES_AAC);
+}
+
 TEST_F(PrivAampTests,isDecryptClearSamplesRequired)
 {
 	// IsUsingRialto() short-circuits: useDirectRialto is only checked when useRialtoSink is false.

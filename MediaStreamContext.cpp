@@ -82,7 +82,6 @@ bool MediaStreamContext::CacheFragment(std::string fragmentUrl, unsigned int cur
 		cachedFragment->timeScale = mActiveDownloadInfo->timeScale;
 		cachedFragment->PTSOffsetSec = mActiveDownloadInfo->ptsOffset.inSeconds();
 		cachedFragment->codecChanged = mActiveDownloadInfo->isCodecChanged;
-		AAMPLOG_INFO("[CacheFragment]: CachedFragment->codecChanged %d", cachedFragment->codecChanged);
 	}
 	else
 	{
@@ -266,7 +265,6 @@ bool MediaStreamContext::CacheFragmentChunk(AampMediaType actualType, const uint
 		cachedFragment->absPosition = mActiveDownloadInfo->absolutePosition;
 		cachedFragment->timeScale = mActiveDownloadInfo->timeScale;
 		cachedFragment->codecChanged = mActiveDownloadInfo->isCodecChanged;
-		AAMPLOG_INFO("[CacheFragmentChunk]: cachedFragment->codecChanged %d", cachedFragment->codecChanged);
 		mActiveDownloadInfo->isCodecChanged = false;
 		cachedFragment->duration = (double)durationInTicks / (double)cachedFragment->timeScale;
 		// Position of this chunk, before chunkDurationSec advances past it - required by the

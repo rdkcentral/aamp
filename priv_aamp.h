@@ -1008,6 +1008,8 @@ public:
 	StreamOutputFormat mVideoFormat;
 	StreamOutputFormat mAudioFormat;
 	StreamOutputFormat mPreviousAudioType; 		/**< Audio format used by the most recent pipeline Configure() */
+	StreamOutputFormat mSelectedAudioType{FORMAT_UNKNOWN}; /**< Audio format selected for the current period */
+	bool mHasConfiguredAudioType{false};		/**< Validate the pipeline has configured atleast once */
 	StreamOutputFormat mSubtitleFormat{FORMAT_UNKNOWN};
 	std::condition_variable_any mDownloadsDisabled;
 	bool mDownloadsEnabled;
@@ -4394,6 +4396,12 @@ public:
 	 * @return Stream codec information used for sink Configure calls
 	 */
 	StreamCodecInfo GetStreamCodecInfo();
+
+	/**
+	 * @fn UpdateLastConfiguredAudioFormat
+	 * @brief Record the selected audio codec in the current pipeline.
+	 */
+	void UpdateLastConfiguredAudioFormat();
 
 	/**
 	 * @fn QueueProtectionEvent

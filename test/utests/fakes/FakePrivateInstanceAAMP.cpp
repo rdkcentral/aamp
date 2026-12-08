@@ -2126,6 +2126,11 @@ StreamCodecInfo PrivateInstanceAAMP::GetStreamCodecInfo()
 	};
 }
 
+void PrivateInstanceAAMP::UpdateLastConfiguredAudioFormat()
+{
+
+}
+
 void PrivateInstanceAAMP::QueueProtectionEvent(AampMediaType type, const std::vector<MediaProtectionInfo>& protectionEvents)
 {
 	if (g_mockPrivateInstanceAAMP)
