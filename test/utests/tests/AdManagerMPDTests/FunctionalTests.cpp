@@ -27,6 +27,9 @@
 #include <memory>
 #include <thread>
 #include <mutex>
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
 #include "priv_aamp.h"
 #include "AampConfig.h"
 #include "AampUtils.h"
@@ -383,6 +386,61 @@ TEST_F(AdManagerMPDTests, PrunePeriodMapsKeepsMpdAliveWhileCurAdsHoldsBreakTest)
   // Releasing the last reference frees the MPD
   mPrivateCDAIObjectMPD->mCurAds = nullptr;
   EXPECT_TRUE(weakMpd.expired());
+}
+
+/**
+ * @brief FulFillAdObject must not leak the downloaded ad MPD when no AdNode matches.
+ *
+ * The ad break exists and is not empty, but none of its nodes has the fulfilled
+ * ad id, so nothing takes ownership of the downloaded MPD and FulFillAdObject
+ * has to release it. The ad nodes must stay untouched. Where glibc can report
+ * heap usage, the test also checks the heap does not grow with each call.
+ */
+TEST_F(AdManagerMPDTests, FulFillAdObject_NoMatchingNodeReleasesMpd)
+{
+  const std::string periodId = "testPeriodId";
+  const std::string otherAdId = "otherAdId";
+  const std::string fulfilledAdId = "unknownAdId";
+  const std::string url = TEST_AD_MANIFEST_URL;
+  mManifest = kSharedTenSecondAdManifest;
+
+  EXPECT_CALL(*g_mockPrivateInstanceAAMP, GetFile(_, _, _, _, _, _, _, _, _, _, _, _, _, _, _))
+      .WillRepeatedly(WithArgs<0, 2, 3, 4>(Invoke(this, &AdManagerMPDTests::GetManifest)));
+  EXPECT_CALL(*g_mockPrivateInstanceAAMP, SendAdResolvedEvent(fulfilledAdId, false, _, _, eCDAI_ERROR_UNKNOWN))
+      .WillRepeatedly(Return());
+
+  mPrivateCDAIObjectMPD->SetAlternateContents(periodId, "", "", 0, 10000);
+  auto &ads = mPrivateCDAIObjectMPD->mAdBreaks[periodId].ads;
+  ads->emplace_back(false, false, false, otherAdId, "http://host/other.mpd", 0, "", 0, nullptr);
+  mPrivateCDAIObjectMPD->mAdFulfillObj = AdFulfillObj(periodId, fulfilledAdId, url);
+
+  auto fulfil = [&]
+  {
+    EXPECT_TRUE(mPrivateCDAIObjectMPD->FulFillAdObject());
+  };
+
+  // Warm up so one-off allocations are not counted as growth
+  fulfil();
+
+#if defined(__GLIBC__) && __GLIBC_PREREQ(2, 33)
+  const size_t before = mallinfo2().uordblks;
+#endif
+  constexpr int kIterations = 200;
+  for (int i = 0; i < kIterations; i++)
+  {
+    fulfil();
+  }
+#if defined(__GLIBC__) && __GLIBC_PREREQ(2, 33)
+  const size_t growth = mallinfo2().uordblks - before;
+  // A leaked MPD is several KB, so a leak would be well over 1 MB in total
+  EXPECT_LT(growth, 256u * 1024u) << "Heap grew by " << growth << " bytes over " << kIterations << " calls";
+#endif
+
+  ASSERT_EQ(ads->size(), 1);
+  EXPECT_EQ(ads->at(0).adId, otherAdId);
+  EXPECT_EQ(ads->at(0).mpd, nullptr);
+  EXPECT_FALSE(ads->at(0).resolved);
+  EXPECT_FALSE(ads->at(0).invalid);
 }
 
 /**
