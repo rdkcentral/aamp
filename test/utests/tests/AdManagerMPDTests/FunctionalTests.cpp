@@ -343,6 +343,49 @@ TEST_F(AdManagerMPDTests, PrunePeriodMapsTest)
 }
 
 /**
+ * @brief PrunePeriodMaps drops an ad break that mCurAds still references.
+ *
+ * mCurAds shares the ads vector of the break (see mCurAds = abObj.ads), so the
+ * ad MPD must stay alive after the break is erased, until mCurAds is released.
+ *
+ * @note This test case is part of the AdManagerMPDTests fixture.
+ */
+TEST_F(AdManagerMPDTests, PrunePeriodMapsKeepsMpdAliveWhileCurAdsHoldsBreakTest)
+{
+  auto adMpd = std::make_shared<MPD>();
+  std::weak_ptr<MPD> weakMpd = adMpd;
+
+  AdBreakObject adBreak;
+  adBreak.ads = std::make_shared<std::vector<AdNode>>();
+  adBreak.ads->emplace_back(false, false, true, "ad1", "http://ad/1",
+                            1000, "", 0, std::move(adMpd));
+  mPrivateCDAIObjectMPD->mAdBreaks.emplace("testPeriodId1", std::move(adBreak));
+  mPrivateCDAIObjectMPD->mPeriodMap = {{"testPeriodId1", Period2AdData()}};
+
+  // Same sharing as the playback path: mCurAds points at the break's ads, but
+  // mCurPlayingBreakId does not protect the break from pruning
+  mPrivateCDAIObjectMPD->mCurAds =
+      mPrivateCDAIObjectMPD->mAdBreaks["testPeriodId1"].ads;
+  mPrivateCDAIObjectMPD->mCurPlayingBreakId.clear();
+
+  std::vector<std::string> newPeriodIds = {"testPeriodId2"};
+  mPrivateCDAIObjectMPD->PrunePeriodMaps(newPeriodIds);
+
+  EXPECT_FALSE(mPrivateCDAIObjectMPD->isAdBreakObjectExist("testPeriodId1"));
+  EXPECT_FALSE(mPrivateCDAIObjectMPD->isPeriodExist("testPeriodId1"));
+
+  // The break is gone, but the MPD is still usable through mCurAds
+  ASSERT_NE(mPrivateCDAIObjectMPD->mCurAds, nullptr);
+  ASSERT_EQ(mPrivateCDAIObjectMPD->mCurAds->size(), 1);
+  EXPECT_FALSE(weakMpd.expired());
+  EXPECT_EQ(mPrivateCDAIObjectMPD->mCurAds->at(0).mpd, weakMpd.lock());
+
+  // Releasing the last reference frees the MPD
+  mPrivateCDAIObjectMPD->mCurAds = nullptr;
+  EXPECT_TRUE(weakMpd.expired());
+}
+
+/**
  * @brief Tests the functionality of the UpdatePlacementObj function when adBrkId equals endPeriodId.
  *
  * This test case verifies that the `UpdatePlacementObj` function correctly sets the next placement object
