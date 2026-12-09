@@ -7070,7 +7070,7 @@ TEST_F(PrivAampTests, SetStreamCapsKeepsClearWhenCachedHeaderCodecMismatch)
 		.WillRepeatedly(Return(true));
 	EXPECT_CALL(*g_mockAampStreamSinkManager, GetStreamSink(_))
 		.WillRepeatedly(Return(g_mockAampGstPlayer.get()));
-	p_aamp->mCachedEncryptedHeadersSkipped = true;
+	p_aamp->mEncryptedHeadersCodecMismatch = true;
 
 	MediaCodecInfo codecInfo(GST_FORMAT_VIDEO_ES_H264);
 	codecInfo.mIsEncrypted = false;

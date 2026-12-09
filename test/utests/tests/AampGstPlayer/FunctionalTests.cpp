@@ -26,7 +26,6 @@
 #include "MockAampConfig.h"
 #include "MockPrivateInstanceAAMP.h"
 #include "MockAampUtils.h"
-#include "MockInterfacePlayerRDK.h"
 
 using ::testing::NiceMock;
 using ::testing::Return;
@@ -35,7 +34,6 @@ using ::testing::Eq;
 using ::testing::_;
 using ::testing::NotNull;
 using ::testing::Matcher;
-using ::testing::InSequence;
 
 AampConfig *gpGlobalConfig{nullptr};
 
@@ -53,15 +51,12 @@ protected:
 		g_mockGLib = std::make_shared<NiceMock<MockGLib>>();
 		g_mockAampConfig = std::make_shared<NiceMock<MockAampConfig>>();
 		g_mockPrivateInstanceAAMP = std::make_shared<NiceMock<MockPrivateInstanceAAMP>>();
-		g_mockInterfacePlayerRDK = std::make_shared<NiceMock<MockInterfacePlayerRDK>>();
 		mPrivateInstanceAAMP = new PrivateInstanceAAMP{};
 	}
 
 	void TearDown() override
 	{
 		g_mockPrivateInstanceAAMP.reset();
-
-		g_mockInterfacePlayerRDK.reset();
 
 		g_mockAampConfig.reset();
 
@@ -85,14 +80,6 @@ public:
 					.WillOnce(Return(debug_level));
 
 		mAAMPGstPlayer = new AAMPGstPlayer{mPrivateInstanceAAMP, nullptr};
-	}
-
-	void ConfigureVideo(GstStreamOutputFormat videoFormat)
-	{
-		StreamCodecInfo codecInfo;
-		codecInfo.video.mCodecFormat = videoFormat;
-		codecInfo.audio.mCodecFormat = GST_FORMAT_AUDIO_ES_AAC;
-		mAAMPGstPlayer->Configure(std::move(codecInfo), false);
 	}
 
 	void DestroyAMPGstPlayer()
@@ -141,66 +128,5 @@ TEST_F(AAMPGstPlayerTests, SetVideoMute_NoSink)
 	mAAMPGstPlayer->SetVideoMute(mute);
 
 	//Tidy Up
-	DestroyAMPGstPlayer();
-}
-
-/**
- * @brief With the Rialto sink, a video codec change must fully stop the pipeline before it is
- * reconfigured, because RialtoServer cannot replace an attached video source. Volume is restored.
- */
-TEST_F(AAMPGstPlayerTests, Configure_RialtoSink_VideoCodecChange_StopsPipelineBeforeConfigure)
-{
-	ON_CALL(*g_mockAampConfig, IsConfigSet(eAAMPConfig_useRialtoSink)).WillByDefault(Return(true));
-	ConstructAMPGstPlayer();
-	mPrivateInstanceAAMP->audio_volume = 42;
-
-	{
-		InSequence seq;
-		EXPECT_CALL(*g_mockInterfacePlayerRDK, ConfigurePipeline(GST_FORMAT_VIDEO_ES_HEVC));
-		EXPECT_CALL(*g_mockInterfacePlayerRDK, Stop(false));
-		EXPECT_CALL(*g_mockInterfacePlayerRDK, ConfigurePipeline(GST_FORMAT_VIDEO_ES_H264));
-		EXPECT_CALL(*g_mockInterfacePlayerRDK, SetAudioVolume(42));
-	}
-	ConfigureVideo(GST_FORMAT_VIDEO_ES_HEVC);
-	ConfigureVideo(GST_FORMAT_VIDEO_ES_H264);
-
-	DestroyAMPGstPlayer();
-}
-
-/**
- * @brief The Rialto sink keeps the pipeline when the video codec is unchanged or not yet known,
- * and after Stop() the next codec is treated as a fresh configuration.
- */
-TEST_F(AAMPGstPlayerTests, Configure_RialtoSink_NoVideoCodecChange_KeepsPipeline)
-{
-	ON_CALL(*g_mockAampConfig, IsConfigSet(eAAMPConfig_useRialtoSink)).WillByDefault(Return(true));
-	ConstructAMPGstPlayer();
-
-	EXPECT_CALL(*g_mockInterfacePlayerRDK, Stop(_)).Times(0);
-	ConfigureVideo(GST_FORMAT_VIDEO_ES_HEVC);
-	ConfigureVideo(GST_FORMAT_VIDEO_ES_HEVC);
-	ConfigureVideo(GST_FORMAT_UNKNOWN);
-	ConfigureVideo(GST_FORMAT_VIDEO_ES_HEVC);
-	testing::Mock::VerifyAndClearExpectations(g_mockInterfacePlayerRDK.get());
-
-	EXPECT_CALL(*g_mockInterfacePlayerRDK, Stop(true)).Times(1);
-	mAAMPGstPlayer->Stop(true);
-	ConfigureVideo(GST_FORMAT_VIDEO_ES_H264);
-
-	DestroyAMPGstPlayer();
-}
-
-/**
- * @brief Without the Rialto sink, a video codec change keeps the per-track reconfiguration.
- */
-TEST_F(AAMPGstPlayerTests, Configure_NoRialtoSink_VideoCodecChange_KeepsPipeline)
-{
-	ON_CALL(*g_mockAampConfig, IsConfigSet(eAAMPConfig_useRialtoSink)).WillByDefault(Return(false));
-	ConstructAMPGstPlayer();
-
-	EXPECT_CALL(*g_mockInterfacePlayerRDK, Stop(_)).Times(0);
-	ConfigureVideo(GST_FORMAT_VIDEO_ES_HEVC);
-	ConfigureVideo(GST_FORMAT_VIDEO_ES_H264);
-
 	DestroyAMPGstPlayer();
 }

@@ -442,18 +442,7 @@ public:
 	void SetStreamCaps(AampMediaType type, MediaCodecInfo&& codecInfo) override;
 
 private:
-	/**
-	 * @fn RecreatePipelineOnRialtoVideoCodecChange
-	 * @brief With the Rialto GStreamer sink, fully stops the pipeline when the video codec changes
-	 *        between two known formats, so that the next ConfigurePipeline() creates a new
-	 *        pipeline and a new RialtoServer session.
-	 * @param[in] newVideoFormat video format about to be configured
-	 * @return true if the pipeline was stopped
-	 */
-	bool RecreatePipelineOnRialtoVideoCodecChange(GstStreamOutputFormat newVideoFormat);
-
 	std::mutex mBufferingLock;
-	GstStreamOutputFormat mConfiguredVideoFormat; /**< Video format of the last Configure(), GST_FORMAT_INVALID after Stop() */
 	id3_callback_t m_ID3MetadataHandler; /**< Function to call to generate the JS event for in ID3 packet */
 	guint monitorAvTimerId; /**< Timer ID for monitoring AV events */
 	int mMonitorAVInterval; /**< Interval in milliseconds for monitoring AV events */
