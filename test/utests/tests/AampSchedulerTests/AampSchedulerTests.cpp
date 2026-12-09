@@ -425,3 +425,75 @@ TEST_F(AampSchedulerTestsFixture, StopScheduler_AfterDisableScheduleTask_DoesNot
 	// consistent state; StopScheduler() leaves mSchedulerRunning=false and
 	// the thread unjoined if it was never started, which is fine here.
 }
+
+/**
+ * A task discarded by RemoveAllTasks() never runs, so the owner passed with the
+ * task must be released by the queue clear rather than by the task itself.
+ */
+TEST_F(AampSchedulerTestsFixture, RemoveAllTasks_QueuedTaskOwnerIsReleased)
+{
+	auto owner = std::make_shared<int>(0);
+	std::weak_ptr<int> weakOwner = owner;
+	mSchedulerRunning = true;
+
+	int taskId = ScheduleTask(AsyncTaskObj([](void *) {}, owner.get(), "OwnedTask", AAMP_TASK_ID_INVALID, owner));
+	ASSERT_NE(taskId, AAMP_TASK_ID_INVALID);
+	owner.reset();
+	EXPECT_FALSE(weakOwner.expired());
+
+	SuspendScheduler();
+	RemoveAllTasks();
+
+	EXPECT_TRUE(weakOwner.expired());
+	ResumeScheduler();
+}
+
+/**
+ * When ScheduleTask() rejects a task (returns AAMP_TASK_ID_INVALID) the task
+ * is never queued, so the scheduler must not retain the owner of the task data.
+ * Once the caller drops its own reference the data must be freed.
+ */
+TEST_F(AampSchedulerTestsFixture, ScheduleTask_InvalidIdWhenNotRunning_OwnerIsReleased)
+{
+	auto owner = std::make_shared<int>(0);
+	std::weak_ptr<int> weakOwner = owner;
+	ASSERT_FALSE(mSchedulerRunning);
+
+	int taskId = ScheduleTask(AsyncTaskObj([](void *) {}, owner.get(), "RejectedTask", AAMP_TASK_ID_INVALID, owner));
+	owner.reset();
+
+	EXPECT_EQ(taskId, AAMP_TASK_ID_INVALID);
+	EXPECT_TRUE(mTaskQueue.empty());
+	EXPECT_TRUE(weakOwner.expired());
+}
+
+TEST_F(AampSchedulerTestsFixture, ScheduleTask_InvalidIdWhenLockedOut_OwnerIsReleased)
+{
+	auto owner = std::make_shared<int>(0);
+	std::weak_ptr<int> weakOwner = owner;
+	mSchedulerRunning = true;
+	SuspendScheduler();
+
+	int taskId = ScheduleTask(AsyncTaskObj([](void *) {}, owner.get(), "RejectedTask", AAMP_TASK_ID_INVALID, owner));
+	owner.reset();
+
+	EXPECT_EQ(taskId, AAMP_TASK_ID_INVALID);
+	EXPECT_TRUE(mTaskQueue.empty());
+	EXPECT_TRUE(weakOwner.expired());
+	ResumeScheduler();
+}
+
+TEST_F(AampSchedulerTestsFixture, ScheduleTask_InvalidIdInErrorState_OwnerIsReleased)
+{
+	auto owner = std::make_shared<int>(0);
+	std::weak_ptr<int> weakOwner = owner;
+	mSchedulerRunning = true;
+	SetState(eSTATE_ERROR);
+
+	int taskId = ScheduleTask(AsyncTaskObj([](void *) {}, owner.get(), "RejectedTask", AAMP_TASK_ID_INVALID, owner));
+	owner.reset();
+
+	EXPECT_EQ(taskId, AAMP_TASK_ID_INVALID);
+	EXPECT_TRUE(mTaskQueue.empty());
+	EXPECT_TRUE(weakOwner.expired());
+}
