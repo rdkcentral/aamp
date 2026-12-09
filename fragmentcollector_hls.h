@@ -444,7 +444,9 @@ class TrackState : public MediaTrack
 		 ***************************************************************************/
 		std::string GetEffectivePlaylistUrl() override
 		{
+			AAMPLOG_INFO("In GetEffectivePlaylistUrl before lock");
 			std::lock_guard<std::mutex> guard(mPlaylistMutex);
+			AAMPLOG_INFO("In GetEffectivePlaylistUrl after lock");
 			return mEffectiveUrl;
 		}
 		/***************************************************************************
@@ -454,7 +456,9 @@ class TrackState : public MediaTrack
 		 ***************************************************************************/
 		void SetEffectivePlaylistUrl(std::string url) override
 		{
+			AAMPLOG_INFO("In SetEffectivePlaylistUrl before lock");
 			std::lock_guard<std::mutex> guard(mPlaylistMutex);
+			AAMPLOG_INFO("In SetEffectivePlaylistUrl after lock");
 			mEffectiveUrl = std::move(url);
 		}
 		/***************************************************************************
