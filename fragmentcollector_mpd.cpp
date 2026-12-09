@@ -4552,6 +4552,10 @@ AAMPStatusType StreamAbstractionAAMP_MPD::Init(TuneType tuneType)
 	if (ret == eAAMPSTATUS_OK)
 	{
 		//CheckForInitalClearPeriod() check if the current period is clear or encrypted
+		if (pushEncInitFragment)
+		{
+			aamp->mCachedEncryptedHeadersSkipped = false;
+		}
 		if (pushEncInitFragment && CheckForInitalClearPeriod())
 		{
 			AAMPLOG_MIL("StreamAbstractionAAMP_MPD: Pushing EncryptedHeaders");
@@ -4565,6 +4569,11 @@ AAMPStatusType StreamAbstractionAAMP_MPD::Init(TuneType tuneType)
 				PushEncryptedHeaders(headers);
 				aamp->mPipelineIsClear = false;
 				aamp->mEncryptedPeriodFound = false;
+			}
+			else if (ShouldSkipCachedEncryptedHeaders())
+			{
+				// Must be checked before AampStreamSinkManager::GetEncryptedHeaders(), which consumes the headers
+				aamp->mCachedEncryptedHeadersSkipped = true;
 			}
 			else
 			{
@@ -9466,6 +9475,24 @@ bool StreamAbstractionAAMP_MPD::CheckForInitalClearPeriod()
 		AAMPLOG_WARN("Initial period is clear period, trying work around");
 	}
 	return ret;
+}
+
+/**
+ * @brief Checks whether the clear-to-encrypted workaround (injecting the main asset's cached
+ * encrypted init headers into a clear asset) must be skipped
+ * @retval true if the cached headers must not be injected
+ */
+bool StreamAbstractionAAMP_MPD::ShouldSkipCachedEncryptedHeaders()
+{
+	// Direct Rialto sources are always attached DRM capable, and DRM sessions are created per
+	// source when protection data arrives, so the clear-to-encrypted workaround is not needed and
+	// only risks locking a clear asset to the main asset's codec/encrypted state.
+	if (ISCONFIGSET(eAAMPConfig_useDirectRialto) && AampStreamSinkManager::GetInstance().IsEncryptedHeadersCached())
+	{
+		AAMPLOG_WARN("Skipping cached encrypted headers of main asset, not required with direct Rialto");
+		return true;
+	}
+	return false;
 }
 
 /**
