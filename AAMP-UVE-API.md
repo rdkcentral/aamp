@@ -122,6 +122,7 @@ Configuration options are passed to AAMP using the UVE initConfig method. This a
 | ceaFormat | Number | -1 | Preferred CEA option for CC. Default stream based. 0 - CEA 608, 1 - CEA 708  |
 | preFetchIframePlaylist | Boolean | False | Configuration to enable/disable prefetching of I-Frame playlist. |
 | preplayBuffercount | Number | 1 | Count of segments to be downloaded until play state. |
+| deferPlayStartSignalUntilProgress | Boolean | False | Keep the pre-play download limit (preplayBuffercount) in force after the PLAYING state until the first progress event is sent (maximum 1 second). Avoids the download burst at play start delaying the first progress event. |
 | ptsErrorThreshold | Number | 4 | Maximum number of back-to-back pts errors to be considered for triggering a retune. |
 | seekMidFragment | Boolean | False | Configuration to enable/disable mid-Fragment seek. |
 | segmentInjectFailThreshold | Number | 10 | Configuration to enable/disable mid-Fragment seek. |

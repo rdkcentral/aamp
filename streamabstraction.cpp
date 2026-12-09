@@ -628,13 +628,17 @@ bool MediaTrack::WaitForFreeFragmentAvailable( int timeoutMs)
 		// Wait for 100ms
 		std::unique_lock<std::mutex> lock(aamp->mMutexPlaystart);
 		state = aamp->GetState();
-		if(state == eSTATE_PREPARED && totalFragmentsDownloaded > preplaybuffercount && !aamp->IsFragmentCachingRequired())
+		// After PLAYING the hold continues while the play start signal is deferred (deferPlayStartSignalUntilProgress)
+		const bool playStartPending = aamp->IsPlayStartPending();
+		if((state == eSTATE_PREPARED || playStartPending) && totalFragmentsDownloaded > preplaybuffercount && !aamp->IsFragmentCachingRequired())
 		{
 			timeoutMs = 500;
-			if (std::cv_status::timeout == aamp->waitforplaystart.wait_for(lock,std::chrono::milliseconds(timeoutMs)))
+			int waitMs = playStartPending ? std::min(timeoutMs, aamp->GetPlayStartPendingRemainingMs()) : timeoutMs;
+			if (std::cv_status::timeout == aamp->waitforplaystart.wait_for(lock,std::chrono::milliseconds(waitMs)))
 			{
 				AAMPLOG_TRACE("Timed out waiting for waitforplaystart");
-				ret = false;
+				// An expired deferral isn't a failure: playback has already started, so the caller can go ahead
+				ret = (state != eSTATE_PREPARED) && !aamp->IsPlayStartPending();
 			}
 		}
 	}

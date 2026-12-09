@@ -2116,6 +2116,13 @@ bool PrivateInstanceAAMP::IsAtLivePoint()
 
 void PrivateInstanceAAMP::MonitorProgress(bool sync, bool beginningOfStream)
 {
+	if (mPlayStartPending.load() && !IsPlayStartPending())
+	{
+		// Deferral expired without a progress event; release the downloaders and any other waiter
+		AAMPLOG_WARN("Play start deferral expired before the first progress event was sent");
+		ReleasePlayStart();
+	}
+
 	AAMPPlayerState state = GetState();
 	if (state == eSTATE_SEEKING)
 	{
@@ -2376,6 +2383,9 @@ void PrivateInstanceAAMP::MonitorProgress(bool sync, bool beginningOfStream)
 			}
 
 			mReportProgressPosn = position;
+
+			// First progress event is out; let the downloaders continue (no-op unless deferPlayStartSignalUntilProgress armed it)
+			ReleasePlayStart();
 		}
 
 		if (reachedStart)
@@ -5365,6 +5375,8 @@ void PrivateInstanceAAMP::TuneHelper(TuneType tuneType, bool seekWhilePaused)
 		mFirstVideoFrameDisplayedEnabled = false;
 		prevFirstPeriodStartTime = 0;
 	}
+	// A seek/retune supersedes any deferred play start; don't keep the new streams held at the pre-play limit
+	ReleasePlayStart();
 	if( seekWhilePaused )
 	{ // Player state not updated correctly after seek
 		// Prevent gstreamer callbacks from placing us back into playing state by setting these gate flags before CBs are triggered
@@ -8041,6 +8053,7 @@ void PrivateInstanceAAMP::Stop( bool isDestructing )
 	// send signal to any thread waiting for play
 	mDiscontinuityFound = false;
 	SetLLDashChunkMode(false); //Reset ChunkMode
+	mPlayStartPending = false;
 	{
 		std::lock_guard<std::mutex> guard(mMutexPlaystart);
 		waitforplaystart.notify_all();
@@ -8391,6 +8404,15 @@ void PrivateInstanceAAMP::NotifyFirstFrameReceived(unsigned long ccDecoderHandle
 		AAMPLOG_MIL("Player changing state to PLAYING on first frame received");
 		SetState(eSTATE_PLAYING);
 	}
+	// Downloaders and other waitforplaystart waiters are released here by default. When the first progress event
+	// is still to be sent, deferPlayStartSignalUntilProgress holds them until MonitorProgress() has sent it,
+	// so the first progress event (and the app's unmute) isn't delayed by the download burst.
+	if (ISCONFIGSET_PRIV(eAAMPConfig_DeferPlayStartSignalUntilProgress) && mFirstProgress && !mFirstVideoFrameDisplayedEnabled)
+	{
+		AAMPLOG_MIL("Deferring play start signal until first progress event, max %dms", AAMP_PLAYSTART_PROGRESS_WAIT_MS);
+		DeferPlayStartSignal();
+	}
+	else
 	{
 		std::lock_guard<std::mutex> guard(mMutexPlaystart);
 		waitforplaystart.notify_all();
@@ -9190,6 +9212,45 @@ bool PrivateInstanceAAMP::IsFragmentCachingRequired()
 {
 	//Prevent enabling Fragment Caching during Seek While Pause
 	return (!mPauseOnFirstVideoFrameDisp && mFragmentCachingRequired);
+}
+
+/**
+ * @brief Check if the play start signal is still being deferred until the first progress event
+ */
+bool PrivateInstanceAAMP::IsPlayStartPending()
+{
+	return mPlayStartPending.load() && (NOW_STEADY_TS_MS < mPlayStartPendingDeadlineMs.load());
+}
+
+/**
+ * @brief Time left before the deferred play start signal expires
+ */
+int PrivateInstanceAAMP::GetPlayStartPendingRemainingMs()
+{
+	long long remainingMs = mPlayStartPendingDeadlineMs.load() - NOW_STEADY_TS_MS;
+	return (mPlayStartPending.load() && remainingMs > 0) ? (int)remainingMs : 0;
+}
+
+/**
+ * @brief Hold the play start signal until the first progress event is sent or the deferral expires
+ */
+void PrivateInstanceAAMP::DeferPlayStartSignal()
+{
+	// Deadline first, so a reader that sees the flag always sees a valid deadline
+	mPlayStartPendingDeadlineMs = NOW_STEADY_TS_MS + AAMP_PLAYSTART_PROGRESS_WAIT_MS;
+	mPlayStartPending = true;
+}
+
+/**
+ * @brief Release a deferred play start signal and wake all waiters
+ */
+void PrivateInstanceAAMP::ReleasePlayStart()
+{
+	if (mPlayStartPending.exchange(false))
+	{
+		std::lock_guard<std::mutex> guard(mMutexPlaystart);
+		waitforplaystart.notify_all();
+	}
 }
 
 /**

@@ -399,6 +399,16 @@ bool PrivateInstanceAAMP::IsFragmentCachingRequired()
 	return false;
 }
 
+bool PrivateInstanceAAMP::IsPlayStartPending()
+{
+	return false;
+}
+
+int PrivateInstanceAAMP::GetPlayStartPendingRemainingMs()
+{
+	return 0;
+}
+
 void PrivateInstanceAAMP::TeardownStream(bool newTune, bool disableDownloads)
 {
 }

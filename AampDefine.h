@@ -95,6 +95,7 @@
 #define AAMP_USERAGENT_STRING AAMP_USERAGENT_BASE_STRING AAMP_USERAGENT_SUFFIX
 #define DEFAULT_AAMP_ABR_THRESHOLD_SIZE (6000)			/**< aamp abr threshold size */
 #define DEFAULT_PREBUFFER_COUNT (2)			/**< Count of video segments to be downloaded until play state */
+#define AAMP_PLAYSTART_PROGRESS_WAIT_MS (1000)		/**< Max time the play start signal is deferred waiting for the first progress event (deferPlayStartSignalUntilProgress) */
 #define AAMP_LOW_BUFFER_BEFORE_RAMPDOWN 6 		/**< 6sec buffer before rampdown */
 #define AAMP_HIGH_BUFFER_BEFORE_RAMPUP  10 		/**< 10sec buffer before rampup */
 #define MAX_DASH_DRM_SESSIONS 30

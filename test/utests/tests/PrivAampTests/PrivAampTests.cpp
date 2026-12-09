@@ -469,6 +469,10 @@ public:
 	{
 		return mTuneMetricDataPending.load();
 	}
+	void SetFirstProgress(bool pending)
+	{
+		mFirstProgress = pending;
+	}
 	};
 	TestablePrivAamp *testp_aamp{nullptr};
 };
@@ -931,6 +935,103 @@ TEST_F(PrivAampPrivTests, TuneFailSendsTuneMetricsEvent)
 
 	// Pending flag must be cleared after the event is dispatched.
 	EXPECT_FALSE(testp_aamp->GetTuneMetricDataPending());
+}
+
+/**
+ * With deferPlayStartSignalUntilProgress set, NotifyFirstFrameReceived must hold the play start signal
+ * while the first progress event is still to be sent.
+ */
+TEST_F(PrivAampPrivTests, NotifyFirstFrameReceivedDefersPlayStartUntilFirstProgress)
+{
+	EXPECT_CALL(*g_mockAampConfig, IsConfigSet(_)).WillRepeatedly(Return(false));
+	EXPECT_CALL(*g_mockAampConfig, IsConfigSet(eAAMPConfig_DeferPlayStartSignalUntilProgress)).WillRepeatedly(Return(true));
+	testp_aamp->SetState(eSTATE_PREPARED);
+	testp_aamp->SetFirstProgress(true);
+
+	testp_aamp->NotifyFirstFrameReceived(0);
+
+	EXPECT_EQ(testp_aamp->GetState(), eSTATE_PLAYING);
+	EXPECT_TRUE(testp_aamp->IsPlayStartPending());
+	EXPECT_GT(testp_aamp->GetPlayStartPendingRemainingMs(), 0);
+}
+
+/**
+ * The first progress event may already have been sent (e.g. different callback order on some platforms),
+ * in which case there is nothing to wait for and the signal must not be deferred.
+ */
+TEST_F(PrivAampPrivTests, NotifyFirstFrameReceivedDoesNotDeferPlayStartAfterFirstProgress)
+{
+	EXPECT_CALL(*g_mockAampConfig, IsConfigSet(_)).WillRepeatedly(Return(false));
+	EXPECT_CALL(*g_mockAampConfig, IsConfigSet(eAAMPConfig_DeferPlayStartSignalUntilProgress)).WillRepeatedly(Return(true));
+	testp_aamp->SetState(eSTATE_PREPARED);
+	testp_aamp->SetFirstProgress(false);
+
+	testp_aamp->NotifyFirstFrameReceived(0);
+
+	EXPECT_FALSE(testp_aamp->IsPlayStartPending());
+}
+
+/**
+ * The deferred play start signal is released only once the first progress event has been sent.
+ */
+TEST_F(PrivAampPrivTests, MonitorProgressReleasesDeferredPlayStartAfterFirstProgressSent)
+{
+	testp_aamp->mDownloadsEnabled = true;
+	testp_aamp->mSinkPaused = false;
+	testp_aamp->SetState(eSTATE_PLAYING);
+	testp_aamp->SetFirstProgress(true);
+	testp_aamp->trickStartUTCMS = aamp_GetCurrentTimeMS();
+	testp_aamp->DeferPlayStartSignal();
+	ASSERT_TRUE(testp_aamp->IsPlayStartPending());
+
+	EXPECT_CALL(*g_mockAampConfig, IsConfigSet(_)).WillRepeatedly(Return(false));
+
+	bool pendingWhenSent = false;
+	EXPECT_CALL(*g_mockAampEventManager, SendEvent(AnEventOfType(AAMP_EVENT_PROGRESS), AAMP_EVENT_SYNC_MODE))
+		.WillOnce(testing::Invoke([&](const AAMPEventPtr &, AAMPEventMode)
+		{
+			pendingWhenSent = testp_aamp->IsPlayStartPending();
+		}));
+
+	testp_aamp->MonitorProgress(true, false);
+
+	EXPECT_TRUE(pendingWhenSent);
+	EXPECT_FALSE(testp_aamp->IsPlayStartPending());
+}
+
+/**
+ * If the first progress event never goes out, the deferral expires on its own: downloaders stop being held
+ * and MonitorProgress wakes every waitforplaystart waiter.
+ */
+TEST_F(PrivAampPrivTests, MonitorProgressReleasesExpiredPlayStartDeferral)
+{
+	testp_aamp->DeferPlayStartSignal();
+	testp_aamp->mPlayStartPendingDeadlineMs = NOW_STEADY_TS_MS - 1;
+	EXPECT_FALSE(testp_aamp->IsPlayStartPending());
+	EXPECT_EQ(testp_aamp->GetPlayStartPendingRemainingMs(), 0);
+
+	std::atomic<bool> waiting{false};
+	std::atomic<bool> woken{false};
+	std::thread waiter([&]()
+	{
+		std::unique_lock<std::mutex> lock(testp_aamp->mMutexPlaystart);
+		waiting = true;
+		woken = (std::cv_status::no_timeout == testp_aamp->waitforplaystart.wait_for(lock, std::chrono::seconds(5)));
+	});
+	while (!waiting)
+	{
+		std::this_thread::yield();
+	}
+	// Taking the mutex guarantees the waiter has released it inside wait_for(), so the notify cannot be missed
+	{
+		std::lock_guard<std::mutex> guard(testp_aamp->mMutexPlaystart);
+	}
+
+	testp_aamp->MonitorProgress(true, false);
+	waiter.join();
+
+	EXPECT_TRUE(woken);
+	EXPECT_FALSE(testp_aamp->mPlayStartPending.load());
 }
 
 struct TsbConfigurationData

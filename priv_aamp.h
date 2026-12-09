@@ -1177,6 +1177,8 @@ public:
 	bool IsTuneTypeNew; 					/**< Flag for the eTUNETYPE_NEW_NORMAL */
 	std::condition_variable waitforplaystart;    			/**< Signaled after playback starts */
 	std::mutex mMutexPlaystart;			/**< Mutex associated with playstart */
+	std::atomic<bool> mPlayStartPending{false};			/**< True while the play start signal is deferred until the first progress event (deferPlayStartSignalUntilProgress) */
+	std::atomic<long long> mPlayStartPendingDeadlineMs{0};		/**< Steady clock time (ms) after which the deferral expires on its own */
 	long long trickStartUTCMS;
 	double durationSeconds;
 	double culledSeconds;
@@ -2514,6 +2516,39 @@ public:
 	 *   @return true if required or ongoing, false if not needed
 	 */
 	bool IsFragmentCachingRequired();
+
+	/**
+	 *   @fn IsPlayStartPending
+	 *   @brief True while downloaders are held at the pre-play limit after PLAYING, waiting for the first
+	 *          progress event (deferPlayStartSignalUntilProgress). Expires after AAMP_PLAYSTART_PROGRESS_WAIT_MS.
+	 *   @note  Lock free, safe to call with mMutexPlaystart held
+	 *
+	 *   @return true if the play start signal is still being deferred
+	 */
+	bool IsPlayStartPending();
+
+	/**
+	 *   @fn GetPlayStartPendingRemainingMs
+	 *
+	 *   @return Milliseconds left before the deferral expires (0 if not pending)
+	 */
+	int GetPlayStartPendingRemainingMs();
+
+	/**
+	 *   @fn DeferPlayStartSignal
+	 *   @brief Hold the play start signal until ReleasePlayStart() or the deferral expires
+	 *
+	 *   @return void
+	 */
+	void DeferPlayStartSignal();
+
+	/**
+	 *   @fn ReleasePlayStart
+	 *   @brief Release a deferred play start signal and wake all waitforplaystart waiters. No-op if not deferred.
+	 *
+	 *   @return void
+	 */
+	void ReleasePlayStart();
 
 	/**
 	 *   @fn GetPlayerVideoSize
