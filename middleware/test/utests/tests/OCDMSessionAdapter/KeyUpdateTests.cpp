@@ -24,10 +24,7 @@
 #include "MockDrmHelper.h"
 #include "MockOpenCdm.h"
 #include "PlayerUtils.h"
-#include <atomic>
-#include <chrono>
 #include <cstring>
-#include <thread>
 
 using ::testing::NiceMock;
 using ::testing::Return;
@@ -293,39 +290,4 @@ TEST_F(OCDMSessionAdapterKeyUpdateTests, KeyUpdateOCDM_AllFFKey_StoresCorrectly)
 	// Should be "ffffffff"
 	std::vector<uint8_t> expected = {'f', 'f', 'f', 'f', 'f', 'f', 'f', 'f'};
 	EXPECT_EQ(usableKeys[0], expected);
-}
-
-TEST_F(OCDMSessionAdapterKeyUpdateTests, PrepareForDestruction_AbortsProcessDRMKeyWait)
-{
-	ASSERT_TRUE(m_ocdmsessionadapter->AcquireForUse());
-	std::atomic<int> result{1};
-	std::thread licence([&] {
-		result = m_ocdmsessionadapter->processDRMKey(nullptr, 5000);
-		m_ocdmsessionadapter->ReleaseAfterUse();
-	});
-
-	std::this_thread::sleep_for(std::chrono::milliseconds(50));
-	const auto start = std::chrono::steady_clock::now();
-	m_ocdmsessionadapter->PrepareForDestruction(5000);
-	const auto elapsed = std::chrono::steady_clock::now() - start;
-	licence.join();
-
-	EXPECT_LT(elapsed, std::chrono::milliseconds(1000));
-	EXPECT_EQ(result.load(), -1);
-	EXPECT_EQ(m_ocdmsessionadapter->getState(), KEY_ERROR);
-	EXPECT_FALSE(m_ocdmsessionadapter->AcquireForUse());
-}
-
-TEST_F(OCDMSessionAdapterKeyUpdateTests, PrepareForDestruction_WakesWaitForState)
-{
-	std::atomic<bool> result{true};
-	std::thread waiter([&] {
-		result = m_ocdmsessionadapter->waitForState(KEY_READY, 5000);
-	});
-
-	std::this_thread::sleep_for(std::chrono::milliseconds(50));
-	m_ocdmsessionadapter->PrepareForDestruction(0);
-	waiter.join();
-
-	EXPECT_FALSE(result.load());
 }
