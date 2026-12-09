@@ -49,14 +49,8 @@ void AampStreamSinkManager::DeleteStreamSink(PrivateInstanceAAMP *aamp)
 }
 
 void AampStreamSinkManager::SetEncryptedHeaders(PrivateInstanceAAMP *aamp,
-												std::map<int, std::string> &mappedHeaders,
-												const std::map<int, std::string> &mappedCodecs)
+												std::map<int, std::string> &mappedHeaders)
 {
-}
-
-std::string AampStreamSinkManager::GetEncryptedHeaderCodec(int mediaType)
-{
-	return std::string();
 }
 
 void AampStreamSinkManager::GetEncryptedHeaders(std::map<int, std::string> &mappedHeaders)

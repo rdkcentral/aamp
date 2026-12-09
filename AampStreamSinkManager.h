@@ -91,16 +91,8 @@ public:
 	 *  @brief Store the mpd init headers collected from the encrypted asset
 	 *  @param[in] aamp - the PrivateInstanceAAMP that has the encrypted init headers
 	 *  @param[in] mappedHeaders - the encrypted headers, Mediatype mapped to url
-	 *  @param[in] mappedCodecs - codec string of each encrypted header, Mediatype mapped to codec
 	 */
-	virtual void SetEncryptedHeaders(PrivateInstanceAAMP *aamp, std::map<int, std::string>& mappedHeaders, const std::map<int, std::string>& mappedCodecs = {});
-	/**
-	 *  @fn GetEncryptedHeaderCodec
-	 *  @brief Returns the codec string of the cached encrypted header for a media type,
-	 *         or an empty string if no header/codec is cached for it.
-	 *  @param[in] mediaType - The media type to check (e.g., eMEDIATYPE_VIDEO, eMEDIATYPE_AUDIO)
-	 */
-	virtual std::string GetEncryptedHeaderCodec(int mediaType);
+	virtual void SetEncryptedHeaders(PrivateInstanceAAMP *aamp, std::map<int, std::string>& mappedHeaders);
 	/**
 	 *  @fn GetEncryptedHeaders
 	 *  @brief Gets the mpd init headers collected from the encrypted asset and sets the mEncryptedHeadersInjected flag.
@@ -264,7 +256,6 @@ private:
 	std::map<PrivateInstanceAAMP*, StreamSink*> mActivePlayersMap;					/**< To maintain information on currently active PrivateInstanceAAMP */
 	std::map<PrivateInstanceAAMP*, AampStreamSinkInactive*> mInactivePlayersMap;			/**< To maintain information on currently inactive PrivateInstanceAAMP*/
 	std::map<int, std::string> mEncryptedHeaders;
-	std::map<int, std::string> mEncryptedHeaderCodecs;
 
 	std::vector<std::shared_ptr<MediaHeader> > mMediaHeaders;
 

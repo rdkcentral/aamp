@@ -4552,10 +4552,6 @@ AAMPStatusType StreamAbstractionAAMP_MPD::Init(TuneType tuneType)
 	if (ret == eAAMPSTATUS_OK)
 	{
 		//CheckForInitalClearPeriod() check if the current period is clear or encrypted
-		if (pushEncInitFragment)
-		{
-			aamp->mEncryptedHeadersCodecMismatch = false;
-		}
 		if (pushEncInitFragment && CheckForInitalClearPeriod())
 		{
 			AAMPLOG_MIL("StreamAbstractionAAMP_MPD: Pushing EncryptedHeaders");
@@ -4569,12 +4565,6 @@ AAMPStatusType StreamAbstractionAAMP_MPD::Init(TuneType tuneType)
 				PushEncryptedHeaders(headers);
 				aamp->mPipelineIsClear = false;
 				aamp->mEncryptedPeriodFound = false;
-			}
-			else if (IsCachedEncryptedHeaderCodecMismatch())
-			{
-				// Must be checked before AampStreamSinkManager::GetEncryptedHeaders(), which consumes the headers
-				AAMPLOG_WARN("Skipping cached encrypted headers of main asset, codec differs from current asset");
-				aamp->mEncryptedHeadersCodecMismatch = true;
 			}
 			else
 			{
@@ -4615,11 +4605,10 @@ AAMPStatusType StreamAbstractionAAMP_MPD::Init(TuneType tuneType)
 		{
 			AAMPLOG_WARN("StreamAbstractionAAMP_MPD: Getting EncryptedHeaders");
 			std::map<int, std::string> headers;
-			std::map<int, std::string> codecs;
 
-			if(GetEncryptedHeaders(headers, &codecs))
+			if(GetEncryptedHeaders(headers))
 			{
-				AampStreamSinkManager::GetInstance().SetEncryptedHeaders(aamp, headers, codecs);
+				AampStreamSinkManager::GetInstance().SetEncryptedHeaders(aamp, headers);
 			}
 		}
 
@@ -9479,51 +9468,6 @@ bool StreamAbstractionAAMP_MPD::CheckForInitalClearPeriod()
 	return ret;
 }
 
-bool StreamAbstractionAAMP_MPD::IsCachedEncryptedHeaderCodecMismatch()
-{
-	if (!aamp->UsingRialto())
-	{
-		return false;
-	}
-	for (const AampMediaType mediaType : mActiveTracks.Load())
-	{
-		if (mediaType != eMEDIATYPE_VIDEO && mediaType != eMEDIATYPE_AUDIO)
-		{
-			continue;
-		}
-		if (mMediaStreamContext[mediaType] == nullptr || !mMediaStreamContext[mediaType]->enabled)
-		{
-			continue;
-		}
-		const std::string cachedCodec = AampStreamSinkManager::GetInstance().GetEncryptedHeaderCodec(mediaType);
-		const std::string currentCodec = GetCurrentCodec(mediaType);
-		if (cachedCodec.empty() || currentCodec.empty())
-		{
-			continue;
-		}
-		StreamOutputFormat cachedFormat;
-		StreamOutputFormat currentFormat;
-		if (mediaType == eMEDIATYPE_VIDEO)
-		{
-			cachedFormat = GetMp4DemuxVideoFormatForCodec(cachedCodec.c_str());
-			currentFormat = GetMp4DemuxVideoFormatForCodec(currentCodec.c_str());
-		}
-		else
-		{
-			cachedFormat = GetMp4DemuxAudioFormatForCodec(cachedCodec.c_str());
-			currentFormat = GetMp4DemuxAudioFormatForCodec(currentCodec.c_str());
-		}
-		// Only an unambiguous mismatch disables the workaround
-		if (cachedFormat != FORMAT_UNKNOWN && currentFormat != FORMAT_UNKNOWN && cachedFormat != currentFormat)
-		{
-			AAMPLOG_WARN("%s codec mismatch: cached encrypted header '%s' (format %d) vs current '%s' (format %d)",
-				GetMediaTypeName(mediaType), cachedCodec.c_str(), cachedFormat, currentCodec.c_str(), currentFormat);
-			return true;
-		}
-	}
-	return false;
-}
-
 /**
  * @brief Push encrypted headers if available
  * return true for a successful encrypted init fragment push
@@ -9634,7 +9578,7 @@ void StreamAbstractionAAMP_MPD::CacheEncryptedHeader(int trackIdx, std::string h
  * @brief Push encrypted headers if available
  * return true for a successful encrypted init fragment push
  */
-bool StreamAbstractionAAMP_MPD::GetEncryptedHeaders(std::map<int, std::string>& mappedHeaders, std::map<int, std::string>* mappedCodecs)
+bool StreamAbstractionAAMP_MPD::GetEncryptedHeaders(std::map<int, std::string>& mappedHeaders)
 {
 	bool ret = false;
 	//Find the first period with contentProtection
@@ -9731,19 +9675,6 @@ bool StreamAbstractionAAMP_MPD::GetEncryptedHeaders(std::map<int, std::string>& 
 										ConstructFragmentURL(fragmentUrl,fragmentDescriptorCMCD , std::move(initialization), aamp->mConfig);
 
 										mappedHeaders[mediaType] = std::move(fragmentUrl);
-										if (mappedCodecs)
-										{
-											const auto& repCodecs = representation->GetCodecs();
-											const auto& adapCodecs = adaptationSet->GetCodecs();
-											if (!repCodecs.empty())
-											{
-												(*mappedCodecs)[mediaType] = repCodecs[0];
-											}
-											else if (!adapCodecs.empty())
-											{
-												(*mappedCodecs)[mediaType] = adapCodecs[0];
-											}
-										}
 
 										SAFE_DELETE(fragmentDescriptor);
 										ret = true;

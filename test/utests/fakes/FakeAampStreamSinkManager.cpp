@@ -48,21 +48,12 @@ void AampStreamSinkManager::DeleteStreamSink(PrivateInstanceAAMP *aamp)
 {
 }
 
-void AampStreamSinkManager::SetEncryptedHeaders(PrivateInstanceAAMP *aamp, std::map<int, std::string>& mappedHeaders, const std::map<int, std::string>& mappedCodecs)
+void AampStreamSinkManager::SetEncryptedHeaders(PrivateInstanceAAMP *aamp, std::map<int, std::string>& mappedHeaders)
 {
     if (g_mockAampStreamSinkManager)
     {
-        g_mockAampStreamSinkManager->SetEncryptedHeaders(aamp, mappedHeaders, mappedCodecs);
+        g_mockAampStreamSinkManager->SetEncryptedHeaders(aamp, mappedHeaders);
     }
-}
-
-std::string AampStreamSinkManager::GetEncryptedHeaderCodec(int mediaType)
-{
-    if (g_mockAampStreamSinkManager)
-    {
-        return g_mockAampStreamSinkManager->GetEncryptedHeaderCodec(mediaType);
-    }
-    return std::string();
 }
 
 void AampStreamSinkManager::GetEncryptedHeaders(std::map<int, std::string>& mappedHeaders)
