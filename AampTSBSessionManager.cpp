@@ -1101,7 +1101,18 @@ void AampTSBSessionManager::UpdateProgress(double manifestDuration, double manif
 		AAMPLOG_TRACE("Updating culled seconds: %lf", culledSeconds);
 		mAamp->UpdateCullingState(culledSeconds);
 	}
-	mAamp->culledSeconds = GetTsbDataManager(eMEDIATYPE_VIDEO)->GetFirstFragmentPosition();
+	// GetFirstFragmentPosition() returns 0 when the store has no video fragments yet (e.g. just after
+	// a TSB flush/recreate); skip the update then so culledSeconds keeps its previously-valid value.
+	// Read the position once: the store can be evicted concurrently between two reads.
+	double firstFragmentPosition = GetTsbDataManager(eMEDIATYPE_VIDEO)->GetFirstFragmentPosition();
+	if (firstFragmentPosition > 0.0)
+	{
+		mAamp->culledSeconds = firstFragmentPosition;
+	}
+	else
+	{
+		AAMPLOG_INFO("No video fragments in TSB yet");
+	}
 	LockReadMutex();
 	AAMPLOG_TRACE("LiveDownloader:: Manifest total duration:%lf, ManifestCulledSeconds:%lf", manifestDuration, manifestCulledSecondsFromStart);
 	mStoreEndPosition = mAamp->culledSeconds + GetTotalStoreDuration(eMEDIATYPE_VIDEO);
