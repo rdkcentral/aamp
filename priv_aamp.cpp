@@ -6014,6 +6014,7 @@ void PrivateInstanceAAMP::TeardownStream(bool newTune, bool disableDownloads)
 		else
 		{
 			AAMPLOG_INFO("before CC Release - mTuneType:%d mbPlayEnabled:%d ", mTuneType, mbPlayEnabled);
+			bool bCCReleaseSkipped = false;
 			if (mbPlayEnabled && mTuneType != eTUNETYPE_RETUNE)
 			{
 				PlayerCCManager::GetInstance()->Release(mCCId);
@@ -6022,6 +6023,7 @@ void PrivateInstanceAAMP::TeardownStream(bool newTune, bool disableDownloads)
 			else
 			{
 				AAMPLOG_WARN("CC Release - skipped ");
+				bCCReleaseSkipped = true;
 			}
 			if(!mbUsingExternalPlayer)
 			{
@@ -6032,6 +6034,10 @@ void PrivateInstanceAAMP::TeardownStream(bool newTune, bool disableDownloads)
 					sink->Stop(!newTune);
 					AAMPLOG_MIL("Sink stop took %lld ms", (long long)(NOW_STEADY_TS_MS - sinkStopStartMs));
 				}
+			}
+			if (bCCReleaseSkipped)
+			{
+				PlayerCCManager::GetInstance()->InvalidateHandle();
 			}
 			// Deactivate DRM session after pipeline teardown to avoid use-after-free race
 			// between GStreamer element disposal and async DRM session cleanup

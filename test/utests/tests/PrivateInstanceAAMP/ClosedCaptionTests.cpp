@@ -29,9 +29,11 @@
 #include "MockAampStreamSinkManager.h"
 #include "TextTrackInfo.h"
 #include "MockCJsonManager.h"
+#include "MockPlayerCCManager.h"
 
-// External declaration of global mock pointer
+// External declaration of global mock pointers
 extern std::shared_ptr<MockCJsonManager> g_mockCJsonManager;
+extern std::shared_ptr<MockPlayerCCManager> g_mockPlayerCCManager;
 
 using ::testing::_;
 using ::testing::Return;
@@ -62,6 +64,7 @@ protected:
 		g_mockStreamAbstractionAAMP = std::make_shared<MockStreamAbstractionAAMP>(mPrivateInstanceAAMP);
 		g_mockAampGstPlayer = std::make_shared<MockAAMPGstPlayer>(mPrivateInstanceAAMP);
 		g_mockAampStreamSinkManager = std::make_shared<MockAampStreamSinkManager>();
+		g_mockPlayerCCManager = std::make_shared<NiceMock<MockPlayerCCManager>>();
 
 		// Set the stream abstraction in the PrivateInstanceAAMP object
 		mPrivateInstanceAAMP->mpStreamAbstractionAAMP = g_mockStreamAbstractionAAMP.get();
@@ -95,6 +98,9 @@ protected:
 
 		// Clean up cJSON mock
 		g_mockCJsonManager.reset();
+
+		// Clean up PlayerCCManager mock
+		g_mockPlayerCCManager.reset();
 
 		mockTextTracks.clear();
 	}
@@ -387,6 +393,26 @@ TEST_F(ClosedCaptionTests, GetAvailableTextTracks_WithLocalAAMPTsb_GetCurrentTex
 
 	// Basic sanity check since the mock Print returns minimal JSON
 	EXPECT_FALSE(result.empty()) << "Should return non-empty result even when GetCurrentTextTrack fails";
+}
+
+TEST_F(ClosedCaptionTests, TeardownStream_RetuneWithPlayEnabled_CallsInvalidateHandle)
+{
+	// Set required flags for retune scenario with CC Release skipped
+	mPrivateInstanceAAMP->mbPlayEnabled = true;
+	mPrivateInstanceAAMP->mTuneType = eTUNETYPE_RETUNE;
+	mPrivateInstanceAAMP->streamerIsActive = true;
+
+	// Mock the stream sink manager
+	auto mockSink = std::make_shared<NiceMock<MockAampGstPlayer>>(mPrivateInstanceAAMP);
+	EXPECT_CALL(*g_mockAampStreamSinkManager, GetStoppingStreamSink(mPrivateInstanceAAMP))
+		.WillOnce(Return(mockSink.get()));
+
+	// Expect InvalidateHandle to be called (new code path)
+	EXPECT_CALL(*g_mockPlayerCCManager, InvalidateHandle())
+		.Times(1);
+
+	// Call TeardownStream with newTune=true (retune scenario)
+	mPrivateInstanceAAMP->TeardownStream(true, false);
 }
 
 
