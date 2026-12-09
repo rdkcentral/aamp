@@ -278,7 +278,7 @@ This file defines:
 
 When generating, editing, or reviewing code under `abr/`, apply the normative rules in `instructions/abr.instructions.md`. That file is the authoritative spec for buffer semantics, profile selection, bail behavior, latency control, and targetLatency adjustment.
 
-For structured reviews, use the reusable prompt files:
+For structured reviews, use the skills in `.github/skills/abr-*/` (invoke with the slash command, or let the agent load them):
 - `/abr-compliance-review` — full spec-driven audit
 - `/abr-pr-review` — focused diff review
 - `/abr-log-validate` — runtime log/trace validation
@@ -289,14 +289,14 @@ For structured reviews, use the reusable prompt files:
 
 ## AAMP log debugging
 
-- For AAMP run-log analysis, use the reusable prompt file `/aamp-log-debug`.
+- For AAMP run-log analysis, use the `/aamp-log-debug` skill.
 - When debugging logs, build a timeline first, identify the first abnormal event, and separate facts from hypotheses.
 - Correlate manifest, network, buffering, ABR, DRM, and player-state evidence before concluding root cause.
 - Prefer minimal safe fixes and minimal additional instrumentation.
 
-## Code analysis prompts
+## Code analysis skills
 
-- For accurate measurement of method or function cyclomatic complexity, use the reusable prompt file `/cyclomatic-complexity`.
+- For accurate measurement of method or function cyclomatic complexity, use the `/cyclomatic-complexity` skill.
 - When reporting complexity, show the counted decision points step by step and call out any ambiguity from macros or compile-time conditionals.
 
 ---
