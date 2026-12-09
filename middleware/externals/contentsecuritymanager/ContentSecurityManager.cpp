@@ -158,6 +158,7 @@ bool ContentSecurityManager::AcquireLicense(std::string clientId, std::string ap
 				licenseRequest, licReqLen, keySystemId,
 				mediaUsage, accessToken, accTokenLen,
 				session,
+				inputSummaryHash,
 				licenseResponse, licenseResponseLength, statusCode, reasonCode,
 				businessStatus, isVideoMuted, sleepTime);
 	}

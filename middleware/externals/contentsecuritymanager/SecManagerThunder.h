@@ -71,6 +71,7 @@ public:
                                                 const char* licenseRequest, size_t licenseRequestLen, const char* keySystemId,
                                                 const char* mediaUsage, const char* accessToken, size_t accessTokenLen,
                                                 ContentSecurityManagerSession &session,
+                                                std::size_t inputSummaryHash,
                                                 char** licenseResponse, size_t* licenseResponseLength,
                                                 int32_t* statusCode, int32_t* reasonCode, int32_t*  businessStatus, bool isVideoMuted, int sleepTime) override;
         /**

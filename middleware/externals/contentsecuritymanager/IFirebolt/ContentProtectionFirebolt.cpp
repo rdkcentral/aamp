@@ -185,6 +185,7 @@ bool ContentProtectionFirebolt::AcquireLicenseOpenOrUpdate( std::string clientId
 		const char* licenseRequest, size_t licReqLen, const char* keySystemId,
 		const char* mediaUsage, const char* accessToken, size_t accTokenLen,
 		ContentSecurityManagerSession &session,
+		std::size_t inputSummaryHash,
 		char** licenseResponse, size_t* licenseResponseLength, int32_t* statusCode, int32_t* reasonCode, int32_t* businessStatus, bool isVideoMuted, int sleepTime)
 {
 	// licenseUrl un-used now
@@ -301,10 +302,7 @@ bool ContentProtectionFirebolt::AcquireLicenseOpenOrUpdate( std::string clientId
 						 * the input data to the shared session is updated here
 						 */
 
-						newSession = ContentSecurityManagerSession(sessionId, 
-								ContentSecurityManager::getInputSummaryHash(moneyTraceMetadata, contentMetadata,
-									contMetaLen, licenseRequest, keySystemId,
-									mediaUsage, accessToken, isVideoMuted));
+						newSession = ContentSecurityManagerSession(sessionId, inputSummaryHash);
 
 						std::string license;
 						if (sessionObj.get("license", license))
