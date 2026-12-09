@@ -2352,6 +2352,7 @@ Keys present only when `req` = `0` (DRM_GET_LICENSE — direct HTTP/curl path). 
 
 **Description:**
 - Fired for any anomaly during playback.
+- For a live DASH stream (low-latency or not) whose manifest `publishTime` has not advanced for at least 3 segment durations, a warning is fired once per stale period with a description starting with `MANIFEST_UPDATE_STALL:` (`stalledMs`, `segmentMs`, `thresholdMs`, `publishTimeMs`). Static/VOD manifests never fire it. Applications can map this to their own error telemetry.
 
 ---
 
