@@ -485,7 +485,6 @@ static GstFlowReturn gst_cdmidecryptor_transform_ip(
 {
 	DEBUG_FUNC();
 
-	std::shared_ptr<SocInterface> socInterface = SocInterface::CreateSocInterface();
 	GstCDMIDecryptor *cdmidecryptor =
 			GST_CDMI_DECRYPTOR(trans);
 
@@ -532,6 +531,7 @@ static GstFlowReturn gst_cdmidecryptor_transform_ip(
 
 	if (!protectionMeta)
 	{
+		std::shared_ptr<SocInterface> socInterface = SocInterface::CreateSocInterface();
 		GST_DEBUG_OBJECT(cdmidecryptor,
 				"Failed to get GstProtection metadata from buffer %p, could be clear buffer",buffer);
 		if (socInterface && socInterface->IsDecryptRequired())
