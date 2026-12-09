@@ -333,9 +333,21 @@ GenericContainerBox* GenericContainerBox::constructContainer(uint32_t sz, const 
 {
 	GenericContainerBox *cbox = new GenericContainerBox(sz, btype);
 	uint32_t curOffset = sizeof(uint32_t) + sizeof(uint32_t); //Sizes of size & type fields
+	bool zeroSizeLogged = false;
 	while (curOffset < sz)
 	{
 		Box *box = Box::constructBox(ptr, sz-curOffset, false, newTrackId );
+		if (box->getSize() == 0 && !zeroSizeLogged)
+		{
+			AAMPLOG_WARN("[MEMDBG] constructContainer[%.4s]: zero-size child box[%.4s] at offset[%u] of container size[%u] - loop will not advance",
+				btype, box->getType(), curOffset, sz);
+			zeroSizeLogged = true;
+		}
+		else if (box->getSize() > (sz - curOffset))
+		{
+			AAMPLOG_WARN("[MEMDBG] constructContainer[%.4s]: child box[%.4s] size[%u] > remaining[%u] at offset[%u] - child extends past container",
+				btype, box->getType(), box->getSize(), sz - curOffset, curOffset);
+		}
 		box->setOffset(curOffset);
 		cbox->addChildren(box);
 		curOffset += box->getSize();
@@ -572,10 +584,12 @@ uint64_t TfdtBox::getBaseMDT()
  */
 TfdtBox* TfdtBox::constructTfdtBox(uint32_t sz, uint8_t *ptr)
 {
+
 	constexpr uint32_t boxHeaderSize = sizeof(uint32_t) * 2;
 	constexpr uint32_t fullBoxHeaderSize = boxHeaderSize + sizeof(uint32_t);
 	if (sz < fullBoxHeaderSize)
 	{
+		AAMPLOG_WARN("[MEMDBG] constructTfdtBox: box size[%u] < full box header[%u] at %p - reading past box", sz, fullBoxHeaderSize, ptr);
 		FullBox fbox(sz, Box::TFDT, 0, 0);
 		return new TfdtBox(fbox, 0, nullptr);
 	}
@@ -591,6 +605,12 @@ TfdtBox* TfdtBox::constructTfdtBox(uint32_t sz, uint8_t *ptr)
 	}
 
 	uint64_t mdt;
+	const uint32_t timestampSize = (1 == version) ? sizeof(uint64_t) : sizeof(uint32_t);
+	if (sz < kFullBoxHeaderSize + timestampSize)
+	{
+		AAMPLOG_WARN("[MEMDBG] constructTfdtBox: box size[%u] version[%u] too small for %u-byte timestamp at %p - setBaseMDT() will write past box",
+			sz, version, timestampSize, mdt_loc);
+	}
 
 	if (1 == version)
 	{
@@ -794,6 +814,16 @@ EmsgBox* EmsgBox::constructEmsgBox(uint32_t sz, uint8_t *ptr)
 	// Calculating remaining size,
 	// flags(3bytes)+ version(1byte)+ box_header(type and size)(8bytes)
 	uint32_t remainingSize = sz - ((sizeof(uint32_t))+(sizeof(uint64_t)));
+	if (sz < ((sizeof(uint32_t))+(sizeof(uint64_t))))
+	{
+		AAMPLOG_WARN("[MEMDBG] constructEmsgBox: box size[%u] < 12 - remainingSize underflow to %u", sz, remainingSize);
+	}
+	else if ((1 == version && remainingSize < ((sizeof(uint32_t)*3) + sizeof(uint64_t))) ||
+			 (0 == version && remainingSize < (sizeof(uint32_t)*4)))
+	{
+		AAMPLOG_WARN("[MEMDBG] constructEmsgBox: version[%u] box size[%u] too small for fixed fields (remaining %u) - fields read past box and remainingSize will underflow",
+			version, sz, remainingSize);
+	}
 
 	uint64_t presTime = 0;
 	uint32_t presTimeDelta = 0;
@@ -867,7 +897,16 @@ EmsgBox* EmsgBox::constructEmsgBox(uint32_t sz, uint8_t *ptr)
 		// Extract remaining message
 		if(remainingSize > 0)
 		{
+			if (remainingSize > sz)
+			{
+				AAMPLOG_WARN("[MEMDBG] constructEmsgBox: message size[%u] > box size[%u] (underflow) - malloc/read of message will be invalid",
+					remainingSize, sz);
+			}
 			message = (uint8_t*) malloc(sizeof(uint8_t)*remainingSize);
+			if (message == nullptr)
+			{
+				AAMPLOG_WARN("[MEMDBG] constructEmsgBox: malloc(%u) failed - READ_U8 into NULL follows", remainingSize);
+			}
 			READ_U8(message, ptr, remainingSize);
 			if(message)
 			{
@@ -1040,6 +1079,15 @@ TrunBox* TrunBox::constructTrunBox(uint32_t sz, uint8_t *ptr)
 		if (flags & TRUN_FLAG_SAMPLE_COMPOSITION_TIME_OFFSET_PRESENT)
 		{
 			ptr += sizeof(uint32_t);   // skip sample composition time offset
+		}
+	}
+	{
+		// [MEMDBG] start points after the 8-byte box header
+		const size_t consumed = 8 + static_cast<size_t>(ptr - start);
+		if (consumed > sz)
+		{
+			AAMPLOG_WARN("[MEMDBG] constructTrunBox: sample_count[%u] flags[0x%x] needs %zu bytes but box size is %u - read %zu bytes past box",
+				sample_count, flags, consumed, sz, consumed - sz);
 		}
 	}
 	FullBox fbox(sz, Box::TRUN, version, flags);

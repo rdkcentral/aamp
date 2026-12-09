@@ -556,6 +556,12 @@ public:
 	uint64_t getBaseMDT();
 
 	/**
+	 * @fn getBaseMDTLoc
+	 * @brief [MEMDBG] Debug helper: location in the parsed buffer that setBaseMDT() writes to (nullptr if write is skipped)
+	 */
+	const uint8_t* getBaseMDTLoc() const { return baseMDT_loc; }
+
+	/**
 	 * @fn constructTfdtBox
 	 *
 	 * @param[in] sz - box size

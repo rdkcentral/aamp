@@ -228,5 +228,19 @@ public:
 #endif
 	void setSecManagerSession(ContentSecurityManagerSession session){mContentSecurityManagerSession=session;}
 	ContentSecurityManagerSession getSecManagerSession() const { return mContentSecurityManagerSession;}
+
+	/**
+	 * @fn DbgIsAlive
+	 * @brief [MEMDBG] Debug helper: returns false once the destructor has run.
+	 *        Reading it through a dangling pointer is undefined behaviour, but in
+	 *        practice it detects use of a DrmSession that was already deleted.
+	 */
+	bool DbgIsAlive() const { return mDbgMagic.load() == kDbgMagicAlive; }
+	uint32_t DbgMagic() const { return mDbgMagic.load(); }
+
+private:
+	static constexpr uint32_t kDbgMagicAlive = 0xD5E55A11u;
+	static constexpr uint32_t kDbgMagicDead  = 0xDEADD5E5u;
+	std::atomic<uint32_t> mDbgMagic;
 };
 #endif

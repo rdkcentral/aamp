@@ -113,6 +113,7 @@ void DrmSessionManager::clearSessionData()
 			 * (called from a GStreamer pipeline thread via a cached raw pointer)
 			 * has completed, before freeing the object. */
 			drmSessionContexts[i].drmSession->PrepareForDestruction();
+			MW_LOG_MIL("[MEMDBG] clearSessionData: deleting DrmSession[%p] slot[%d]", drmSessionContexts[i].drmSession, i);
 			MW_SAFE_DELETE(drmSessionContexts[i].drmSession);
 			drmSessionContexts[i] = DrmSessionContext();
 		}
@@ -207,6 +208,7 @@ void DrmSessionManager::clearDrmSession(bool forceClearSession)
 				MW_LOG_WARN("DrmSessionManager:: Clearing failed Session Data Slot : %d", i);
 				/* DELIA-70726 fix: see clearSessionData() for rationale. */
 				drmSessionContexts[i].drmSession->PrepareForDestruction();
+				MW_LOG_MIL("[MEMDBG] clearDrmSession: deleting DrmSession[%p] slot[%d]", drmSessionContexts[i].drmSession, i);
 				MW_SAFE_DELETE(drmSessionContexts[i].drmSession);
 			}
 		}
@@ -918,11 +920,14 @@ KeyState DrmSessionManager::getDrmSession(int &err, std::shared_ptr<DrmHelper> d
 		 * below cannot race with OCDMSessionAdapter::verifyOutputProtection()/
 		 * decrypt() running on the old pipeline's multiqueue thread. */
 		drmSessionContexts[sessionSlot].drmSession->PrepareForDestruction();
+		MW_LOG_MIL("[MEMDBG] getDrmSession: deleting DrmSession[%p] slot[%d] (any decryptor still holding this pointer is now dangling)",
+				   drmSessionContexts[sessionSlot].drmSession, sessionSlot);
 		MW_SAFE_DELETE(drmSessionContexts[sessionSlot].drmSession);
 	}
         this->ProfileUpdateCb();
 
 	drmSessionContexts[sessionSlot].drmSession = DrmSessionFactory::GetDrmSession(drmHelper, Instance);
+	MW_LOG_MIL("[MEMDBG] getDrmSession: slot[%d] now holds DrmSession[%p]", sessionSlot, drmSessionContexts[sessionSlot].drmSession);
 	if (drmSessionContexts[sessionSlot].drmSession != NULL)
 	{
 		MW_LOG_INFO("Created new DrmSession for DrmSystemId %s", systemId.c_str());

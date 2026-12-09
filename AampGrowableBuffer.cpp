@@ -63,6 +63,11 @@ void AampGrowableBuffer::Free( void )
 
 void AampGrowableBuffer::ReserveBytes( size_t numBytes )
 {
+	if( ptr != NULL || avail != 0 )
+	{
+		AAMPLOG_WARN("[MEMDBG] AampGrowableBuffer(%s)::ReserveBytes(%zu) on non-empty buffer ptr[%p] len[%zu] avail[%zu] - previous allocation leaked",
+					name, numBytes, ptr, len, avail);
+	}
 	assert( ptr==NULL && avail == 0 );
 	ptr = (char *)g_malloc( numBytes );
 	if( ptr )
@@ -78,6 +83,11 @@ void AampGrowableBuffer::ReserveBytes( size_t numBytes )
 
 void AampGrowableBuffer::AppendBytes( const void *srcPtr, size_t srcLen )
 {
+	if( len > avail || (ptr == NULL && (len != 0 || avail != 0)) )
+	{
+		AAMPLOG_WARN("[MEMDBG] AampGrowableBuffer(%s)::AppendBytes inconsistent state ptr[%p] len[%zu] avail[%zu] srcLen[%zu] - object corrupt or used after Transfer/Free",
+					name, ptr, len, avail, srcLen);
+	}
 	size_t required = len + srcLen;
 	if( avail < required )
 	{ // more memory needed - grow
@@ -119,9 +129,28 @@ void AampGrowableBuffer::AppendBytes( const void *srcPtr, size_t srcLen )
  */
 void AampGrowableBuffer::MoveBytes( const void *srcPtr, size_t srcLen )
 { // this API assumes AampGrowableBuffer is already big enough to fit
+	if( !ptr || !srcPtr || avail < srcLen )
+	{
+		AAMPLOG_WARN("[MEMDBG] AampGrowableBuffer(%s)::MoveBytes overflow ptr[%p] srcPtr[%p] srcLen[%zu] avail[%zu] - memmove will write out of bounds",
+					name, ptr, srcPtr, srcLen, avail);
+	}
 	assert( ptr && srcPtr && avail >= srcLen );
 	memmove( ptr, srcPtr, srcLen );
 	len = srcLen;
+}
+
+/**
+ * @brief set logical length; must not exceed allocated size
+ */
+void AampGrowableBuffer::SetLen( size_t l )
+{
+	if( l > avail )
+	{
+		AAMPLOG_WARN("[MEMDBG] AampGrowableBuffer(%s)::SetLen(%zu) > avail[%zu] ptr[%p] - later reads/writes will go out of bounds",
+					name, l, avail, ptr);
+	}
+	assert( l <= avail );
+	len = l;
 }
 
 /**
@@ -174,6 +203,11 @@ void AampGrowableBuffer::ShrinkToFit( void )
  */
 void AampGrowableBuffer::Replace( AampGrowableBuffer *src )
 {
+	if( ptr != NULL )
+	{
+		AAMPLOG_WARN("[MEMDBG] AampGrowableBuffer(%s)::Replace on non-empty buffer ptr[%p] len[%zu] - leaked; src(%s) ptr[%p] len[%zu]",
+					name, ptr, len, src ? src->name : "null", src ? src->ptr : NULL, src ? src->len : 0);
+	}
 	assert( ptr == NULL ); // only replace if empty!
 	ptr = src->GetPtr();
 	len = src->GetLen();
@@ -189,6 +223,11 @@ void AampGrowableBuffer::Replace( AampGrowableBuffer *src )
  */
 void AampGrowableBuffer::Transfer( void )
 {
+	if( !ptr )
+	{
+		AAMPLOG_WARN("[MEMDBG] AampGrowableBuffer(%s)::Transfer with NULL ptr len[%zu] avail[%zu] - buffer already transferred/freed?",
+					name, len, avail);
+	}
 	assert( ptr );
 	if( ptr )
 	{

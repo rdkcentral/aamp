@@ -31,6 +31,12 @@ GST_DEBUG_CATEGORY_STATIC ( gst_cdmidecryptor_debug_category);
 #define GST_CAT_DEFAULT  gst_cdmidecryptor_debug_category
 #define DECRYPT_FAILURE_THRESHOLD 5
 
+/* [MEMDBG] Per-sample decrypt debug logs are limited to the first N samples of each decryptor
+ * instance (pipeline start-up, where the crash was observed); anomalies are always logged. */
+#define MEMDBG_DECRYPT_LOG_LIMIT 100
+#define MEMDBG_REFCNT(obj) ((obj) ? (int)GST_MINI_OBJECT_REFCOUNT_VALUE(obj) : -1)
+#define MEMDBG_REFCNT_BAD(obj) ((obj) && (GST_MINI_OBJECT_REFCOUNT_VALUE(obj) <= 0 || GST_MINI_OBJECT_REFCOUNT_VALUE(obj) > 1000))
+
 enum
 {
 	PROP_0, PROP_PLAYER, PROP_DRM_SESSION_MANAGER
@@ -239,6 +245,7 @@ static void gst_cdmidecryptor_init(
 	cdmidecryptor->ignoreSVP = false;
 	cdmidecryptor->sinkCaps = NULL;
 	cdmidecryptor->svpCtx = NULL;
+	cdmidecryptor->dbgLogCount = 0;
 
 	OCDMGstTransformCaps = (OpenCDMError(*)(GstCaps**))dlsym(RTLD_DEFAULT, ocdmgsttransformcaps);
 	if (OCDMGstTransformCaps)
@@ -256,6 +263,9 @@ void gst_cdmidecryptor_dispose(GObject * object)
 			GST_CDMI_DECRYPTOR(object);
 
 	GST_DEBUG_OBJECT(cdmidecryptor, "dispose");
+	MW_LOG_MIL("[MEMDBG] %s dispose drmSession[%p] sinkCaps[%p] capsRef[%d] samplesLogged[%u]",
+			GST_OBJECT_NAME(cdmidecryptor), cdmidecryptor->drmSession, cdmidecryptor->sinkCaps,
+			MEMDBG_REFCNT(cdmidecryptor->sinkCaps), cdmidecryptor->dbgLogCount);
 
 	if (cdmidecryptor->protectionEvent)
 	{
@@ -462,6 +472,8 @@ gst_cdmidecryptor_transform_caps(GstBaseTransform * trans,
 		GstCaps* sinkCapsCopy = NULL;
 		g_mutex_lock(&cdmidecryptor->mutex);
 		// clean up previous caps
+		MW_LOG_MIL("[MEMDBG] %s replacing sinkCaps[%p] ref[%d] (unref) with copy of transformedCaps[%p]",
+				GST_OBJECT_NAME(cdmidecryptor), cdmidecryptor->sinkCaps, MEMDBG_REFCNT(cdmidecryptor->sinkCaps), transformedCaps);
 		if (cdmidecryptor->sinkCaps)
 		{
 			gst_caps_unref(cdmidecryptor->sinkCaps);
@@ -501,6 +513,7 @@ static GstFlowReturn gst_cdmidecryptor_transform_ip(
 	GstMapInfo subSamplesMap;
 	GstProtectionMeta* protectionMeta = NULL;
 	gboolean mutexLocked = FALSE;
+	gboolean memDbgLog = FALSE;
 	int errorCode;
 
 	GST_DEBUG_OBJECT(cdmidecryptor, "Processing buffer");
@@ -517,6 +530,26 @@ static GstFlowReturn gst_cdmidecryptor_transform_ip(
 
 	g_mutex_lock(&cdmidecryptor->mutex);
 	mutexLocked = TRUE;
+
+	memDbgLog = (cdmidecryptor->dbgLogCount < MEMDBG_DECRYPT_LOG_LIMIT);
+	if (memDbgLog)
+	{
+		cdmidecryptor->dbgLogCount++;
+		MW_LOG_MIL("[MEMDBG] %s #%u enter buf[%p] size[%zu] refcnt[%d] writable[%d] meta[%p] info[%p] drmSession[%p] sinkCaps[%p] capsRef[%d] mediaType[%d]",
+				GST_OBJECT_NAME(cdmidecryptor), cdmidecryptor->dbgLogCount, buffer, (size_t)gst_buffer_get_size(buffer),
+				MEMDBG_REFCNT(buffer), gst_buffer_is_writable(buffer), protectionMeta, protectionMeta ? protectionMeta->info : NULL,
+				cdmidecryptor->drmSession, cdmidecryptor->sinkCaps, MEMDBG_REFCNT(cdmidecryptor->sinkCaps), (int)cdmidecryptor->mediaType);
+	}
+	if (MEMDBG_REFCNT_BAD(buffer) || MEMDBG_REFCNT_BAD(cdmidecryptor->sinkCaps))
+	{
+		MW_LOG_MIL("[MEMDBG] %s invalid refcount buf[%p] refcnt[%d] sinkCaps[%p] capsRef[%d] - object freed or corrupt",
+				GST_OBJECT_NAME(cdmidecryptor), buffer, MEMDBG_REFCNT(buffer), cdmidecryptor->sinkCaps, MEMDBG_REFCNT(cdmidecryptor->sinkCaps));
+	}
+	if (cdmidecryptor->drmSession != NULL && !cdmidecryptor->drmSession->DbgIsAlive())
+	{
+		MW_LOG_MIL("[MEMDBG] %s drmSession[%p] already destroyed (magic 0x%08x) - decryptor holds dangling DrmSession pointer",
+				GST_OBJECT_NAME(cdmidecryptor), cdmidecryptor->drmSession, cdmidecryptor->drmSession->DbgMagic());
+	}
 
 	if (cdmidecryptor->sinkCaps == NULL && cdmidecryptor->streamReceived) {
 		// Caps negotiation hasn't completed yet - wait briefly
@@ -546,6 +579,11 @@ static GstFlowReturn gst_cdmidecryptor_transform_ip(
 			{
 				errorCode = cdmidecryptor->drmSession->decrypt(keyIDBuffer, ivBuffer, buffer, subSampleCount, subsamplesBuffer, cdmidecryptor->sinkCaps);
 				cdmidecryptor->drmSession->ReleaseAfterUse();
+				if (memDbgLog || errorCode != 0)
+				{
+					MW_LOG_MIL("[MEMDBG] %s clear-sample decrypt buf[%p] refcnt[%d] ret[%d]",
+							GST_OBJECT_NAME(cdmidecryptor), buffer, MEMDBG_REFCNT(buffer), errorCode);
+				}
 			}
 			else
 			{ /* If drmSession creation failed, or is being destroyed, the call will be aborted here */
@@ -667,6 +705,19 @@ static GstFlowReturn gst_cdmidecryptor_transform_ip(
 	    result = GST_FLOW_NOT_SUPPORTED;
 	    goto free_resources;
 	}
+	if (memDbgLog || MEMDBG_REFCNT_BAD(keyIDBuffer) || MEMDBG_REFCNT_BAD(ivBuffer) || MEMDBG_REFCNT_BAD(subsamplesBuffer))
+	{
+		MW_LOG_MIL("[MEMDBG] %s pre-decrypt buf[%p] drmSession[%p] kid[%p] ref[%d] iv[%p] ref[%d] subs[%p] ref[%d] subCount[%u] subsMapSize[%zu] ivSize[%u]",
+				GST_OBJECT_NAME(cdmidecryptor), buffer, cdmidecryptor->drmSession,
+				keyIDBuffer, MEMDBG_REFCNT(keyIDBuffer), ivBuffer, MEMDBG_REFCNT(ivBuffer),
+				subsamplesBuffer, MEMDBG_REFCNT(subsamplesBuffer), subSampleCount,
+				subsamplesBuffer ? (size_t)subSamplesMap.size : (size_t)0, ivSize);
+	}
+	if (subsamplesBuffer && (size_t)subSampleCount * 6 > (size_t)subSamplesMap.size)
+	{
+		MW_LOG_MIL("[MEMDBG] %s subsample_count[%u] needs %zu bytes but subsamples buffer is %zu bytes - decrypt will read past it",
+				GST_OBJECT_NAME(cdmidecryptor), subSampleCount, (size_t)subSampleCount * 6, (size_t)subSamplesMap.size);
+	}
 	/* DELIA-70726 fix: guard against the DrmSession being concurrently torn down
 	 * (e.g. DrmSessionManager reusing/evicting the slot during a back-to-back
 	 * channel change) while this pipeline still has buffers in flight. Without
@@ -681,6 +732,13 @@ static GstFlowReturn gst_cdmidecryptor_transform_ip(
 	}
 	errorCode = cdmidecryptor->drmSession->decrypt(keyIDBuffer, ivBuffer, buffer, subSampleCount, subsamplesBuffer, cdmidecryptor->sinkCaps);
 	cdmidecryptor->drmSession->ReleaseAfterUse();
+	if (memDbgLog || errorCode != 0 || MEMDBG_REFCNT_BAD(keyIDBuffer) || MEMDBG_REFCNT_BAD(ivBuffer) || MEMDBG_REFCNT_BAD(subsamplesBuffer) || MEMDBG_REFCNT_BAD(buffer))
+	{
+		MW_LOG_MIL("[MEMDBG] %s post-decrypt ret[%d] buf[%p] ref[%d] kid[%p] ref[%d] iv[%p] ref[%d] subs[%p] ref[%d] capsRef[%d]",
+				GST_OBJECT_NAME(cdmidecryptor), errorCode, buffer, MEMDBG_REFCNT(buffer),
+				keyIDBuffer, MEMDBG_REFCNT(keyIDBuffer), ivBuffer, MEMDBG_REFCNT(ivBuffer),
+				subsamplesBuffer, MEMDBG_REFCNT(subsamplesBuffer), MEMDBG_REFCNT(cdmidecryptor->sinkCaps));
+	}
 
 	cdmidecryptor->streamEncrypted = true;
 	if (errorCode != 0 || cdmidecryptor->hdcpOpProtectionFailCount)
@@ -772,8 +830,15 @@ static GstFlowReturn gst_cdmidecryptor_transform_ip(
 		gst_buffer_unmap(subsamplesBuffer, &subSamplesMap);
 
 	if (protectionMeta)
+	{
+		if (memDbgLog)
+		{
+			MW_LOG_MIL("[MEMDBG] %s removing protection meta[%p] info[%p] from buf[%p] ref[%d] result[%d] (kid/iv/subsamples refs dropped here)",
+					GST_OBJECT_NAME(cdmidecryptor), protectionMeta, protectionMeta->info, buffer, MEMDBG_REFCNT(buffer), (int)result);
+		}
 		gst_buffer_remove_meta(buffer,
 				reinterpret_cast<GstMeta*>(protectionMeta));
+	}
 
 	if (mutexLocked)
 		g_mutex_unlock(&cdmidecryptor->mutex);
@@ -926,6 +991,7 @@ static gboolean gst_cdmidecryptor_sink_event(GstBaseTransform * trans,
 		g_mutex_lock(&cdmidecryptor->mutex);
 		GST_DEBUG_OBJECT(cdmidecryptor, "\n acquired lock for mutex\n");
 		std::shared_ptr<void> e = cdmidecryptor->sessionManager->DrmMetaDataCb();
+		DrmSession *dbgPrevSession = cdmidecryptor->drmSession;
                 int err = -1;
 		int responseCode =-1;
 		if (cdmidecryptor->sessionManager->m_drmConfigParam->mIsWVKIDWorkaround){
@@ -939,6 +1005,8 @@ static gboolean gst_cdmidecryptor_sink_event(GstBaseTransform * trans,
 						reinterpret_cast<const unsigned char *>(mapInfo.data),
 						mapInfo.size, (int)cdmidecryptor->mediaType, cdmidecryptor->player, e.get(), nullptr, false);
 		}
+		MW_LOG_MIL("[MEMDBG] %s mediaType[%d] drmSession[%p] -> [%p] err[%d] responseCode[%d]",
+				GST_OBJECT_NAME(cdmidecryptor), (int)cdmidecryptor->mediaType, dbgPrevSession, cdmidecryptor->drmSession, err, responseCode);
 		if(err != -1)
                 {
                        cdmidecryptor->sessionManager->setfailureCb(e.get(),err);

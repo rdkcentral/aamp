@@ -127,6 +127,12 @@ void AampGrowableBuffer::MoveBytes( const void *ptr, size_t len )
 {
 }
 
+void AampGrowableBuffer::SetLen( size_t l )
+{
+	assert( l <= avail );
+	len = l;
+}
+
 void AampGrowableBuffer::Clear( void )
 {
 	if (g_enableMemoryCopying) {

@@ -67,6 +67,7 @@ int DrmSessionManager::getSlotIdForSession(DrmSession* )
 // DrmSession implementations
 DrmSession::DrmSession(const string &keySystem) : m_keySystem(keySystem), m_OutputProtectionEnabled(false)
 		, mContentSecurityManagerSession()
+		, mDbgMagic(kDbgMagicAlive)
 {
 }
 

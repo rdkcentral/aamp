@@ -67,6 +67,7 @@ struct _GstCDMIDecryptor
     GstCaps*                        sinkCaps;
     //GstBuffer*                    initDataBuffer;
     void*                           svpCtx;
+    guint                           dbgLogCount; // [MEMDBG] number of per-sample debug logs emitted
 };
 
 /**

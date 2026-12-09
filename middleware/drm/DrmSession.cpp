@@ -35,7 +35,9 @@ DrmSession::DrmSession(const string &keySystem) : m_keySystem(keySystem),m_Outpu
 		, mLifecycleCV()
 		, mActiveOperations(0)
 		, mMarkedForDestruction(false)
+		, mDbgMagic(kDbgMagicAlive)
 {
+	MW_LOG_MIL("[MEMDBG] DrmSession[%p] created keySystem[%s]", this, m_keySystem.c_str());
 }
 
 /**
@@ -43,6 +45,9 @@ DrmSession::DrmSession(const string &keySystem) : m_keySystem(keySystem),m_Outpu
  */
 DrmSession::~DrmSession()
 {
+	MW_LOG_MIL("[MEMDBG] DrmSession[%p] destroyed keySystem[%s] activeOps[%d] markedForDestruction[%d]",
+			   this, m_keySystem.c_str(), mActiveOperations, mMarkedForDestruction);
+	mDbgMagic.store(kDbgMagicDead);
 }
 
 /**
@@ -50,9 +55,14 @@ DrmSession::~DrmSession()
  */
 bool DrmSession::AcquireForUse()
 {
+	if (!DbgIsAlive())
+	{
+		MW_LOG_MIL("[MEMDBG] DrmSession[%p]::AcquireForUse on destroyed/corrupt session magic[0x%08x] - USE AFTER FREE", this, DbgMagic());
+	}
 	std::lock_guard<std::mutex> lock(mLifecycleMutex);
 	if (mMarkedForDestruction)
 	{
+		MW_LOG_MIL("[MEMDBG] DrmSession[%p]::AcquireForUse rejected - marked for destruction", this);
 		return false;
 	}
 	mActiveOperations++;
@@ -82,6 +92,7 @@ void DrmSession::ReleaseAfterUse()
 void DrmSession::PrepareForDestruction(uint32_t timeoutMs)
 {
 	std::unique_lock<std::mutex> lock(mLifecycleMutex);
+	MW_LOG_MIL("[MEMDBG] DrmSession[%p]::PrepareForDestruction activeOps[%d] keySystem[%s]", this, mActiveOperations, m_keySystem.c_str());
 	mMarkedForDestruction = true;
 	if (mActiveOperations > 0)
 	{

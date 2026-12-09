@@ -25,6 +25,7 @@
 
 #include <dlfcn.h>
 #include <mutex>
+#include <atomic>
 #include <gst/gst.h>
 #include "opencdmsessionadapter.h"
 #include "PlayerLogManager.h"
@@ -54,5 +55,6 @@ public:
 	int decrypt(const uint8_t *f_pbIV, uint32_t f_cbIV, const uint8_t *payloadData, uint32_t payloadDataSize, uint8_t **ppOpaqueData);
 private:
         OpenCDMError(*OCDMGSTSessionDecrypt)(struct OpenCDMSession*, GstBuffer*, GstCaps*);
+        std::atomic<unsigned int> mDbgDecryptCount{0}; // [MEMDBG] number of decrypt calls, used to limit debug logging
 
 };

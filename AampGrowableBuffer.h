@@ -91,7 +91,7 @@ public:
 	const char *GetPtr( void ) const { return static_cast<const char *>(ptr); } // accessor function for current growable buffer binary payload
 	size_t GetLen( void ) const { return len; } // accessor function for current logical growable buffer size
 	size_t GetAvail( void ) const { return avail; } // should be opaque, but used in logging
-	void SetLen( size_t l ) { assert(l<=avail); len = l; }
+	void SetLen( size_t l ); // logs and asserts if l exceeds allocated size
 
     static void EnableLogging( bool enable );
     

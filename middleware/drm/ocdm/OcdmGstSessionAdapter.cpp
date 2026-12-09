@@ -206,6 +206,12 @@ void OCDMGSTSessionAdapter::ExtractSEI( GstBuffer *buffer)
 	if (len > 2048)
 		len = 2048;
 
+	if (len < 4)
+	{
+		// [MEMDBG] (gsize)len-4 wraps around for len < 4, so the scan below would read far past the mapped data
+		MW_LOG_MIL("[MEMDBG] ExtractSEI buffer[%p] mapped size[%zu] < 4 - SEI scan loop bound underflows (OOB read)", buffer, (size_t)len);
+	}
+
 	for( int i=0; i<len-4; i++ )
 	{
 		if( ptr[i+0] == 0x00 &&
@@ -322,9 +328,22 @@ int OCDMGSTSessionAdapter::decrypt(GstBuffer *keyIDBuffer, GstBuffer *ivBuffer, 
 
 			/* Added GST_IS_CAPS check also before passing gst caps to OCDM decrypt() as gst_caps_is_empty returns false when caps object is not of 
 			type GST_TYPE_CAPS. This will avoid crash when caps is not of type GST_TYPE_CAPS. */
+			// [MEMDBG] limit per-sample logging to the first samples of this session (pipeline start-up)
+			const unsigned int dbgCount = ++mDbgDecryptCount;
+			const bool dbgLog = (dbgCount <= 100);
+			auto dbgRef = [](GstMiniObject *obj) -> int { return obj ? (int)GST_MINI_OBJECT_REFCOUNT_VALUE(obj) : -1; };
 			if (OCDMGSTSessionDecrypt && caps != nullptr && GST_IS_CAPS(caps) && !gst_caps_is_empty(caps))
 			{
 						GstProtectionMeta* protectionMeta = reinterpret_cast<GstProtectionMeta*>(gst_buffer_get_protection_meta(buffer));
+						if (dbgLog)
+						{
+							MW_LOG_MIL("[MEMDBG] OCDMGST[%p] #%u session[%p] buf[%p] ref[%d] meta[%p] info[%p] kid[%p] ref[%d] iv[%p] ref[%d] subs[%p] ref[%d] subCount[%u] caps[%p] ref[%d]",
+										this, dbgCount, m_pOpenCDMSession, buffer, dbgRef(GST_MINI_OBJECT_CAST(buffer)), protectionMeta,
+										protectionMeta ? protectionMeta->info : NULL,
+										keyIDBuffer, dbgRef(GST_MINI_OBJECT_CAST(keyIDBuffer)), ivBuffer, dbgRef(GST_MINI_OBJECT_CAST(ivBuffer)),
+										subSamplesBuffer, dbgRef(GST_MINI_OBJECT_CAST(subSamplesBuffer)), subSampleCount,
+										caps, dbgRef(GST_MINI_OBJECT_CAST(caps)));
+						}
 
 						if (protectionMeta != nullptr) {
 							gst_structure_set (protectionMeta->info, "subsample_count", G_TYPE_UINT, subSampleCount, "subsamples", GST_TYPE_BUFFER, subSamplesBuffer, "iv", GST_TYPE_BUFFER, ivBuffer, "kid", GST_TYPE_BUFFER, keyIDBuffer, "initWithLast15", G_TYPE_UINT, 0, NULL);
@@ -332,11 +351,33 @@ int OCDMGSTSessionAdapter::decrypt(GstBuffer *keyIDBuffer, GstBuffer *ivBuffer, 
 								GstStructure *crypto_info = gst_structure_new ("protection_meta_info","subsample_count", G_TYPE_UINT, subSampleCount, "subsamples", GST_TYPE_BUFFER, subSamplesBuffer, "iv", GST_TYPE_BUFFER, ivBuffer, "kid", GST_TYPE_BUFFER, keyIDBuffer, "initWithLast15", G_TYPE_UINT, 0, NULL);
 					gst_buffer_add_protection_meta (buffer, crypto_info);
 							}
+						if (dbgLog)
+						{
+							MW_LOG_MIL("[MEMDBG] OCDMGST[%p] #%u after meta update: meta[%p] kid ref[%d] iv ref[%d] subs ref[%d]",
+										this, dbgCount, gst_buffer_get_protection_meta(buffer),
+										dbgRef(GST_MINI_OBJECT_CAST(keyIDBuffer)), dbgRef(GST_MINI_OBJECT_CAST(ivBuffer)),
+										dbgRef(GST_MINI_OBJECT_CAST(subSamplesBuffer)));
+						}
 						retValue = OCDMGSTSessionDecrypt(m_pOpenCDMSession, buffer, caps);
+						if (dbgLog || retValue != 0)
+						{
+							MW_LOG_MIL("[MEMDBG] OCDMGST[%p] #%u decrypt_buffer ret[%d] buf[%p] ref[%d] size[%zu] meta[%p] kid ref[%d] iv ref[%d] subs ref[%d] caps ref[%d]",
+										this, dbgCount, retValue, buffer, dbgRef(GST_MINI_OBJECT_CAST(buffer)), (size_t)gst_buffer_get_size(buffer),
+										gst_buffer_get_protection_meta(buffer),
+										dbgRef(GST_MINI_OBJECT_CAST(keyIDBuffer)), dbgRef(GST_MINI_OBJECT_CAST(ivBuffer)),
+										dbgRef(GST_MINI_OBJECT_CAST(subSamplesBuffer)), dbgRef(GST_MINI_OBJECT_CAST(caps)));
+						}
 			}
 			else
+			{
+				if (dbgLog)
+				{
+					MW_LOG_MIL("[MEMDBG] OCDMGST[%p] #%u legacy decrypt session[%p] buf[%p] kid[%p] iv[%p] subs[%p] subCount[%u] caps[%p]",
+								this, dbgCount, m_pOpenCDMSession, buffer, keyIDBuffer, ivBuffer, subSamplesBuffer, subSampleCount, caps);
+				}
 				/* CID:328751 - Waiting while holding a lock, got detected due to usage of external API. It may be replaced if approach is redesigned in future */
 				retValue = opencdm_gstreamer_session_decrypt(m_pOpenCDMSession, buffer, subSamplesBuffer, subSampleCount, ivBuffer, keyIDBuffer, 0);
+			}
 			uint64_t end_decrypt_time = GetCurrentTimeStampInMSec();
 			if (retValue != 0)
 			{

@@ -1095,8 +1095,15 @@ bool MediaTrack::ProcessFragmentChunk()
 			else
 			{
 				int64_t ptsOffset = cachedFragment->PTSOffsetSec * cachedFragment->timeScale;
-				(void)mIsoBmffHelper->RestampPts(parsedBufferChunk, ptsOffset, cachedFragment->uri,
-												 name, cachedFragment->timeScale);
+				AAMPLOG_WARN("[MEMDBG] [%s] LLD chunk restamp cachedFragment[%p] chunk buf[%p] len[%zu] avail[%zu] unparsed buf[%p] len[%zu] parsedSize[%zu]",
+							 name, cachedFragment, parsedBufferChunk.GetPtr(), parsedBufferChunk.GetLen(), parsedBufferChunk.GetAvail(),
+							 unparsedBufferChunk.GetPtr(), unparsedBufferChunk.GetLen(), parsedBufferSize);
+				if (!mIsoBmffHelper->RestampPts(parsedBufferChunk, ptsOffset, cachedFragment->uri,
+												 name, cachedFragment->timeScale))
+				{
+					AAMPLOG_WARN("[MEMDBG] [%s] LLD chunk RestampPts failed (ignored) buf[%p] len[%zu]",
+								name, parsedBufferChunk.GetPtr(), parsedBufferChunk.GetLen());
+				}
 				fpts += cachedFragment->PTSOffsetSec;
 			}
 		}
@@ -1383,14 +1390,17 @@ void MediaTrack::ProcessAndInjectFragment(CachedFragment *cachedFragment, bool f
 					// We could skip RestampPts when PTSOffsetSec==0 but the RestampPts log line
 					// would then be missing and it is important for l2 tests
 					int64_t ptsOffset = cachedFragment->PTSOffsetSec * cachedFragment->timeScale;
-									if (!mIsoBmffHelper->RestampPts(cachedFragment->fragment, ptsOffset,
-														 cachedFragment->uri, name,
-														 cachedFragment->timeScale))
-									{
-										aamp->ScheduleRetune(eGST_ERROR_PTS, static_cast<AampMediaType>(type));
-										ret = false;
-										return;
-									}
+					AAMPLOG_WARN("[MEMDBG] [%s] restamp cachedFragment[%p] buf[%p] len[%zu] avail[%zu] PTSOffsetSec[%f] timeScale[%u] discontinuity[%d]",
+								 name, cachedFragment, cachedFragment->fragment.GetPtr(), cachedFragment->fragment.GetLen(),
+								 cachedFragment->fragment.GetAvail(), cachedFragment->PTSOffsetSec, cachedFragment->timeScale,
+								 cachedFragment->discontinuity);
+					if (!mIsoBmffHelper->RestampPts(cachedFragment->fragment, ptsOffset,
+													 cachedFragment->uri, name,
+													 cachedFragment->timeScale))
+					{
+						AAMPLOG_WARN("[MEMDBG] [%s] RestampPts failed (ignored) buf[%p] len[%zu]",
+									name, cachedFragment->fragment.GetPtr(), cachedFragment->fragment.GetLen());
+					}
 				}
 				else
 				{

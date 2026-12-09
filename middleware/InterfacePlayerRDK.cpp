@@ -3361,10 +3361,13 @@ bool InterfacePlayerRDK::SendHelper(int type, const void *ptr, size_t len, doubl
 
 				MW_LOG_INFO("Sending segment for mediaType[%d]. pts %" G_GUINT64_FORMAT " dts %" G_GUINT64_FORMAT" len:%zu init:%d discontinuity:%d dur:%" G_GUINT64_FORMAT,
 							mediaType, pts, dts, len, initFragment, discontinuity,duration);
+				MW_LOG_MIL("[MEMDBG] SendHelper mediaType[%d] wrapped ptr[%p] len[%zu] into GstBuffer[%p] refcnt[%d] source[%p]",
+							mediaType, ptr, len, buffer, GST_MINI_OBJECT_REFCOUNT_VALUE(buffer), stream->source);
 
 			}
 			else
 			{
+				MW_LOG_MIL("[MEMDBG] SendHelper mediaType[%d] gst_buffer_new_wrapped failed ptr[%p] len[%zu] - AAMP will free ptr", mediaType, ptr, len);
 				bPushBuffer = false;
 			}
 		}
@@ -3422,6 +3425,10 @@ bool InterfacePlayerRDK::SendHelper(int type, const void *ptr, size_t len, doubl
 				}
 				if( !copy )
 				{
+					// [MEMDBG] 'buffer' wraps ptr (gst_buffer_new_wrapped) but is never pushed/unreffed here,
+					// while ptr is freed below: any later unref of 'buffer' would double-free ptr.
+					MW_LOG_MIL("[MEMDBG] SendHelper mp4demux path mediaType[%d] g_free(ptr[%p]) while GstBuffer[%p] still wraps it (refcnt %d)",
+								mediaType, ptr, buffer, buffer ? GST_MINI_OBJECT_REFCOUNT_VALUE(buffer) : -1);
 					g_free((gpointer)ptr);
 				}
 			}

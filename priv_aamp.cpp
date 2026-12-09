@@ -7785,20 +7785,34 @@ bool PrivateInstanceAAMP::SendStreamCopy(AampMediaType mediaType, const void *pt
 void PrivateInstanceAAMP::SendStreamTransfer(AampMediaType mediaType, AampGrowableBuffer* buffer, double fpts, double fdts, double fDuration, double fragmentPTSoffset, bool initFragment, bool discontinuity)
 {
 	StreamSink *sink = AampStreamSinkManager::GetInstance().GetStreamSink(this);
+	// [MEMDBG] Log ownership hand-off of fragment memory to GStreamer (gst_buffer_new_wrapped takes ownership on success).
+	char *dbgPtr = buffer ? buffer->GetPtr() : nullptr;
+	size_t dbgLen = buffer ? buffer->GetLen() : 0;
+	size_t dbgAvail = buffer ? buffer->GetAvail() : 0;
+	if (dbgPtr == nullptr || dbgLen == 0 || dbgLen > dbgAvail)
+	{
+		AAMPLOG_WARN("[MEMDBG] SendStreamTransfer type[%d] invalid buffer obj[%p] ptr[%p] len[%zu] avail[%zu] init[%d]",
+					mediaType, buffer, dbgPtr, dbgLen, dbgAvail, initFragment);
+	}
 	if (sink)
 	{
 		if( sink->SendTransfer(mediaType, buffer->GetPtr(), buffer->GetLen(), fpts, fdts, fDuration, fragmentPTSoffset, initFragment, discontinuity) )
 		{
+			AAMPLOG_WARN("[MEMDBG] SendStreamTransfer type[%d] ptr[%p] len[%zu] avail[%zu] pts[%f] init[%d] -> ownership transferred to gst",
+						 mediaType, dbgPtr, dbgLen, dbgAvail, fpts, initFragment);
 			buffer->Transfer();
 		}
 		else
 		{ // unable to transfer - free up the buffer we were passed.
+			AAMPLOG_WARN("[MEMDBG] SendStreamTransfer type[%d] ptr[%p] len[%zu] pts[%f] init[%d] -> not pushed, freeing in AAMP",
+						 mediaType, dbgPtr, dbgLen, fpts, initFragment);
 			buffer->Free();
 		}
 		//memset(buffer, 0x00, sizeof(AampGrowableBuffer));
 	}
 	else
 	{
+		AAMPLOG_WARN("[MEMDBG] SendStreamTransfer type[%d] ptr[%p] len[%zu] -> no sink, freeing in AAMP", mediaType, dbgPtr, dbgLen);
 		buffer->Free();
 	}
 }

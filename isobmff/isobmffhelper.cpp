@@ -24,6 +24,8 @@
 #include "isobmffhelper.h"
 
 #include <cinttypes>
+#include <cstring>
+#include <algorithm>
 
 
 bool IsoBmffHelper::ConvertToKeyFrame(AampGrowableBuffer &buffer)
@@ -54,16 +56,64 @@ bool IsoBmffHelper::RestampPts(AampGrowableBuffer &buffer, int64_t ptsOffset, st
 	bool retval{false};
 	IsoBmffBuffer isoBmffBuffer{};
 
+	// [MEMDBG] Snapshot buffer state so changes made during restamp can be detected.
+	char *const dbgPtr = buffer.GetPtr();
+	const size_t dbgLen = buffer.GetLen();
+	const size_t dbgAvail = buffer.GetAvail();
+	AAMPLOG_WARN("[MEMDBG] [%s] RestampPts enter buf[%p] len[%zu] avail[%zu] ptsOffset[%" PRId64 "] timeScale[%u]",
+				 trackName, dbgPtr, dbgLen, dbgAvail, ptsOffset, timeScale);
+	if (dbgPtr == nullptr || dbgLen == 0)
+	{
+		AAMPLOG_WARN("[MEMDBG] [%s] RestampPts called with empty buffer ptr[%p] len[%zu] url %s",
+					trackName, dbgPtr, dbgLen, fragmentUrl.c_str());
+	}
+	if (dbgLen > dbgAvail)
+	{
+		AAMPLOG_WARN("[MEMDBG] [%s] RestampPts buffer len[%zu] > avail[%zu] - AampGrowableBuffer already corrupt",
+					trackName, dbgLen, dbgAvail);
+	}
+	// Bytes between len and avail are allocated but unused; any change to them means an overrun past len.
+	constexpr size_t kGuardBytes = 64;
+	size_t guardLen = 0;
+	uint8_t guardCopy[kGuardBytes];
+	if (dbgPtr && dbgAvail > dbgLen)
+	{
+		guardLen = std::min(kGuardBytes, dbgAvail - dbgLen);
+		memcpy(guardCopy, dbgPtr + dbgLen, guardLen);
+	}
+
 	isoBmffBuffer.setBuffer(reinterpret_cast<uint8_t*>(buffer.GetPtr()), buffer.GetLen() );
 
 	if (!isoBmffBuffer.parseBuffer())
 	{
 		AAMPLOG_WARN("Failed to parse buffer");
+		AAMPLOG_WARN("[MEMDBG] [%s] RestampPts parse failed buf[%p] len[%zu] url %s", trackName, dbgPtr, dbgLen, fragmentUrl.c_str());
 	}
 	else
 	{
-		if (!isoBmffBuffer.restampPts(ptsOffset))
+		uint32_t chunkOffset = 0;
+		uint32_t chunkSize = 0;
+		std::string chunkType;
+		if (isoBmffBuffer.getChunkedfBoxMetaData(chunkOffset, chunkType, chunkSize))
 		{
+			AAMPLOG_WARN("[MEMDBG] [%s] RestampPts fragment has incomplete box[%s] offset[%u] size[%u] len[%zu] boxes[%zu] url %s",
+						 trackName, chunkType.c_str(), chunkOffset, chunkSize, dbgLen, isoBmffBuffer.getParsedBoxesSize(), fragmentUrl.c_str());
+		}
+		const bool restampOk = isoBmffBuffer.restampPts(ptsOffset);
+		if (buffer.GetPtr() != dbgPtr || buffer.GetLen() != dbgLen || buffer.GetAvail() != dbgAvail)
+		{
+			AAMPLOG_WARN("[MEMDBG] [%s] RestampPts buffer changed during restamp: ptr %p->%p len %zu->%zu avail %zu->%zu (concurrent access?)",
+						trackName, dbgPtr, buffer.GetPtr(), dbgLen, buffer.GetLen(), dbgAvail, buffer.GetAvail());
+		}
+		else if (guardLen && memcmp(guardCopy, dbgPtr + dbgLen, guardLen) != 0)
+		{
+			AAMPLOG_WARN("[MEMDBG] [%s] RestampPts wrote past end of fragment (bytes after len[%zu] modified) buf[%p] url %s",
+						trackName, dbgLen, dbgPtr, fragmentUrl.c_str());
+		}
+		if (!restampOk)
+		{
+			AAMPLOG_WARN("[MEMDBG] [%s] RestampPts restampPts() rejected fragment buf[%p] len[%zu] url %s",
+						trackName, dbgPtr, dbgLen, fragmentUrl.c_str());
 			return false;
 		}
 		// NOTE: This log line is used by the pts_restamp_check.py test tool,

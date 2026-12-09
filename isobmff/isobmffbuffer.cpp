@@ -113,12 +113,25 @@ bool IsoBmffBuffer::ParseChunkData(const char* name, char* &unParsedBuffer, uint
 bool IsoBmffBuffer::parseBuffer(bool correctBoxSize, int newTrackId)
 {
 	size_t curOffset = 0;
+	bool zeroSizeLogged = false;
+	if (buffer == NULL && bufSize != 0)
+	{
+		AAMPLOG_WARN("[MEMDBG] parseBuffer: NULL buffer with bufSize %zu", bufSize);
+	}
 	while (curOffset < bufSize)
 	{
 		Box *box = Box::constructBox(buffer+curOffset, (uint32_t)(bufSize - curOffset), correctBoxSize, newTrackId);
 		if( ((bufSize - curOffset) < 4) || ( (bufSize - curOffset) < box->getSize()) )
 		{
+			AAMPLOG_WARN("[MEMDBG] parseBuffer: partial/oversized box type[%.4s] size[%u] at offset[%zu] remaining[%zu] bufSize[%zu] buf[%p]",
+				box->getType(), box->getSize(), curOffset, bufSize - curOffset, bufSize, buffer);
 			chunkedBox = box;
+		}
+		if (box->getSize() == 0 && !zeroSizeLogged)
+		{
+			AAMPLOG_WARN("[MEMDBG] parseBuffer: zero-size box type[%.4s] at offset[%zu] bufSize[%zu] buf[%p] - parse loop will not advance",
+				box->getType(), curOffset, bufSize, buffer);
+			zeroSizeLogged = true;
 		}
 		box->setOffset((uint32_t)curOffset);
 		boxes.push_back(box);
@@ -189,6 +202,10 @@ static bool processRestampBuffer(uint64_t offset, uint64_t basePts, uint8_t *seg
 	constexpr size_t tfdtHeaderSize = boxHeaderSize + sizeof(uint32_t);
 	if (segment == nullptr)
 	{
+		if (bufSz != 0)
+		{
+			AAMPLOG_WARN("[MEMDBG] processRestampBuffer: NULL segment with bufSz[%zu] apply[%d]", bufSz, applyRestamp);
+		}
 		return bufSz == 0;
 	}
 
@@ -200,6 +217,8 @@ static bool processRestampBuffer(uint64_t offset, uint64_t basePts, uint8_t *seg
 		{
 			AAMPLOG_WARN("Trailing bytes[%zu] smaller than box header while restamping",
 				remaining);
+			AAMPLOG_WARN("[MEMDBG] processRestampBuffer: rejected trailing %zu bytes at segment[%p]+%zu (bufSz %zu apply %d) - header read would be OOB",
+				remaining, segment, curOffset, bufSz, applyRestamp);
 			return false;
 		}
 
@@ -211,15 +230,23 @@ static bool processRestampBuffer(uint64_t offset, uint64_t basePts, uint8_t *seg
 		{
 			AAMPLOG_WARN("Invalid box size[%u] while restamping PTS (remaining %zu)",
 				size, remaining);
+			AAMPLOG_WARN("[MEMDBG] processRestampBuffer: rejected box[%.4s] size[%u] remaining[%zu] at segment[%p]+%zu (bufSz %zu apply %d)%s",
+				reinterpret_cast<const char *>(buf + sizeof(uint32_t)), size, remaining, segment, curOffset, bufSz, applyRestamp,
+				(size == 0) ? " - zero size would loop forever" : (size > remaining) ? " - box extends past range (OOB)" : "");
 			return false;
 		}
 		const uint8_t *type = buf + sizeof(uint32_t);
+
+		AAMPLOG_WARN("[MEMDBG] processRestampBuffer: box[%.4s] size[%u] at segment[%p]+%zu bufSz[%zu] apply[%d]",
+			reinterpret_cast<const char *>(type), size, segment, curOffset, bufSz, applyRestamp);
 
 		if (IS_TYPE(type, Box::MOOF) || IS_TYPE(type, Box::TRAF))
 		{
 			if (!processRestampBuffer(offset, basePts, buf + boxHeaderSize,
 				size - boxHeaderSize, applyRestamp))
 			{
+				AAMPLOG_WARN("[MEMDBG] processRestampBuffer: child validation of box[%.4s] at segment[%p]+%zu failed (apply %d)",
+					reinterpret_cast<const char *>(type), segment, curOffset, applyRestamp);
 				return false;
 			}
 		}
@@ -228,6 +255,8 @@ static bool processRestampBuffer(uint64_t offset, uint64_t basePts, uint8_t *seg
 			if (size < tfdtHeaderSize)
 			{
 				AAMPLOG_ERR("Truncated TFDT full-box header size[%u]", size);
+				AAMPLOG_WARN("[MEMDBG] processRestampBuffer: rejected truncated TFDT size[%u] < %zu at segment[%p]+%zu",
+					size, tfdtHeaderSize, segment, curOffset);
 				return false;
 			}
 
@@ -240,11 +269,24 @@ static bool processRestampBuffer(uint64_t offset, uint64_t basePts, uint8_t *seg
 			if (size - tfdtHeaderSize < timestampSize)
 			{
 				AAMPLOG_ERR("Truncated TFDT timestamp version[%u] size[%u]", version, size);
+				AAMPLOG_WARN("[MEMDBG] processRestampBuffer: rejected TFDT v%u size[%u] - %zu-byte timestamp would exceed box at segment[%p]+%zu",
+					version, size, timestampSize, segment, curOffset);
 				return false;
 			}
 
 			if (applyRestamp)
 			{
+				const uint8_t *writeEnd = timestamp + timestampSize;
+				if (timestamp < segment || writeEnd > (segment + bufSz))
+				{
+					AAMPLOG_WARN("[MEMDBG] processRestampBuffer: TFDT write [%p..%p) outside range [%p..%p) - HEAP CORRUPTION",
+						timestamp, writeEnd, segment, segment + bufSz);
+				}
+				else
+				{
+					AAMPLOG_WARN("[MEMDBG] processRestampBuffer: TFDT v%u write %zu bytes at segment[%p]+%td bufSz[%zu] offset[%" PRIu64 "] basePts[%" PRIu64 "]",
+						version, timestampSize, segment, timestamp - segment, bufSz, offset, basePts);
+				}
 				if (version == 1)
 				{
 					uint64_t pts = ReadUint64(timestamp);
@@ -282,6 +324,8 @@ bool IsoBmffBuffer::restampPTS(uint64_t offset, uint64_t basePts, uint8_t *segme
 
 bool IsoBmffBuffer::restampPts(int64_t offset)
 {
+	AAMPLOG_WARN("[MEMDBG] restampPts: enter buffer[%p] bufSize[%zu] topLevelBoxes[%zu] offset[%" PRId64 "] chunkedBox[%p]",
+		buffer, bufSize, boxes.size(), offset, chunkedBox);
 	// Use the already-parsed boxes instead of re-parsing raw bytes
 	// This avoids issues with partial/incomplete box data in the buffer
 	for (const auto &box : boxes)
@@ -291,27 +335,43 @@ bool IsoBmffBuffer::restampPts(int64_t offset)
 			const size_t boxOffset = box->getOffset();
 			if (boxOffset > bufSize)
 			{
+				AAMPLOG_WARN("[MEMDBG] restampPts: moof offset[%zu] > bufSize[%zu] - rejected", boxOffset, bufSize);
 				return false;
 			}
 			const size_t available = bufSize - boxOffset;
 			const size_t validationSize = std::min<size_t>(box->getSize(), available);
+			AAMPLOG_WARN("[MEMDBG] restampPts: validating moof offset[%zu] size[%u] available[%zu] validationSize[%zu]%s",
+				boxOffset, box->getSize(), available, validationSize,
+				(box->getSize() > available) ? " - moof truncated (extends past buffer end)" : "");
 			if (!processRestampBuffer(0, 0, buffer + boxOffset, validationSize, false))
 			{
+				AAMPLOG_WARN("[MEMDBG] restampPts: moof at offset[%zu] failed validation - no PTS written", boxOffset);
 				return false;
 			}
 		}
 	}
-	return restampPtsUsingParsedBoxes(offset, &boxes);
+	const bool ret = restampPtsUsingParsedBoxes(offset, &boxes);
+	AAMPLOG_WARN("[MEMDBG] restampPts: exit ret[%d] before[%" PRIu64 "] after[%" PRIu64 "] firstPtsSaved[%d]",
+		ret, beforePTS, afterPTS, firstPtsSaved);
+	return ret;
 }
+
 
 bool IsoBmffBuffer::restampPtsUsingParsedBoxes(int64_t offset, const std::vector<Box*> *boxes)
 {
+	if (boxes == nullptr)
+	{
+		AAMPLOG_WARN("[MEMDBG] restampPtsUsingParsedBoxes: NULL box list - dereference follows");
+	}
 	for (size_t i = 0; i < boxes->size(); i++)
 	{
 		Box *box = boxes->at(i);
 
 		if (IS_TYPE(box->getType(), Box::MOOF) || IS_TYPE(box->getType(), Box::TRAF))
 		{
+			AAMPLOG_WARN("[MEMDBG] restampPtsUsingParsedBoxes: box[%.4s] size[%u] offset[%u] hasChildren[%d] children[%zu]",
+				box->getType(), box->getSize(), box->getOffset(), box->hasChildren(),
+				(box->hasChildren() && box->getChildren()) ? box->getChildren()->size() : (size_t)0);
 			// Recursively process child boxes
 			if (box->hasChildren())
 			{
@@ -325,6 +385,12 @@ bool IsoBmffBuffer::restampPtsUsingParsedBoxes(int64_t offset, const std::vector
 		{
 			// Use the TfdtBox API to safely modify the PTS
 			TfdtBox *tfdtBox = dynamic_cast<TfdtBox*>(box);
+			if (tfdtBox == nullptr)
+			{
+				// constructBox() creates a plain Box when the declared size exceeded the bytes left
+				AAMPLOG_WARN("[MEMDBG] restampPtsUsingParsedBoxes: tfdt box size[%u] offset[%u] is not a TfdtBox (oversized/truncated) - not restamped",
+					box->getSize(), box->getOffset());
+			}
 			if (tfdtBox != nullptr)
 			{
 				// Check the TFDT version to determine arithmetic type
@@ -340,6 +406,24 @@ bool IsoBmffBuffer::restampPtsUsingParsedBoxes(int64_t offset, const std::vector
 					AAMPLOG_WARN("Skipping truncated TFDT box size[%u] version[%u]",
 						tfdtBox->getSize(), version);
 					return false;
+				}
+
+				// [MEMDBG] Verify the location setBaseMDT() writes to lies inside the parsed fragment
+				const uint8_t *writeLoc = tfdtBox->getBaseMDTLoc();
+				if (writeLoc == nullptr)
+				{
+					AAMPLOG_WARN("[MEMDBG] restampPtsUsingParsedBoxes: TFDT v%u size[%u] has no write location - setBaseMDT() will not write",
+						version, tfdtBox->getSize());
+				}
+				else if (writeLoc < buffer || (writeLoc + ptsSize) > (buffer + bufSize))
+				{
+					AAMPLOG_WARN("[MEMDBG] restampPtsUsingParsedBoxes: TFDT write [%p..%p) outside buffer [%p..%p) - HEAP CORRUPTION",
+						writeLoc, writeLoc + ptsSize, buffer, buffer + bufSize);
+				}
+				else
+				{
+					AAMPLOG_WARN("[MEMDBG] restampPtsUsingParsedBoxes: TFDT v%u write %u bytes at bufOffset[%td] bufSize[%zu] baseMDT[%" PRIu64 "] offset[%" PRId64 "]",
+						version, ptsSize, writeLoc - buffer, bufSize, tfdtBox->getBaseMDT(), offset);
 				}
 
 				if (version == 0)
