@@ -45,6 +45,7 @@
 #include <array>
 #include <unordered_map>
 #include <map>
+#include <functional>
 #include <set>
 #include <list>
 #include <sstream>
@@ -74,6 +75,7 @@
 #include "TextTrackInfo.h"
 #include "AAMPAnomalyMessageType.h"
 #include "AampDemuxDataTypes.h"
+#include "AampTrickplayTransition.h"
 
 #define FAKE_TUNE_URL "file:///etc/manifest.mpd" /**< Fake tune URL for testing purposes */
 
@@ -227,25 +229,6 @@ typedef enum
 	eAAMP_BITRATE_CHANGE_BY_HDMIIN = 9,
 	eAAMP_BITRATE_CHANGE_MAX = 10
 } BitrateChangeReason;
-
-/**
- * @enum AudioType
- *
- * @brief Type of audio ES for MPD
- */
-enum AudioType
-{
-	eAUDIO_UNSUPPORTED,
-	eAUDIO_UNKNOWN,
-	eAUDIO_AAC,
-	eAUDIO_DDPLUS,
-	eAUDIO_ATMOS,
-	eAUDIO_DOLBYAC3,
-	eAUDIO_DOLBYAC4,
-	eAUDIO_VORBIS,
-	eAUDIO_OPUS
-};
-
 
 /**
  * @struct AsyncEventDescriptor
@@ -533,6 +516,7 @@ typedef struct BlacklistProfileInfo_t
 class AampCacheHandler;
 
 class AampDRMLicenseManager;
+class DrmSession;
 /**
  * @brief
  *
@@ -1024,7 +1008,7 @@ public:
 	bool mInitSuccess;				/**< TODO: Need to replace with player state */
 	StreamOutputFormat mVideoFormat;
 	StreamOutputFormat mAudioFormat;
-	StreamOutputFormat mPreviousAudioType; 		/**< Used to maintain previous audio type of HLS playback */
+	StreamOutputFormat mPreviousAudioType; 		/**< Previous selected audio output format */
 	StreamOutputFormat mSubtitleFormat{FORMAT_UNKNOWN};
 	std::condition_variable_any mDownloadsDisabled;
 	bool mDownloadsEnabled;
@@ -1033,7 +1017,6 @@ public:
 	ABRManager mhAbrManager;                 /**< Pointer to Hybrid abr manager*/
 	ProfileEventAAMP profiler;
 	bool licenceFromManifest;
-	AudioType previousAudioType; 			/**< Used to maintain previous audio type */
 
 	CURL *curl[eCURLINSTANCE_MAX];
 	eCurlHostMapStruct *curlhost[eCURLINSTANCE_MAX];
@@ -1473,6 +1456,13 @@ public:
 	 */
 	void LicenseRenewal(DrmHelperPtr drmHelper,void* userData) override;
 	/**
+	 * @brief Handle an unusable DRM session reported by middleware.
+	 *
+	 * @param[in] session Session that reported the error.
+	 * @param[in] message Error details supplied by middleware.
+	 */
+	void DrmSessionError(DrmSession* session, const std::string& message) override;
+	/**
 	 * @fn CurlTerm
 	 *
 	 * @param[in] startIdx - First index
@@ -1731,6 +1721,13 @@ public:
 	bool GetBufUnderFlowStatus() { return mBufUnderFlowStatus.load(); }
 	void SetBufUnderFlowStatus(bool statusFlag) { mBufUnderFlowStatus.store(statusFlag); }
 	void ResetBufUnderFlowStatus() { mBufUnderFlowStatus.store(false);}
+	/**
+	 * @brief Is the pipeline paused, other than for underflow? With AAMP TSB,
+	 *        fragments downloaded in this state are written to the TSB only
+	 *        and are not injected.
+	 */
+	bool IsSinkPausedWithoutUnderflow() { return mSinkPaused.load() && !mBufUnderFlowStatus.load(); }
+	bool IsLocalAAMPTsbPausedWithoutUnderflow() { return IsLocalAAMPTsb() && IsSinkPausedWithoutUnderflow(); }
 	/** Returns the steady-clock timestamp (ms) at which the current buffering episode began,
 	 *  or -1 if no episode is in progress. Exposed for unit testing. */
 	long long GetBufferingStartTimeMS() const { return mBufferingStartTimeMS.load(); }
@@ -1753,6 +1750,103 @@ public:
 	 * @return void
 	 */
 	void NotifySpeedChanged(float rate, bool changeState = true);
+
+	/**
+	 * @fn RejectUnsupportedTrickplayRate
+	 * @brief Rejects a trick rate the content does not support, reporting the unchanged current speed
+	 *
+	 * Normal play, pause and slow motion are not trick play, and progressive content changes rate in the
+	 * pipeline. Whether trick play is supported is decided by the stream abstraction (mIsIframeTrackPresent).
+	 * A rejection reports the speed the player is still at (0 while paused) without changing state.
+	 *
+	 * @param[in] requestedRate - Requested rate
+	 * @return true if the rate was rejected and must not be applied
+	 */
+	bool RejectUnsupportedTrickplayRate(float requestedRate);
+
+	/**
+	 * @fn NotifyVideoFragmentCached
+	 * @brief Called when a video media fragment has been downloaded or read from the TSB and cached for injection
+	 * @return void
+	 */
+	void NotifyVideoFragmentCached();
+
+	/**
+	 * @fn NotifyVideoFragmentInjected
+	 * @brief Called when a video media fragment has been injected. Sends a deferred speed changed event.
+	 * @return void
+	 */
+	void NotifyVideoFragmentInjected();
+
+	/**
+	 * @fn ArmDeferredSpeedChangedEvent
+	 * @brief Called before a rate change is applied. For a fast forward/rewind rate change, when
+	 *        eAAMPConfig_DeferTrickplaySpeedChangedEvent is set, the speed changed event is then held back
+	 *        until the first fragment at the new rate is injected. Otherwise any event still held back for an
+	 *        earlier rate change is dropped.
+	 *
+	 * @param[in] defer - true if the rate change is a candidate for deferral (fast forward/rewind)
+	 * @return true if the event of this rate change will be deferred
+	 */
+	bool ArmDeferredSpeedChangedEvent(bool defer);
+
+	/**
+	 * @fn NotifySpeedChangedDeferred
+	 * @brief Same as NotifySpeedChanged(), but the speed changed event is held back until the first fragment
+	 *        at the new rate is injected, if ArmDeferredSpeedChangedEvent() was called and none has been yet.
+	 *
+	 * @param[in] rate - New speed
+	 * @param[in] changeState - true if state change to be done, false otherwise
+	 * @return void
+	 */
+	void NotifySpeedChangedDeferred(float rate, bool changeState);
+
+	/**
+	 * @fn SendDeferredSpeedChangedEventIfExpired
+	 * @brief Send a held back speed changed event if it has waited longer than DEFERRED_SPEED_CHANGED_EVENT_TIMEOUT_MS.
+	 *        Called on each progress report, so it relies on the sink reporting progress.
+	 * @return void
+	 */
+	void SendDeferredSpeedChangedEventIfExpired();
+
+	/**
+	 * @fn SendSpeedChangedEvent
+	 * @brief Send AAMP_EVENT_SPEED_CHANGED to listeners, without applying the speed change
+	 *
+	 * @param[in] rate - New speed
+	 * @return void
+	 */
+	void SendSpeedChangedEvent(float rate);
+
+	/**
+	 * @fn StartTrickplayTransitionProfile
+	 * @brief Start timing a SetRate() transition; the stage timings are logged once the first frame at the new rate is reported
+	 *
+	 * @param[in] fromRate - rate before the transition
+	 * @param[in] toRate - rate after the transition
+	 * @param[in] startMs - time of the SetRate() request
+	 * @return void
+	 */
+	void StartTrickplayTransitionProfile(float fromRate, float toRate, long long startMs);
+
+	/**
+	 * @fn MarkTrickplayTransition
+	 * @brief Record that a stage of the SetRate() transition in progress has been reached
+	 *
+	 * @param[in] stage - stage reached
+	 * @return void
+	 */
+	void MarkTrickplayTransition(TrickplayTransitionStage stage);
+
+	/**
+	 * @fn ApplySpeedChangeEffects
+	 * @brief Sidecar subtitle pause/resume and trickplay bookkeeping done by NotifySpeedChanged() when it changes
+	 *        state. Can be used on its own when only the player state transition has to be deferred.
+	 *
+	 * @param[in] rate - New speed
+	 * @return void
+	 */
+	void ApplySpeedChangeEffects(float rate);
 
 	/**
 	 * @fn NotifyBitRateChangeEvent
@@ -2887,7 +2981,7 @@ public:
 	 *   @param[in] status - Status of the watermark session
 	 *   @param[in] system - Watermarking protection provider
 	 */
-	void SendWatermarkSessionUpdateEvent(uint32_t sessionHandle, uint32_t status, const std::string &system);
+	void SendWatermarkSessionUpdateEvent(const std::string& sessionHandle, uint32_t status, const std::string &system);
 
 	/**
 	 *   @fn IsTuneCompleted
@@ -3417,6 +3511,63 @@ public:
 	 *   @return bool - true if required
 	 */
 	bool IsFirstVideoFrameDisplayedRequired();
+
+	/**
+	 *   @fn CancelPauseOnFirstVideoFrame
+	 *   @brief Cancel a pending "pause on first video frame" requested by a seek while paused, so that the
+	 *          first video frame displayed notification moves the player out of SEEKING to PLAYING.
+	 *          Locks mFragmentCachingLock (recursive).
+	 *
+	 *   @return bool - true if a seek while paused was still waiting for its first video frame
+	 */
+	bool CancelPauseOnFirstVideoFrame();
+
+	/**
+	 *   @fn LockFragmentCaching
+	 *   @brief Take the lock that serialises the first video frame callback and the fragment caching state, so that a
+	 *          caller can make several operations (e.g. cancel pause on first frame + resume the sink) atomic with
+	 *          respect to NotifyFirstVideoFrameDisplayed(). The lock is recursive.
+	 *          Do not call anything that needs mStreamLock while holding it: TuneHelper() takes mStreamLock first and
+	 *          then this lock, and NotifyFirstVideoFrameDisplayed() sends state events (sync listeners) with it held.
+	 *
+	 *   @return std::unique_lock<std::recursive_mutex> - owning lock, released when it goes out of scope
+	 */
+	std::unique_lock<std::recursive_mutex> LockFragmentCaching()
+	{
+		return std::unique_lock<std::recursive_mutex>(mFragmentCachingLock);
+	}
+
+	/**
+	 *   @fn TryLockFragmentCaching
+	 *   @brief Non-blocking variant of LockFragmentCaching(). The returned lock owns the mutex (owns_lock()) only if it
+	 *          could be taken immediately, e.g. it is not owned by another thread.
+	 *
+	 *   @return std::unique_lock<std::recursive_mutex> - lock, check owns_lock()
+	 */
+	std::unique_lock<std::recursive_mutex> TryLockFragmentCaching()
+	{
+		return std::unique_lock<std::recursive_mutex>(mFragmentCachingLock, std::try_to_lock);
+	}
+
+	/**
+	 *   @fn ApplyPausedDownloadPolicy
+	 *   @brief Download handling for a paused player. Used by SetRate(0) and when a seek while paused pauses on its
+	 *          first video frame, so both follow the same rules:
+	 *          - local TSB keeps downloading (the TSB must keep recording while paused)
+	 *          - otherwise downloads are stopped and, for ePAUSED_BEHAVIOR_LIVE_DEFER, disabled until play() with
+	 *            mSeekFromPausedState set so that the resume retunes to live
+	 */
+	void ApplyPausedDownloadPolicy();
+
+	/**
+	 *   @fn RearmPauseOnFirstVideoFrame
+	 *   @brief Restore the pause on first video frame that CancelPauseOnFirstVideoFrame() cancelled, when a new
+	 *          pause request arrives before that first frame is displayed, so the latest pause intent is kept.
+	 *          Locks mFragmentCachingLock (recursive).
+	 *
+	 *   @return bool - true if the pause was re-armed
+	 */
+	bool RearmPauseOnFirstVideoFrame();
 
 	/**
 	 *   @fn NotifyFirstVideoFrameDisplayed
@@ -4497,6 +4648,21 @@ protected:
 	bool mTunedEventPending;
 	bool mSeekOperationInProgress;
 	bool mTrickplayInProgress;
+	AampTrickplayTransitionProfiler mTrickplayTransitionProfiler;	/**< stage timings of the SetRate() transition in progress */
+	AampDeferredSpeedChange mDeferredSpeedChange;		/**< speed changed event held back until the first trickplay fragment is injected */
+
+	/**
+	 * @fn NotifySpeedChangedInternal
+	 * @brief Apply a speed change (state, subtitles, CC, DRM) and send or defer the speed changed event
+	 *
+	 * @param[in] rate - New speed
+	 * @param[in] changeState - true if state change to be done, false otherwise
+	 * @param[in] sendEvent - called where AAMP_EVENT_SPEED_CHANGED is due, to send or defer it. Only this
+	 *                        runs under the deferral lock: the state change delivers AAMP_EVENT_STATE_CHANGED
+	 *                        synchronously, and a listener may call back into the player.
+	 * @return void
+	 */
+	void NotifySpeedChangedInternal(float rate, bool changeState, const std::function<void()> &sendEvent);
 	std::map<guint, bool> mPendingAsyncEvents;
 	std::unordered_map<std::string, std::vector<std::string>> mCustomHeaders;
 	bool mIsFirstRequestToFOG;
@@ -4523,6 +4689,7 @@ protected:
 	bool mFragmentCachingRequired; 		/**< True if fragment caching is required or ongoing */
 	std::recursive_mutex mFragmentCachingLock; 	/**< To sync fragment initial caching operations */
 	bool mPauseOnFirstVideoFrameDisp; 	/**< True if pause AAMP after displaying first video frame */
+	bool mPauseOnFirstVideoFrameCancelled; /**< True if a resume cancelled mPauseOnFirstVideoFrameDisp before the first frame was displayed */
 //	AudioTrackInfo mPreferredAudioTrack; 	/**< Preferred audio track from available tracks in asset */
 	TextTrackInfo mPreferredTextTrack; 	/**< Preferred text track from available tracks in asset */
 	bool mFirstVideoFrameDisplayedEnabled; 	/**< Set True to enable call to NotifyFirstVideoFrameDisplayed() from Sink */

@@ -1,56 +1,40 @@
 # Copilot Instructions
 
-This directory contains specialized GitHub Copilot instruction files,
-organized by topic and language. Each file activates automatically via
-its `applyTo` glob; load others manually when relevant.
+This directory contains the GitHub Copilot instruction files that load
+automatically through their `applyTo` glob. Keep them short: everything here is
+added to the model's context whenever a matching file is in play.
 
 ## Files
 
-### Architecture & language
-- **`abr.instructions.md`** — Normative functional spec for ABR and latency-control logic.
-  Activates on `abr/**`. Use with the `/abr-*` prompt files for structured reviews.
-- **`aamp.instructions.md`** — AAMP architecture and current ("AS-IS")
-  conventions. Activates on AAMP C/C++ sources.
-- **`cpp.instructions.md`** — C++17 coding standards, documentation,
-  memory and error-handling patterns. Canonical home for general C++
-  rules.
-- **`legacy-cpp-patterns.instructions.md`** — Modernization guidance for
-  legacy C++ code that is being touched as part of the current task.
-- **`js.instructions.md`** — JavaScript / TypeScript guidance for
-  AAMP-adjacent tooling and UI code.
+- **`aamp.instructions.md`** — AAMP architecture and current ("as-is")
+  conventions: file naming, include guards, logging macros. Activates on C/C++
+  sources.
+- **`cpp.instructions.md`** — C++17 coding standards, documentation style,
+  ownership, error handling, and the legacy-code modernisation policy.
+  Canonical home for general C++ rules.
+- **`abr.instructions.md`** — Normative functional spec for ABR and
+  latency-control logic. Activates on `abr/**`. Use with the `/abr-*` skills
+  in `.github/skills/`.
+- **`l1-tests.instructions.md`** — Short summary of the non-negotiable L1 test
+  rules. Activates on `test/utests/**`.
+- **`copilot-review-behaviour.instructions.md`** — Scope and quality rules for
+  pull request reviews.
 
-### Testing
-- **`testing.instructions.md`** — General, language-agnostic testing
-  philosophy (risk-based, not coverage-driven).
-- **`l1-build-run.instructions.md`** — Mandatory build/run workflow for
-  AAMP L1 unit tests under `test/utests/`.
-- **`l1-structure.instructions.md`** — L1 directory layout, naming, and
-  CMake patterns.
-- **`l1-fakes-mocks.instructions.md`** — AAMP fake/mock architecture and
-  anti-patterns. Canonical home for fake/mock rules.
-- **`l1-oracle-design.instructions.md`** — How to derive a behavioural
-  oracle for an L1 test when no formal spec exists.
-- **`l1-validity-review.instructions.md`** — Review checklist and
-  verdict language for L1 tests.
-
-## Usage
-
-### C++ development
-The C++ files activate on `**/*.{cpp,h,hpp,cxx,hxx}`. For most edits
-this is all you need. When refactoring legacy code, also keep
-`legacy-cpp-patterns.instructions.md` in mind.
-
-### L1 unit test work
-All five `l1-*.instructions.md` files activate on `test/utests/**`. For
-non-trivial L1 work, the `@l1-test-engineer` agent enforces the full
-workflow automatically.
+## Related locations
+- `.github/copilot-instructions.md` — repository-wide rules, always loaded.
+- `.github/skills/aamp-l1-testing/` — the full L1 workflow, structure,
+  fake/mock, oracle and review guidance. Loaded on demand, and followed by the
+  `@l1-test-engineer` agent in `.github/agents/`.
+- `.github/skills/` — task skills (`/abr-*`, `/aamp-log-debug`,
+  `/cyclomatic-complexity`, `/l1-contract-first`,
+  `/verify-direct-rialto-docs`). Each is a folder with a `SKILL.md`.
+- `AGENTS.md` (repository root) — build and run notes for coding agents.
 
 ## Conventions
-- Canonical-home rule: each policy lives in one file. Other files refer
-  to it by name rather than duplicating wording. If you find the same
-  rule restated in two files with different wording, prefer keeping the
-  one in the more specialized file and reduce the other to a brief
-  cross-reference.
-- Do not introduce C++20 language or library features in active code
-  (see `cpp.instructions.md`).
+- Canonical-home rule: each policy lives in one file. Other files refer to it
+  by name rather than restating it.
+- Keep content AAMP-specific. Do not add generic language tutorials or code
+  examples that a model already knows.
+- Verify file names, paths and commands against the repository when editing.
+- Do not introduce C++20 language or library features in active code.
 - Do not broaden `applyTo` globs without justification.

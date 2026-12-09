@@ -267,6 +267,18 @@ void PrivateInstanceAAMP::NotifySpeedChanged(float rate, bool changeState)
 {
 }
 
+void PrivateInstanceAAMP::NotifyVideoFragmentCached()
+{
+}
+
+void PrivateInstanceAAMP::NotifyVideoFragmentInjected()
+{
+}
+
+void PrivateInstanceAAMP::MarkTrickplayTransition(TrickplayTransitionStage stage)
+{
+}
+
 void PrivateInstanceAAMP::LogPlayerPreBuffered(void)
 {
 }
@@ -518,9 +530,12 @@ bool PrivateInstanceAAMP::IsTuneCompleted()
 	return false;
 }
 
-void PrivateInstanceAAMP::SendWatermarkSessionUpdateEvent(uint32_t sessionHandle, uint32_t status, const std::string &system)
+void PrivateInstanceAAMP::SendWatermarkSessionUpdateEvent(const std::string& sessionHandle, uint32_t status, const std::string &system)
 {
-	return;
+	if (g_mockPrivateInstanceAAMP != nullptr)
+	{
+		g_mockPrivateInstanceAAMP->SendWatermarkSessionUpdateEvent(sessionHandle, status, system);
+	}
 }
 
 void PrivateInstanceAAMP::TuneFail(bool fail)
@@ -1119,6 +1134,10 @@ void PrivateInstanceAAMP::LicenseRenewal(DrmHelperPtr drmHelper, void *userData)
 {
 }
 
+void PrivateInstanceAAMP::DrmSessionError(DrmSession*, const std::string&)
+{
+}
+
 void PrivateInstanceAAMP::ID3MetadataHandler(AampMediaType, const uint8_t *, size_t,
 											 const SegmentInfo_t &, const char *scheme_uri)
 {
@@ -1284,6 +1303,20 @@ void PrivateInstanceAAMP::InitializeCC(unsigned long)
 bool PrivateInstanceAAMP::IsFirstVideoFrameDisplayedRequired()
 {
 	return false;
+}
+
+bool PrivateInstanceAAMP::CancelPauseOnFirstVideoFrame()
+{
+	return false;
+}
+
+bool PrivateInstanceAAMP::RearmPauseOnFirstVideoFrame()
+{
+	return false;
+}
+
+void PrivateInstanceAAMP::ApplySpeedChangeEffects(float rate)
+{
 }
 
 void PrivateInstanceAAMP::UpdateSubtitleTimestamp()

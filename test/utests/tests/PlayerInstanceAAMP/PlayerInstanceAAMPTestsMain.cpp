@@ -17,6 +17,10 @@
 * limitations under the License.
 */
 
+#include <atomic>
+#include <memory>
+#include <thread>
+#include <vector>
 #include <gtest/gtest.h>
 #include <gmock/gmock.h>
 #include "MockAampConfig.h"
@@ -577,6 +581,236 @@ TEST_F(PlayerInstanceAAMPTests, SetRate_Test)
 	EXPECT_CALL(*g_mockPrivateInstanceAAMP, GetState()).WillRepeatedly(Return(eSTATE_PLAYING));
 	mPlayerInstance->SetRate(0);
 }
+
+/**
+ * @brief Tells whether the fragment caching lock is currently owned by a thread other than the caller.
+ *
+ * The lock is recursive, so the check has to be made from another thread. It is non-blocking and does not
+ * depend on timing, which keeps the tests below free of sleeps.
+ */
+static bool IsFragmentCachingLockOwnedByAnotherThread(PrivateInstanceAAMP *aamp)
+{
+	bool owned = false;
+	std::thread checker([&]()
+	{
+		auto lock = aamp->TryLockFragmentCaching();
+		owned = !lock.owns_lock();
+	});
+	checker.join();
+	return owned;
+}
+
+/**
+ * @brief SetRate(0) while a resumed seek while paused is still waiting for its first frame.
+ *
+ * Downloads must keep running (otherwise the first frame never arrives) and the sink pause and the
+ * PAUSED state are left to NotifyFirstVideoFrameDisplayed().
+ */
+TEST_F(PlayerInstanceAAMPTests, SetRate_PauseRearmedBeforeFirstFrame_DefersInjectionStopAndSinkPause)
+{
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, GetState()).WillRepeatedly(Return(eSTATE_SEEKING));
+	mPrivateInstanceAAMP->rate = AAMP_NORMAL_PLAY_RATE;
+	mPrivateInstanceAAMP->mSinkPaused = false;
+
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, RearmPauseOnFirstVideoFrame()).WillOnce(Return(true));
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, ApplyPausedDownloadPolicy()).Times(0);
+	EXPECT_CALL(*g_mockAampGstPlayer, Pause(_, _)).Times(0);
+	EXPECT_CALL(*g_mockStreamAbstractionAAMP, NotifyPlaybackPaused(_)).Times(0);
+	// Speed event and subtitle effects still follow the request, only the state transition is deferred
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, ApplySpeedChangeEffects(0)).Times(1);
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, NotifySpeedChanged(0, false)).Times(1);
+
+	mPlayerInstance->SetRate(0);
+	EXPECT_TRUE(mPrivateInstanceAAMP->mSinkPaused.load());
+}
+
+/**
+ * @brief Re-arming the pause and committing the paused flag are one transaction under the fragment caching lock.
+ *
+ * Otherwise the first frame callback could pause the sink and publish PAUSED, a listener could resume, and the
+ * later write of mSinkPaused = true would then be stale.
+ */
+TEST_F(PlayerInstanceAAMPTests, SetRate_PauseRearmedBeforeFirstFrame_RearmsAndCommitsPausedFlagUnderCachingLock)
+{
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, GetState()).WillRepeatedly(Return(eSTATE_SEEKING));
+	mPrivateInstanceAAMP->rate = AAMP_NORMAL_PLAY_RATE;
+	mPrivateInstanceAAMP->mSinkPaused = false;
+
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, RearmPauseOnFirstVideoFrame())
+		.WillOnce(::testing::Invoke([&]()
+		{
+			EXPECT_TRUE(IsFragmentCachingLockOwnedByAnotherThread(mPrivateInstanceAAMP));
+			return true;
+		}));
+	// Reported speed is the requested one, taken while the lock was held
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, ApplySpeedChangeEffects(0)).Times(1);
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, NotifySpeedChanged(0, false))
+		.WillOnce(::testing::Invoke([&](float, bool)
+		{
+			// The lock is released again and the flag was committed
+			EXPECT_FALSE(IsFragmentCachingLockOwnedByAnotherThread(mPrivateInstanceAAMP));
+			EXPECT_TRUE(mPrivateInstanceAAMP->mSinkPaused.load());
+		}));
+
+	mPlayerInstance->SetRate(0);
+	EXPECT_TRUE(mPrivateInstanceAAMP->mSinkPaused.load());
+}
+
+/**
+ * @brief Normal pause (nothing deferred): downloads are stopped, the sink is paused and the state becomes PAUSED.
+ */
+TEST_F(PlayerInstanceAAMPTests, SetRate_PauseWithoutPendingFirstFrame_StopsInjectionAndPausesSink)
+{
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, GetState()).WillRepeatedly(Return(eSTATE_PLAYING));
+	mPrivateInstanceAAMP->rate = AAMP_NORMAL_PLAY_RATE;
+	mPrivateInstanceAAMP->mSinkPaused = false;
+
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, RearmPauseOnFirstVideoFrame()).WillOnce(Return(false));
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, ApplyPausedDownloadPolicy()).Times(1);
+	EXPECT_CALL(*g_mockAampGstPlayer, Pause(true, false)).WillOnce(Return(true));
+	EXPECT_CALL(*g_mockStreamAbstractionAAMP, NotifyPlaybackPaused(true)).Times(1);
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, ApplySpeedChangeEffects(_)).Times(0);
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, NotifySpeedChanged(0, true)).Times(1);
+
+	mPlayerInstance->SetRate(0);
+	EXPECT_TRUE(mPrivateInstanceAAMP->mSinkPaused.load());
+}
+
+/**
+ * @brief SetRate(1) while a seek while paused is still waiting for its first frame.
+ *
+ * The state, the first buffer notification and the pause on first frame are left to the first frame callback.
+ */
+TEST_F(PlayerInstanceAAMPTests, SetRate_ResumeBeforeFirstFrame_DoesNotNotifyFirstBufferProcessed)
+{
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, GetState()).WillRepeatedly(Return(eSTATE_SEEKING));
+	mPrivateInstanceAAMP->rate = AAMP_NORMAL_PLAY_RATE;
+	mPrivateInstanceAAMP->mSinkPaused = true;
+	mPrivateInstanceAAMP->mbPlayEnabled = true;
+
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, CancelPauseOnFirstVideoFrame()).WillOnce(Return(true));
+	EXPECT_CALL(*g_mockAampGstPlayer, Pause(false, false)).WillOnce(Return(true));
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, NotifyFirstBufferProcessed(_)).Times(0);
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, ResumeDownloads()).Times(::testing::AtLeast(1));
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, NotifySpeedChanged(AAMP_NORMAL_PLAY_RATE, false)).Times(1);
+
+	mPlayerInstance->SetRate(1);
+	EXPECT_FALSE(mPrivateInstanceAAMP->mSinkPaused.load());
+}
+
+/**
+ * @brief The resume checks caching after cancellation, with both operations and the sink resume under one lock.
+ */
+TEST_F(PlayerInstanceAAMPTests, SetRate_ResumeWithoutPendingFirstFrame_HoldsCachingCheckAndSinkResumeUnderLock)
+{
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, GetState()).WillRepeatedly(Return(eSTATE_SEEKING));
+	mPrivateInstanceAAMP->rate = AAMP_NORMAL_PLAY_RATE;
+	mPrivateInstanceAAMP->mSinkPaused = true;
+	mPrivateInstanceAAMP->mbPlayEnabled = true;
+
+	::testing::InSequence sequence;
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, CancelPauseOnFirstVideoFrame())
+		.WillOnce(::testing::Invoke([&]()
+		{
+			EXPECT_TRUE(IsFragmentCachingLockOwnedByAnotherThread(mPrivateInstanceAAMP));
+			return false;
+		}));
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, SetStateBufferingIfRequired())
+		.WillOnce(::testing::Invoke([&]()
+		{
+			EXPECT_TRUE(IsFragmentCachingLockOwnedByAnotherThread(mPrivateInstanceAAMP));
+			return false;
+		}));
+	EXPECT_CALL(*g_mockAampGstPlayer, Pause(false, false))
+		.WillOnce(::testing::Invoke([&](bool, bool)
+		{
+			EXPECT_TRUE(IsFragmentCachingLockOwnedByAnotherThread(mPrivateInstanceAAMP));
+			return true;
+		}));
+
+	mPlayerInstance->SetRate(1);
+
+	// The lock is released once the resume has finished
+	EXPECT_FALSE(IsFragmentCachingLockOwnedByAnotherThread(mPrivateInstanceAAMP));
+}
+
+/**
+ * @brief The paused flag is cleared and downloads are resumed inside the protected resume transaction.
+ *
+ * Once the lock is released the first frame callback can publish PLAYING. A listener reacting to that by calling
+ * SetRate(0) must then not hit the "already paused" check and lose its pause request.
+ */
+TEST_F(PlayerInstanceAAMPTests, SetRate_ResumeBeforeFirstFrame_ClearsPausedFlagAndResumesDownloadsWhileLocked)
+{
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, GetState()).WillRepeatedly(Return(eSTATE_SEEKING));
+	mPrivateInstanceAAMP->rate = AAMP_NORMAL_PLAY_RATE;
+	mPrivateInstanceAAMP->mSinkPaused = true;
+	mPrivateInstanceAAMP->mbPlayEnabled = true;
+
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, CancelPauseOnFirstVideoFrame()).WillOnce(Return(true));
+	EXPECT_CALL(*g_mockAampGstPlayer, Pause(false, false)).WillOnce(Return(true));
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, ResumeDownloads())
+		.WillOnce(::testing::Invoke([&]()
+		{
+			EXPECT_FALSE(mPrivateInstanceAAMP->mSinkPaused.load());
+			EXPECT_TRUE(IsFragmentCachingLockOwnedByAnotherThread(mPrivateInstanceAAMP));
+		}));
+
+	mPlayerInstance->SetRate(1);
+	EXPECT_FALSE(mPrivateInstanceAAMP->mSinkPaused.load());
+}
+
+/**
+ * @brief Plain resume from pause (no seek pending): the first buffer is still reported by the resume itself.
+ */
+TEST_F(PlayerInstanceAAMPTests, SetRate_ResumeWithoutPendingSeek_NotifiesFirstBufferProcessed)
+{
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, GetState()).WillRepeatedly(Return(eSTATE_PAUSED));
+	mPrivateInstanceAAMP->rate = AAMP_NORMAL_PLAY_RATE;
+	mPrivateInstanceAAMP->mSinkPaused = true;
+	mPrivateInstanceAAMP->mbPlayEnabled = true;
+
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, CancelPauseOnFirstVideoFrame()).WillOnce(Return(false));
+	EXPECT_CALL(*g_mockAampGstPlayer, Pause(false, false)).WillOnce(Return(true));
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, NotifyFirstBufferProcessed(_)).Times(1);
+
+	mPlayerInstance->SetRate(1);
+	EXPECT_FALSE(mPrivateInstanceAAMP->mSinkPaused.load());
+}
+
+/**
+ * @brief SetRate(1) followed by SetRate(0) before the first frame of a seek while paused is displayed.
+ *
+ * Neither request touches the sink, stops downloads or changes the player state; the first frame callback does.
+ */
+TEST_F(PlayerInstanceAAMPTests, SetRate_ResumeThenPauseBeforeFirstFrameWithInitialCaching_LeavesBufferingToCallback)
+{
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, GetState()).WillRepeatedly(Return(eSTATE_SEEKING));
+	mPrivateInstanceAAMP->rate = AAMP_NORMAL_PLAY_RATE;
+	mPrivateInstanceAAMP->mSinkPaused = true;
+	mPrivateInstanceAAMP->mbPlayEnabled = true;
+
+	// If checked during resume, initial caching would enter BUFFERING before the pending seek is handled.
+	ON_CALL(*g_mockPrivateInstanceAAMP, SetStateBufferingIfRequired()).WillByDefault(Return(true));
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, SetStateBufferingIfRequired()).Times(0);
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, CancelPauseOnFirstVideoFrame()).WillOnce(Return(true));
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, RearmPauseOnFirstVideoFrame()).WillOnce(Return(true));
+	// Resume un-pauses the sink once; the later pause must not touch the sink or stop downloads
+	EXPECT_CALL(*g_mockAampGstPlayer, Pause(false, false)).WillOnce(Return(true));
+	EXPECT_CALL(*g_mockAampGstPlayer, Pause(true, _)).Times(0);
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, ApplyPausedDownloadPolicy()).Times(0);
+	// The seek is not complete, so the first buffer must not be reported by the resume itself
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, NotifyFirstBufferProcessed(_)).Times(0);
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, NotifySpeedChanged(AAMP_NORMAL_PLAY_RATE, false)).Times(1);
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, NotifySpeedChanged(0, false)).Times(1);
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, NotifySpeedChanged(_, true)).Times(0);
+
+	mPlayerInstance->SetRate(1);
+	EXPECT_FALSE(mPrivateInstanceAAMP->mSinkPaused.load());
+	mPlayerInstance->SetRate(0);
+	EXPECT_TRUE(mPrivateInstanceAAMP->mSinkPaused.load());
+}
+
 // Testing calling Stop cancels any pause position monitoring
 // Expect StopPausePositionMonitoring to be called at once
 TEST_F(PlayerInstanceAAMPTests, PauseAt_Stop)
@@ -866,6 +1100,8 @@ TEST_F(PlayerInstanceAAMPTests,SetRateAndSeekvalidTest1)
 	EXPECT_CALL(*g_mockAampConfig, IsConfigSet(_)).WillRepeatedly(Return(false));
 	EXPECT_CALL(*g_mockAampConfig, IsConfigSet(eAAMPConfig_RepairIframes))
 		.WillOnce(Return(true));
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, ArmDeferredSpeedChangedEvent(false))
+		.WillOnce(Return(false));
 	mPlayerInstance->SetRateAndSeek(rate,secondsRelativeToTuneTime);
 }
 TEST_F(PlayerInstanceAAMPTests,SetRateAndSeekvalidTest2)
@@ -2677,7 +2913,7 @@ TEST_F(PlayerInstanceAAMPTests, SetRateTest_Pause) {
 	mPrivateInstanceAAMP->SetLocalAAMPTsb(false);
 
 	EXPECT_CALL(*g_mockPrivateInstanceAAMP, GetState()).WillRepeatedly(Return(eSTATE_PLAYING));
-	EXPECT_CALL(*g_mockPrivateInstanceAAMP, StopDownloads()).Times(1);
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, ApplyPausedDownloadPolicy()).Times(1);
 	EXPECT_CALL(*g_mockStreamAbstractionAAMP, NotifyPlaybackPaused(true)).Times(1);
 	EXPECT_CALL(*g_mockAampGstPlayer, Pause(true, false)).Times(1);
 
@@ -2703,7 +2939,7 @@ TEST_F(PlayerInstanceAAMPTests, SetRateTest_Pause_DisablesLatencyMonitorBeforeSi
 
 	EXPECT_CALL(*g_mockPrivateInstanceAAMP, GetState())
 		.WillRepeatedly(Return(eSTATE_PLAYING));
-	EXPECT_CALL(*g_mockPrivateInstanceAAMP, StopDownloads())
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, ApplyPausedDownloadPolicy())
 		.Times(1);
 	EXPECT_CALL(*g_mockStreamAbstractionAAMP, NotifyPlaybackPaused(true))
 		.Times(1);
@@ -2731,7 +2967,7 @@ TEST_F(PlayerInstanceAAMPTests, SetRateTest_LocalTSB_Pause) {
 	mPrivateInstanceAAMP->SetLocalAAMPTsb(true);
 
 	EXPECT_CALL(*g_mockPrivateInstanceAAMP, GetState()).WillRepeatedly(Return(eSTATE_PLAYING));
-	EXPECT_CALL(*g_mockPrivateInstanceAAMP, StopDownloads()).Times(0);
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, ApplyPausedDownloadPolicy()).Times(1);
 	EXPECT_CALL(*g_mockStreamAbstractionAAMP, NotifyPlaybackPaused(true)).Times(1);
 	EXPECT_CALL(*g_mockAampGstPlayer, Pause(true, false)).Times(1);
 
@@ -2752,7 +2988,7 @@ TEST_F(PlayerInstanceAAMPTests, SetRateTest_LocalTSB_ResumeFromLive) {
 	mPrivateInstanceAAMP->SetLocalAAMPTsb(true);
 
 	EXPECT_CALL(*g_mockPrivateInstanceAAMP, GetState()).WillRepeatedly(Return(eSTATE_PLAYING));
-	EXPECT_CALL(*g_mockPrivateInstanceAAMP, StopDownloads()).Times(0);
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, ApplyPausedDownloadPolicy()).Times(0);
 	EXPECT_CALL(*g_mockPrivateInstanceAAMP, IsLocalAAMPTsbInjection()).WillRepeatedly(Return(false));
 
 	EXPECT_CALL(*g_mockPrivateInstanceAAMP, GetPositionMilliseconds()).WillRepeatedly(Return(seek_pos_seconds));
@@ -2776,7 +3012,7 @@ TEST_F(PlayerInstanceAAMPTests, SetRateTest_LocalTSB_ResumeFromTSB) {
 	mPrivateInstanceAAMP->SetLocalAAMPTsb(true);
 
 	EXPECT_CALL(*g_mockPrivateInstanceAAMP, GetState()).WillRepeatedly(Return(eSTATE_PLAYING));
-	EXPECT_CALL(*g_mockPrivateInstanceAAMP, StopDownloads()).Times(0);
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, ApplyPausedDownloadPolicy()).Times(0);
 	EXPECT_CALL(*g_mockPrivateInstanceAAMP, IsLocalAAMPTsbInjection()).WillRepeatedly(Return(true));
 
 	EXPECT_CALL(*g_mockPrivateInstanceAAMP, SetState(_, true)).Times(0);
@@ -2800,7 +3036,7 @@ TEST_F(PlayerInstanceAAMPTests, SetRateTest_LocalTSB_TrickPlayWhenPausedFromTSB)
 	mPrivateInstanceAAMP->SetLocalAAMPTsb(true);
 
 	EXPECT_CALL(*g_mockPrivateInstanceAAMP, GetState()).WillRepeatedly(Return(eSTATE_PLAYING));
-	EXPECT_CALL(*g_mockPrivateInstanceAAMP, StopDownloads()).Times(0);
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, ApplyPausedDownloadPolicy()).Times(0);
 	EXPECT_CALL(*g_mockPrivateInstanceAAMP, IsLocalAAMPTsbInjection()).WillRepeatedly(Return(true));
 
 	EXPECT_CALL(*g_mockPrivateInstanceAAMP, SetState(_, true)).Times(0);
@@ -2814,6 +3050,104 @@ TEST_F(PlayerInstanceAAMPTests, SetRateTest_LocalTSB_TrickPlayWhenPausedFromTSB)
 	EXPECT_EQ(mPrivateInstanceAAMP->mSinkPaused.load(), false);
 	EXPECT_EQ(mPrivateInstanceAAMP->rate, 2.0);
 
+}
+
+/**
+ * @brief Fast forward from normal play with the speed changed event deferral armed.
+ *
+ * Contract: When ArmDeferredSpeedChangedEvent() reports that the event is to be deferred and the
+ * rate change succeeded, the speed change is notified through NotifySpeedChangedDeferred() so that
+ * the event is held back until the first fragment at the new rate is injected.
+ */
+TEST_F(PlayerInstanceAAMPTests, SetRateInternal_FastForward_DeferralArmed_NotifiesDeferred)
+{
+	const float rate = 4.0f;
+	mPlayerInstance->aamp->mbDetached = false;
+	mPlayerInstance->aamp->mSinkPaused = false;
+	mPlayerInstance->aamp->rate = AAMP_NORMAL_PLAY_RATE;
+	mPrivateInstanceAAMP->mIsIframeTrackPresent = true;
+	mPrivateInstanceAAMP->mInitSuccess = true;
+
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, IsAtLivePoint()).WillRepeatedly(Return(false));
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, ArmDeferredSpeedChangedEvent(true)).WillOnce(Return(true));
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, TuneHelper(eTUNETYPE_SEEK, _)).Times(1);
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, NotifySpeedChangedDeferred(rate, _)).Times(1);
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, NotifySpeedChanged(_, _)).Times(0);
+
+	mPlayerInstance->SetRate(rate);
+}
+
+/**
+ * @brief Rewind from normal play with the speed changed event deferral not configured.
+ *
+ * Contract: When ArmDeferredSpeedChangedEvent() reports no deferral, the speed change is notified
+ * immediately through NotifySpeedChanged(), as before.
+ */
+TEST_F(PlayerInstanceAAMPTests, SetRateInternal_Rewind_DeferralNotArmed_NotifiesImmediately)
+{
+	const float rate = -4.0f;
+	mPlayerInstance->aamp->mbDetached = false;
+	mPlayerInstance->aamp->mSinkPaused = false;
+	mPlayerInstance->aamp->rate = AAMP_NORMAL_PLAY_RATE;
+	mPrivateInstanceAAMP->mIsIframeTrackPresent = true;
+	mPrivateInstanceAAMP->mInitSuccess = true;
+
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, IsAtLivePoint()).WillRepeatedly(Return(false));
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, ArmDeferredSpeedChangedEvent(true)).WillOnce(Return(false));
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, TuneHelper(eTUNETYPE_SEEK, _)).Times(1);
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, NotifySpeedChanged(rate, _)).Times(1);
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, NotifySpeedChangedDeferred(_, _)).Times(0);
+
+	mPlayerInstance->SetRate(rate);
+}
+
+/**
+ * @brief Fast forward with the deferral armed, but the rate change fails to initialise the stream.
+ *
+ * Contract: No fragment will be injected after a failed rate change, so the speed change must be
+ * notified immediately rather than held back.
+ */
+TEST_F(PlayerInstanceAAMPTests, SetRateInternal_FastForward_DeferralArmed_TuneFailed_NotifiesImmediately)
+{
+	const float rate = 4.0f;
+	mPlayerInstance->aamp->mbDetached = false;
+	mPlayerInstance->aamp->mSinkPaused = false;
+	mPlayerInstance->aamp->rate = AAMP_NORMAL_PLAY_RATE;
+	mPrivateInstanceAAMP->mIsIframeTrackPresent = true;
+
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, IsAtLivePoint()).WillRepeatedly(Return(false));
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, ArmDeferredSpeedChangedEvent(true)).WillOnce(Return(true));
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, TuneHelper(eTUNETYPE_SEEK, _))
+		.WillOnce([this](TuneType, bool) { mPrivateInstanceAAMP->mInitSuccess = false; });
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, NotifySpeedChanged(rate, _)).Times(1);
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, NotifySpeedChangedDeferred(_, _)).Times(0);
+
+	mPlayerInstance->SetRate(rate);
+}
+
+/**
+ * @brief Return from fast forward to normal play.
+ *
+ * Contract: Only fast forward/rewind speed changes are deferred. A return to normal play is not a
+ * deferral candidate, but still goes through ArmDeferredSpeedChangedEvent() before the stream is
+ * restarted so that an event still held back for the fast forward is dropped, and it notifies immediately.
+ */
+TEST_F(PlayerInstanceAAMPTests, SetRateInternal_TrickplayToNormal_DropsPendingDeferralAndNotifiesImmediately)
+{
+	mPlayerInstance->aamp->mbDetached = false;
+	mPlayerInstance->aamp->mSinkPaused = false;
+	mPlayerInstance->aamp->rate = 4.0f;
+	mPrivateInstanceAAMP->mIsIframeTrackPresent = true;
+	mPrivateInstanceAAMP->mInitSuccess = true;
+
+	::testing::InSequence seq;
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, IsAtLivePoint()).WillRepeatedly(Return(false));
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, ArmDeferredSpeedChangedEvent(false)).WillOnce(Return(false));
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, TuneHelper(eTUNETYPE_SEEK, _)).Times(1);
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, NotifySpeedChanged(AAMP_NORMAL_PLAY_RATE, _)).Times(1);
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, NotifySpeedChangedDeferred(_, _)).Times(0);
+
+	mPlayerInstance->SetRate(AAMP_NORMAL_PLAY_RATE);
 }
 
 /**
@@ -2946,7 +3280,7 @@ TEST_F(PlayerInstanceAAMPTests,
 		.Times(0);
 
 	// Pause proceeds: StopDownloads and pipeline Pause are the observable effects
-	EXPECT_CALL(*g_mockPrivateInstanceAAMP, StopDownloads())
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, ApplyPausedDownloadPolicy())
 		.Times(1);
 	EXPECT_CALL(*g_mockAampGstPlayer, Pause(true, false))
 		.Times(1)

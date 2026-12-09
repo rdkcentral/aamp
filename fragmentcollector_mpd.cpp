@@ -134,10 +134,10 @@ static constexpr const char* GetAdReservationEndReason(bool adFailed, bool adCan
 StreamAbstractionAAMP_MPD::StreamAbstractionAAMP_MPD(class PrivateInstanceAAMP *aamp, double seek_pos, float rate, id3_callback_t id3Handler)
 	: StreamAbstractionAAMP(aamp, std::move(id3Handler)),
 	mLangList(), seekPosition(seek_pos), mPlayRate(rate), fragmentCollectorThreadID(),tsbReaderThreadID(),
-	mpd(NULL), mNumberOfTracks(0), mCurrentPeriodIdx(0), mEndPosition(0), mIsLiveStream(true), mIsLiveManifest(true),mManifestDnldRespPtr(nullptr),mManifestUpdateHandleFlag(false), mUpdateManifestState(false),
+	mpd(NULL), mCurrentPeriodIdx(0), mEndPosition(0), mIsLiveStream(true), mIsLiveManifest(true),mManifestDnldRespPtr(nullptr),mManifestUpdateHandleFlag(false), mUpdateManifestState(false),
 	mStreamInfo(), mPrevStartTimeSeconds(0), mPrevLastSegurlMedia(""), mPrevLastSegurlOffset(0),
 	mPeriodEndTime(0), mPeriodStartTime(0), mPeriodDuration(0), mMinUpdateDurationMs(DEFAULT_INTERVAL_BETWEEN_MPD_UPDATES_MS),
-	mLastPlaylistDownloadTimeMs(0), mFirstPTS(0), mStartTimeOfFirstPTS(0), mAudioType(eAUDIO_UNKNOWN),
+	mLastPlaylistDownloadTimeMs(0), mFirstPTS(0), mStartTimeOfFirstPTS(0), mAudioType(FORMAT_UNKNOWN),
 	mPrevAdaptationSetCount(0), mBitrateIndexVector(), mProfileMaps(), mIsFogTSB(false),
 	mCurrentPeriod(NULL), mBasePeriodId(""), mBasePeriodOffset(0), mCdaiObject(NULL), mLiveEndPosition(0), mCulledSeconds(0)
 	,mAdPlayingFromCDN(false)
@@ -296,44 +296,46 @@ static bool IsAtmosAudio(const IMPDElement *nodePtr)
  * @param[in] rep - representation node for atmos audio check
  * @retval audio type as per aamp code from string value
  */
-static AudioType getCodecType(string & codecValue, const IMPDElement *rep)
+static StreamOutputFormat getCodecType(string & codecValue, const IMPDElement *rep)
 {
-	AudioType audioType = eAUDIO_UNSUPPORTED;
+	StreamOutputFormat audioType = FORMAT_INVALID;
 	if (codecValue == "ec+3")
 	{
-		audioType = eAUDIO_ATMOS;
+		audioType = FORMAT_AUDIO_ES_ATMOS;
 	}
 	else if ( codecValue.rfind("ac-4",0)==0 )
 	{
-		audioType = eAUDIO_DOLBYAC4;
+		audioType = FORMAT_AUDIO_ES_AC4;
 	}
 	else if ((codecValue == "ac-3"))
 	{
-		audioType = eAUDIO_DOLBYAC3;
+		audioType = FORMAT_AUDIO_ES_AC3;
 	}
 	else if ((codecValue == "ec-3"))
 	{
-		audioType = eAUDIO_DDPLUS;
+		audioType = FORMAT_AUDIO_ES_EC3;
 		/*
 		* check whether ATMOS Flag is set as per ETSI TS 103 420
 		*/
 		if (IsAtmosAudio(rep))
 		{
-			AAMPLOG_INFO("Setting audio codec as eAUDIO_ATMOS as per ETSI TS 103 420");
-			audioType = eAUDIO_ATMOS;
+			AAMPLOG_INFO("Setting audio codec as FORMAT_AUDIO_ES_ATMOS as per ETSI TS 103 420");
+			audioType = FORMAT_AUDIO_ES_ATMOS;
 		}
 	}
 	else if( codecValue.find("vorbis") != std::string::npos )
 	{
-		audioType = eAUDIO_VORBIS;
+		//VORBIS is not supported in AudioFormatMap and also Middleware so treating it as UNKNOWN.
+		audioType = FORMAT_UNKNOWN;
 	}
 	else if( codecValue == "opus" )
 	{
-		audioType = eAUDIO_OPUS;
+		//OPUS is not supported in AudioFormatMap and also Middleware so treating it as UNKNOWN.
+		audioType = FORMAT_UNKNOWN;
 	}
 	else if( codecValue == "aac" || codecValue.find("mp4") != std::string::npos )
 	{
-		audioType = eAUDIO_AAC;
+		audioType = FORMAT_AUDIO_ES_AAC;
 	}
 	return audioType;
 }
@@ -342,7 +344,7 @@ static AudioType getCodecType(string & codecValue, const IMPDElement *rep)
  * @brief Get representation index from preferred codec list
  * @retval whether track selected or not
  */
-bool StreamAbstractionAAMP_MPD::GetPreferredCodecIndex(IAdaptationSet *adaptationSet, int &selectedRepIdx, AudioType &selectedCodecType,
+bool StreamAbstractionAAMP_MPD::GetPreferredCodecIndex(IAdaptationSet *adaptationSet, int &selectedRepIdx, StreamOutputFormat &selectedCodecType,
 	uint32_t &selectedRepBandwidth, long &bestScore, bool disableEC3, bool disableATMOS, bool disableAC4, bool disableAC3, bool& disabled)
 {
 	bool isTrackSelected = false;
@@ -378,12 +380,12 @@ bool StreamAbstractionAAMP_MPD::GetPreferredCodecIndex(IAdaptationSet *adaptatio
 					int distance = (int)std::distance(aamp->preferredCodecList.begin(),iter);
 					score = ((aamp->preferredCodecList.size()-distance)) * AAMP_CODEC_SCORE; /* bonus for codec match */
 				}
-				AudioType codecType = getCodecType(codecValue, rep);
+				StreamOutputFormat codecType = getCodecType(codecValue, rep);
 				score += (uint32_t)codecType;
-				if (((codecType == eAUDIO_ATMOS) && (disableATMOS || disableEC3)) || /*ATMOS audio disable by config */
-					((codecType == eAUDIO_DDPLUS) && disableEC3) || /* EC3 disable neglect it that case */
-					((codecType == eAUDIO_DOLBYAC4) && disableAC4) || /** Disable AC4 **/
-					((codecType == eAUDIO_DOLBYAC3) && disableAC3) ) /**< Disable AC3 **/
+				if (((codecType == FORMAT_AUDIO_ES_ATMOS) && (disableATMOS || disableEC3)) || /*ATMOS audio disable by config */
+					((codecType == FORMAT_AUDIO_ES_EC3) && disableEC3) || /* EC3 disable neglect it that case */
+					((codecType == FORMAT_AUDIO_ES_AC4) && disableAC4) || /** Disable AC4 **/
+					((codecType == FORMAT_AUDIO_ES_AC3) && disableAC3) ) /**< Disable AC3 **/
 				{
 					//Reduce score to 0 since ATMOS and/or DDPLUS is disabled;
 					score = 0;
@@ -454,7 +456,7 @@ void StreamAbstractionAAMP_MPD::GetPreferredTextRepresentation(IAdaptationSet *a
 	AAMPLOG_INFO("StreamAbstractionAAMP_MPD: SelectedRepIndex : %d selectedRepBandwidth: %d", selectedRepIdx, selectedRepBandwidth);
 }
 
-static int GetDesiredCodecIndex(IAdaptationSet *adaptationSet, AudioType &selectedCodecType, uint32_t &selectedRepBandwidth,
+static int GetDesiredCodecIndex(IAdaptationSet *adaptationSet, StreamOutputFormat &selectedCodecType, uint32_t &selectedRepBandwidth,
 				bool disableEC3,bool disableATMOS, bool disableAC4,bool disableAC3,  bool &disabled)
 {
 	int selectedRepIdx = -1;
@@ -468,7 +470,7 @@ static int GetDesiredCodecIndex(IAdaptationSet *adaptationSet, AudioType &select
 			const dash::mpd::IRepresentation *rep = representation.at(representationIndex);
 			uint32_t bandwidth = rep->GetBandwidth();
 			const std::vector<string> codecs = rep->GetCodecs();
-			AudioType audioType = eAUDIO_UNKNOWN;
+			StreamOutputFormat audioType = FORMAT_UNKNOWN;
 			string codecValue="";
 			// check if Representation included codec
 			if(codecs.size())
@@ -485,13 +487,13 @@ static int GetDesiredCodecIndex(IAdaptationSet *adaptationSet, AudioType &select
 			* disableEC3: avoid use of DDPLUS and ATMOS tracks
 			* disableAC4: avoid use if ATMOS AC4 tracks
 			*/
-			if ((selectedCodecType == eAUDIO_UNKNOWN && (audioType != eAUDIO_UNSUPPORTED || selectedRepBandwidth == 0)) || // Select any profile for the first time, reject unsupported streams then
+			if ((selectedCodecType == FORMAT_UNKNOWN && (audioType != FORMAT_INVALID || selectedRepBandwidth == 0)) || // Select any profile for the first time, reject unsupported streams then
 				(selectedCodecType == audioType && bandwidth>selectedRepBandwidth) || // same type but better quality
-				(selectedCodecType < eAUDIO_DOLBYAC4 && audioType == eAUDIO_DOLBYAC4 && !disableAC4 ) || // promote to AC4
-				(selectedCodecType < eAUDIO_ATMOS && audioType == eAUDIO_ATMOS && !disableATMOS && !disableEC3) || // promote to atmos
-				(selectedCodecType < eAUDIO_DDPLUS && audioType == eAUDIO_DDPLUS && !disableEC3) || // promote to ddplus
-				(selectedCodecType != eAUDIO_AAC && audioType == eAUDIO_AAC && disableEC3) || // force AAC
-				(selectedCodecType == eAUDIO_UNSUPPORTED) // anything better than nothing
+				(selectedCodecType < FORMAT_AUDIO_ES_AC4 && audioType == FORMAT_AUDIO_ES_AC4 && !disableAC4 ) || // promote to AC4
+				(selectedCodecType < FORMAT_AUDIO_ES_ATMOS && audioType == FORMAT_AUDIO_ES_ATMOS && !disableATMOS && !disableEC3) || // promote to atmos
+				(selectedCodecType < FORMAT_AUDIO_ES_EC3 && audioType == FORMAT_AUDIO_ES_EC3 && !disableEC3) || // promote to ddplus
+				(selectedCodecType != FORMAT_AUDIO_ES_AAC && audioType == FORMAT_AUDIO_ES_AAC && disableEC3) || // force AAC
+				(selectedCodecType == FORMAT_INVALID) // anything better than nothing
 				)
 			{
 				selectedRepIdx = representationIndex;
@@ -713,7 +715,7 @@ bool StreamAbstractionAAMP_MPD::FetchFragment(MediaStreamContext *pMediaStreamCo
 	if (mPlayRate > AAMP_RATE_PAUSE)
 	{
 		pMediaStreamContext->fragmentTime += fragmentDuration;
-		if (pMediaStreamContext->mediaType == eMEDIATYPE_VIDEO)
+		if (pMediaStreamContext->mediaType == PrimaryMediaType())
 		{
 			mBasePeriodOffset += fragmentDuration;
 		}
@@ -721,7 +723,7 @@ bool StreamAbstractionAAMP_MPD::FetchFragment(MediaStreamContext *pMediaStreamCo
 	else
 	{
 		pMediaStreamContext->fragmentTime -= fragmentDuration;
-		if (pMediaStreamContext->mediaType == eMEDIATYPE_VIDEO)
+		if (pMediaStreamContext->mediaType == PrimaryMediaType())
 		{
 			mBasePeriodOffset -= fragmentDuration;
 		}
@@ -1920,8 +1922,7 @@ bool StreamAbstractionAAMP_MPD::PushNextFragment( class MediaStreamContext *pMed
 			}
 			else
 			{
-				IBaseUrl *baseURL = pMediaStreamContext->representation->GetBaseURLs().at(0);
-				if(baseURL && (pMediaStreamContext->mediaType == eMEDIATYPE_SUBTITLE))
+				if((pMediaStreamContext->mediaType == eMEDIATYPE_SUBTITLE) && (!pMediaStreamContext->representation->GetBaseURLs().empty()))
 				{
 					pMediaStreamContext->eos = true;
 				}
@@ -1952,9 +1953,9 @@ bool StreamAbstractionAAMP_MPD::HandleSeekEOSAndPeriodTransition(double remainin
 	//     beginning-of-period, not end-of-period, so we must not advance to the next period.
 	//   - remainingSeek >= 0: a negative remainder indicates the seek overshot backward
 	//     rather than forward, so no forward period transition is appropriate.
-	for (int i = 0; i < mNumberOfTracks; i++)
+	for (const AampMediaType mediaType : mActiveTracks.Load())
 	{
-		if (mMediaStreamContext[i] != NULL && mMediaStreamContext[i]->enabled && mMediaStreamContext[i]->eos && (mPlayRate >= AAMP_RATE_PAUSE) && remainingSeek >= 0)
+		if (mMediaStreamContext[mediaType] != NULL && mMediaStreamContext[mediaType]->enabled && mMediaStreamContext[mediaType]->eos && (mPlayRate >= AAMP_RATE_PAUSE) && remainingSeek >= 0)
 		{
 			switchToNextPeriod = true;
 			break;
@@ -2036,7 +2037,7 @@ bool StreamAbstractionAAMP_MPD::HandleSeekEOSAndPeriodTransition(double remainin
 			};
 		}
 	}
-	int                        savedNumberOfTracks     = mNumberOfTracks;
+	const AampTrackSet savedActiveTracks = mActiveTracks.Load();
 	bool                       savedUpdateStreamInfo   = mUpdateStreamInfo;
 	ABRMode                    savedABRMode             = mABRMode;
 	std::vector<StreamInfo>    savedStreamInfo          = mStreamInfo;
@@ -2076,7 +2077,7 @@ bool StreamAbstractionAAMP_MPD::HandleSeekEOSAndPeriodTransition(double remainin
 		mPeriodStartTime    = savedPeriodStartTime;
 		mPeriodDuration     = savedPeriodDuration;
 		mPeriodEndTime      = savedPeriodEndTime;
-		mNumberOfTracks     = savedNumberOfTracks;
+		mActiveTracks.Store(savedActiveTracks);
 		mUpdateStreamInfo   = savedUpdateStreamInfo;
 		mABRMode            = savedABRMode;
 		mStreamInfo         = std::move(savedStreamInfo);
@@ -2125,14 +2126,14 @@ bool StreamAbstractionAAMP_MPD::HandleSeekEOSAndPeriodTransition(double remainin
 void StreamAbstractionAAMP_MPD::SeekInPeriod( double seekPositionSeconds, bool skipToEnd)
 {
 	double trackRemainingSeek = 0.0;
-	for (int i = 0; i < mNumberOfTracks; i++)
+	for (const AampMediaType mediaType : mActiveTracks.Load())
 	{
-		if (!mMediaStreamContext[i])
+		if (!mMediaStreamContext[mediaType])
 		{
 			continue;
 		}
 
-		if (eMEDIATYPE_SUBTITLE == i)
+		if (eMEDIATYPE_SUBTITLE == mediaType)
 		{
 			// Subtitle segment boundaries can differ from the A/V grid, so the subtitle
 			// SkipFragments return value must not overwrite the A/V remaining-seek.
@@ -2141,11 +2142,11 @@ void StreamAbstractionAAMP_MPD::SeekInPeriod( double seekPositionSeconds, bool s
 			// A/V track, which could suppress a valid period transition or set the wrong
 			// seek position in the next period.  Discard the subtitle result here.
 			double skipTime = seekPositionSeconds;
-			SkipFragments(mMediaStreamContext[i].get(), skipTime, true);
+			SkipFragments(mMediaStreamContext[mediaType].get(), skipTime, true);
 		}
 		else
 		{
-			trackRemainingSeek = SkipFragments(mMediaStreamContext[i].get(), seekPositionSeconds, true, skipToEnd);
+			trackRemainingSeek = SkipFragments(mMediaStreamContext[mediaType].get(), seekPositionSeconds, true, skipToEnd);
 		}
 
 	}
@@ -2197,10 +2198,10 @@ void StreamAbstractionAAMP_MPD::SeekInPeriod( double seekPositionSeconds, bool s
  */
 void StreamAbstractionAAMP_MPD::ApplyLiveOffsetWorkaroundForSAP( double seekPositionSeconds)
 {
-	for(int i = 0; i < mNumberOfTracks; i++)
+	for (const AampMediaType mediaType : mActiveTracks.Load())
 	{
-		SegmentTemplates segmentTemplates(mMediaStreamContext[i]->representation->GetSegmentTemplate(),
-		mMediaStreamContext[i]->adaptationSet->GetSegmentTemplate() );
+		SegmentTemplates segmentTemplates(mMediaStreamContext[mediaType]->representation->GetSegmentTemplate(),
+		mMediaStreamContext[mediaType]->adaptationSet->GetSegmentTemplate() );
 		if( segmentTemplates.HasSegmentTemplate() )
 		{
 			const ISegmentTimeline *segmentTimeline = segmentTemplates.GetSegmentTimeline();
@@ -2220,13 +2221,13 @@ void StreamAbstractionAAMP_MPD::ApplyLiveOffsetWorkaroundForSAP( double seekPosi
 				{
 					currentplaybacktime = mPeriodStartTime;
 				}
-				mMediaStreamContext[i]->fragmentDescriptor.Number = (long long)((currentplaybacktime - mPeriodStartTime) / fragmentDuration) + startNumber - 1;
-				mMediaStreamContext[i]->fragmentDescriptor.Time = currentplaybacktime - fragmentDuration;
+				mMediaStreamContext[mediaType]->fragmentDescriptor.Number = (long long)((currentplaybacktime - mPeriodStartTime) / fragmentDuration) + startNumber - 1;
+				mMediaStreamContext[mediaType]->fragmentDescriptor.Time = currentplaybacktime - fragmentDuration;
 				// This is incomplete workaround, need full API rework
-				mMediaStreamContext[i]->fragmentTime = mMediaStreamContext[i]->fragmentDescriptor.Time = currentplaybacktime - fragmentDuration;
-				mMediaStreamContext[i]->lastSegmentNumber= mMediaStreamContext[i]->fragmentDescriptor.Number;
+				mMediaStreamContext[mediaType]->fragmentTime = mMediaStreamContext[mediaType]->fragmentDescriptor.Time = currentplaybacktime - fragmentDuration;
+				mMediaStreamContext[mediaType]->lastSegmentNumber= mMediaStreamContext[mediaType]->fragmentDescriptor.Number;
 				AAMPLOG_INFO("moffsetFromStart:%f startNumber:%ld mPeriodStartTime:%f fragmentDescriptor.Number:%" PRIu64 " >fragmentDescriptor.Time:%f  mLiveOffset:%f seekPositionSeconds:%f"
-				,aamp->mOffsetFromTunetimeForSAPWorkaround,startNumber,mPeriodStartTime, mMediaStreamContext[i]->fragmentDescriptor.Number,mMediaStreamContext[i]->fragmentDescriptor.Time,aamp->mLiveOffset,seekPositionSeconds);
+				,aamp->mOffsetFromTunetimeForSAPWorkaround,startNumber,mPeriodStartTime, mMediaStreamContext[mediaType]->fragmentDescriptor.Number,mMediaStreamContext[mediaType]->fragmentDescriptor.Time,aamp->mLiveOffset,seekPositionSeconds);
 			}
 		}
 		else
@@ -2491,7 +2492,7 @@ double StreamAbstractionAAMP_MPD::SkipFragments( MediaStreamContext *pMediaStrea
 						{
 							AAMPLOG_INFO("Type[%d] Last fragment in period with small remaining skipTime %.3f - selecting",
 								pMediaStreamContext->type, skipTimeAfterFragment);
-							if (updateFirstPTS && pMediaStreamContext->type == eTRACK_VIDEO)
+							if (updateFirstPTS && pMediaStreamContext->type == GetPrimaryTrackType())
 							{
 								if ((mFirstPTS == 0) || (firstPTS < mFirstPTS))
 								{
@@ -2499,6 +2500,7 @@ double StreamAbstractionAAMP_MPD::SkipFragments( MediaStreamContext *pMediaStrea
 									mFirstPTS = firstPTS;
 									mIsFinalFirstPTS = true;
 									mVideoPosRemainder = skipTime;
+ 									AAMPLOG_INFO("seekMidFragment=%d", ISCONFIGSET(eAAMPConfig_MidFragmentSeek));
 									if(ISCONFIGSET(eAAMPConfig_MidFragmentSeek))
 									{
 										mFirstPTS += mVideoPosRemainder;
@@ -2574,7 +2576,7 @@ double StreamAbstractionAAMP_MPD::SkipFragments( MediaStreamContext *pMediaStrea
 							//If we land at the mid of a segment, the position reminder is added to fragment time. This corrects the epoch value to its original segment start time
 							pMediaStreamContext->fragmentTime += mVideoPosRemainder;
 							/*Keep the lower PTS */
-							if ( ((mFirstPTS == 0) || (firstPTS < mFirstPTS)) && (pMediaStreamContext->type == eTRACK_VIDEO))
+							if ( ((mFirstPTS == 0) || (firstPTS < mFirstPTS)) && (pMediaStreamContext->type == GetPrimaryTrackType()))
 							{
 								AAMPLOG_INFO("[%s] mFirstPTS %f -> %f ", pMediaStreamContext->name, mFirstPTS, firstPTS);
 								mFirstPTS = firstPTS;
@@ -3755,15 +3757,15 @@ AAMPStatusType StreamAbstractionAAMP_MPD::InitTsbReader(TuneType tuneType)
 		if(eAAMPSTATUS_OK == retVal)
 		{
 			seekPosition = position;
-			mFirstPTS = tsbSessionManager->GetTsbReader(eMEDIATYPE_VIDEO)->GetFirstPTS();
+			mFirstPTS = tsbSessionManager->GetTsbReader(PrimaryMediaType())->GetFirstPTS();
 			AAMPLOG_MIL("Updated position: %lfs, pts:%lfs", seekPosition, mFirstPTS);
 			if (aamp->IsLocalAAMPTsbInjection())
 			{
-				for (int i = 0; i < mNumberOfTracks; i++)
+				for (const AampMediaType mediaType : mActiveTracks.Load())
 				{
-					if (mMediaStreamContext[i] != NULL)
+					if (mMediaStreamContext[mediaType] != NULL)
 					{
-						mMediaStreamContext[i]->SetLocalTSBInjection(true);
+						mMediaStreamContext[mediaType]->SetLocalTSBInjection(true);
 					}
 				}
 			}
@@ -3866,7 +3868,7 @@ AAMPStatusType StreamAbstractionAAMP_MPD::Init(TuneType tuneType)
 		mMaxTracks = (currentRate == AAMP_NORMAL_PLAY_RATE) ? AAMP_TRACK_COUNT : 1;
 		double offsetFromStart = seekPosition;
 		uint64_t durationMs = 0;
-		mNumberOfTracks = 0;
+		mActiveTracks.Clear();
 		bool mpdDurationAvailable = false;
 		std::string tempString;
 		// Start the worker threads for each track
@@ -4313,9 +4315,9 @@ AAMPStatusType StreamAbstractionAAMP_MPD::Init(TuneType tuneType)
 			double seekWindowEnd = (double) durationMs / 1000;
 			if(seekPosition > seekWindowEnd)
 			{
-				for (int i = 0; i < mNumberOfTracks; i++)
+				for (const AampMediaType mediaType : mActiveTracks.Load())
 				{
-					mMediaStreamContext[i]->eosReached=true;
+					mMediaStreamContext[mediaType]->eosReached=true;
 				}
 				AAMPLOG_WARN("seek target out of range, mark EOS. playTarget:%f End:%f. ",
 					seekPosition, seekWindowEnd);
@@ -4372,12 +4374,12 @@ AAMPStatusType StreamAbstractionAAMP_MPD::Init(TuneType tuneType)
 		//calling ReportTimedMetadata function after drm creation in order
 		//to reduce the delay caused
 		aamp->ReportTimedMetadata(true);
-		if(mAudioType == eAUDIO_UNSUPPORTED)
+		if(mAudioType == FORMAT_INVALID)
 		{
 			retval = eAAMPSTATUS_MANIFEST_CONTENT_ERROR;
 			aamp->SendErrorEvent(AAMP_TUNE_UNSUPPORTED_AUDIO_TYPE);
 		}
-		else if(mNumberOfTracks)
+		else if(!mActiveTracks.Load().Empty())
 		{
 			aamp->SendEvent(std::make_shared<AAMPEventObject>(AAMP_EVENT_PLAYLIST_INDEXED, aamp->GetSessionId()),AAMP_EVENT_ASYNC_MODE);
 			if (eTUNED_EVENT_ON_PLAYLIST_INDEXED == aamp->GetTuneEventConfig(mIsLiveStream))
@@ -4403,7 +4405,7 @@ AAMPStatusType StreamAbstractionAAMP_MPD::Init(TuneType tuneType)
 			if(!newTune && mIsFogTSB)
 			{
 				double culled = 0;
-				if(mMediaStreamContext[eMEDIATYPE_VIDEO]->enabled)
+				if(PrimaryMediaStreamContext()->enabled)
 				{
 					culled = GetCulledSeconds(currMPDPeriodDetails);
 				}
@@ -4439,7 +4441,7 @@ AAMPStatusType StreamAbstractionAAMP_MPD::Init(TuneType tuneType)
 				 (tuneType == eTUNETYPE_NEW_END))
 			{
 				SeekInPeriod( 0, true );
-				seekPosition = mMediaStreamContext[eMEDIATYPE_VIDEO]->fragmentTime;
+				seekPosition = PrimaryMediaStreamContext()->fragmentTime;
 			}
 			else
 			{
@@ -4469,18 +4471,18 @@ AAMPStatusType StreamAbstractionAAMP_MPD::Init(TuneType tuneType)
 
 			if(!ISCONFIGSET(eAAMPConfig_MidFragmentSeek))
 			{
-				seekPosition = mMediaStreamContext[eMEDIATYPE_VIDEO]->fragmentTime;
+				seekPosition = PrimaryMediaStreamContext()->fragmentTime;
 			}
 			else
 			{
-				seekPosition = mMediaStreamContext[eMEDIATYPE_VIDEO]->fragmentTime + mVideoPosRemainder;
+				seekPosition = PrimaryMediaStreamContext()->fragmentTime + mVideoPosRemainder;
 			}
 
-			for (int i = 0; i < mNumberOfTracks; i++)
+			for (const AampMediaType mediaType : mActiveTracks.Load())
 			{
 				//The default fragment time has been updated to an absolute time format. Therefore,
 				//the periodStartOffset should now be relative to the Availability Start Time.
-				mMediaStreamContext[i]->periodStartOffset = mPeriodStartTime;
+				mMediaStreamContext[mediaType]->periodStartOffset = mPeriodStartTime;
 				if (mCdaiObject != nullptr &&mCdaiObject->mAdState == AdState::IN_ADBREAK_AD_PLAYING && mCdaiObject->mCurAdIdx > 0)
 				{
 					//Ensuring basePeriodOffset has the proper value
@@ -4493,7 +4495,7 @@ AAMPStatusType StreamAbstractionAAMP_MPD::Init(TuneType tuneType)
 						the basePeriodOffset.
 						If not updated correctly, the offset will accumulate for each ad,
 						leading to inaccuracies.*/
-						mMediaStreamContext[i]->periodStartOffset += ((double)mCdaiObject->mCurAds->at(mCdaiObject->mCurAdIdx).basePeriodOffset / 1000.0);
+						mMediaStreamContext[mediaType]->periodStartOffset += ((double)mCdaiObject->mCurAds->at(mCdaiObject->mCurAdIdx).basePeriodOffset / 1000.0);
 					}
 				}
 			}
@@ -4580,13 +4582,13 @@ AAMPStatusType StreamAbstractionAAMP_MPD::Init(TuneType tuneType)
 				else if (AampStreamSinkManager::GetInstance().IsEncryptedHeadersCached())
 				{
 					AAMPLOG_WARN("Encrypted headers were previously cached, forcing encrypted track state before init fetch");
-					for (int track = 0; track < mNumberOfTracks; track++)
+					for (const AampMediaType mediaType : mActiveTracks.Load())
 					{
-						if (mMediaStreamContext[track] != nullptr && mMediaStreamContext[track]->enabled)
+						if (mMediaStreamContext[mediaType] != nullptr && mMediaStreamContext[mediaType]->enabled)
 						{
-							if (AampStreamSinkManager::GetInstance().IsEncryptedHeadersCached(track))
+							if (AampStreamSinkManager::GetInstance().IsEncryptedHeadersCached(mediaType))
 							{
-								aamp->SetTrackEncrypted(static_cast<AampMediaType>(track), true);
+								aamp->SetTrackEncrypted(mediaType, true);
 							}
 						}
 					}
@@ -4773,9 +4775,9 @@ AAMPStatusType StreamAbstractionAAMP_MPD::IndexNewMPDDocument(bool updateTrackIn
 						AAMPLOG_WARN("manifest : %d error", ret);
 						return ret;
 					}
-					for (int i = 0; i < mNumberOfTracks; i++)
+					for (const AampMediaType mediaType : mActiveTracks.Load())
 					{
-						mMediaStreamContext[i]->freshManifest = true;
+						mMediaStreamContext[mediaType]->freshManifest = true;
 					}
 				}
 				// To store period duration in local reference to avoid duplicate mpd parsing to reduce processing delay
@@ -4785,7 +4787,7 @@ AAMPStatusType StreamAbstractionAAMP_MPD::IndexNewMPDDocument(bool updateTrackIn
 				mMPDParseHelper->SetMPDPeriodDetails(currMPDPeriodDetails);
 				double culled = 0;
 
-				if(mMediaStreamContext[eMEDIATYPE_VIDEO]->enabled)
+				if(PrimaryMediaStreamContext()->enabled)
 				{
 					culled = GetCulledSeconds(currMPDPeriodDetails);
 				}
@@ -6040,7 +6042,7 @@ void StreamAbstractionAAMP_MPD::UpdateLanguageList()
  * @brief Get the best Audio track by Language, role, and/or codec type
  * @return int selected representation index
  */
-int StreamAbstractionAAMP_MPD::GetBestAudioTrackByLanguage( int &desiredRepIdx, AudioType &CodecType,
+int StreamAbstractionAAMP_MPD::GetBestAudioTrackByLanguage( int &desiredRepIdx, StreamOutputFormat &CodecType,
 std::vector<AudioTrackInfo> &ac4Tracks, std::string &audioTrackIndex)
 {
 	int bestTrack = -1;
@@ -6133,7 +6135,7 @@ std::vector<AudioTrackInfo> &ac4Tracks, std::string &audioTrackIndex)
 				}
 			}
 
-			AudioType selectedCodecType = eAUDIO_UNKNOWN;
+			StreamOutputFormat selectedCodecType = FORMAT_UNKNOWN;
 			unsigned int selRepBandwidth = 0;
 			bool disableEC3 = ISCONFIGSET(eAAMPConfig_DisableEC3);
 			// if EC3 disabled, implicitly disable ATMOS
@@ -6148,41 +6150,39 @@ std::vector<AudioTrackInfo> &ac4Tracks, std::string &audioTrackIndex)
 				audioRepresentationIndex = GetDesiredCodecIndex(adaptationSet, selectedCodecType, selRepBandwidth, disableEC3 , disableATMOS, disableAC4, disableAC3, disabled);
 				switch( selectedCodecType )
 				{
-					case eAUDIO_DOLBYAC4:
+					case FORMAT_AUDIO_ES_AC4:
 						if( !disableAC4 )
 						{
 							score += 10;
 						}
 						break;
 
-					case eAUDIO_ATMOS:
+					case FORMAT_AUDIO_ES_ATMOS:
 						if( !disableATMOS )
 						{
 							score += 8;
 						}
 						break;
 
-					case eAUDIO_DDPLUS:
+					case FORMAT_AUDIO_ES_EC3:
 						if( !disableEC3 )
 						{
 							score += 6;
 						}
 						break;
 
-					case eAUDIO_DOLBYAC3:
+					case FORMAT_AUDIO_ES_AC3:
 						if( !disableAC3 )
 						{
 							score += 4;
 						}
 						break;
 
-					case eAUDIO_AAC:
+					case FORMAT_AUDIO_ES_AAC:
 						score += 2;
 						break;
-
-					case eAUDIO_VORBIS:
-					case eAUDIO_OPUS:
-					case eAUDIO_UNKNOWN:
+						
+					case FORMAT_UNKNOWN:
 						score += 1;
 						break;
 
@@ -6196,7 +6196,7 @@ std::vector<AudioTrackInfo> &ac4Tracks, std::string &audioTrackIndex)
 			}
 
 			/**Add score for language , role and type matching from preselection node for AC4 tracks */
-			if ((selectedCodecType == eAUDIO_DOLBYAC4) && isMuxedAudio)
+			if ((selectedCodecType == FORMAT_AUDIO_ES_AC4) && isMuxedAudio)
 			{
 				AAMPLOG_INFO("AC4 Track Selected, get the priority based on language and role" );
 				unsigned long long ac4CurrentScore = 0;
@@ -6263,7 +6263,7 @@ std::vector<AudioTrackInfo> &ac4Tracks, std::string &audioTrackIndex)
 			}
 		} // IsContentType(adaptationSet, eMEDIATYPE_AUDIO)
 	} // next iAdaptationSet
-	if (CodecType == eAUDIO_DOLBYAC4)
+	if (CodecType == FORMAT_AUDIO_ES_AC4)
 	{
 		/* TODO: Currently current Audio track is updating only for AC4 need mechanism to update for other tracks also */
 		AAMPLOG_INFO( "Audio Track selected index - %s - language : %s rendition : %s - codec - %s  score = %llu", selectedAudioTrack.index.c_str(),
@@ -7004,8 +7004,8 @@ void StreamAbstractionAAMP_MPD::SelectSubtitleTrack(bool newTune, std::vector<Te
 		pMediaStreamContext->representationIndex = selRepresentationIndex;
 		pMediaStreamContext->profileChanged = true;
 
-		AAMPLOG_MIL("StreamAbstractionAAMP_MPD: Media[%s] Adaptation set[%d] RepIdx[%d] TrackCnt[%d]",
-		GetMediaTypeName(eMEDIATYPE_SUBTITLE),selAdaptationSetIndex,selRepresentationIndex,(mNumberOfTracks+1) );
+		AAMPLOG_MIL("StreamAbstractionAAMP_MPD: Media[%s] Adaptation set[%d] RepIdx[%d] TrackCnt[%zu]",
+		GetMediaTypeName(eMEDIATYPE_SUBTITLE),selAdaptationSetIndex,selRepresentationIndex,mActiveTracks.Load().Size() + 1 );
 
 		AAMPLOG_MIL("Queueing content protection from StreamSelection for type:%d", eMEDIATYPE_SUBTITLE);
 		QueueContentProtection(period, selAdaptationSetIndex,eMEDIATYPE_SUBTITLE );
@@ -7053,7 +7053,7 @@ void StreamAbstractionAAMP_MPD::SelectAudioTrack(std::vector<AudioTrackInfo> &aT
 {
 	IPeriod *period = mCurrentPeriod;
 	int desiredRepIdx = -1;
-	AudioType selectedCodecType = eAUDIO_UNKNOWN;
+	StreamOutputFormat selectedCodecType = FORMAT_UNKNOWN;
 	bool disableAC4 = ISCONFIGSET(eAAMPConfig_DisableAC4);
 
 	if (!period)
@@ -7094,10 +7094,10 @@ void StreamAbstractionAAMP_MPD::SelectAudioTrack(std::vector<AudioTrackInfo> &aT
 	* if the stream has AAC and EC3 for the current decoding language then as per the EC3(default priority)
 	* the player will choose EC3 but the audio pipeline actually not configured in this case to affect this change.
 	*/
-	if (aamp->previousAudioType != selectedCodecType)
+	if (aamp->mPreviousAudioType != selectedCodecType)
 	{
-		AAMPLOG_MIL("StreamAbstractionAAMP_MPD: AudioType Changed %d -> %d", aamp->previousAudioType, selectedCodecType);
-		aamp->previousAudioType = selectedCodecType;
+		AAMPLOG_MIL("StreamAbstractionAAMP_MPD: AudioType Changed %d -> %d", aamp->mPreviousAudioType, selectedCodecType);
+		aamp->mPreviousAudioType = selectedCodecType;
 		SetESChangeStatus();
 	}
 }
@@ -7474,8 +7474,8 @@ void StreamAbstractionAAMP_MPD::SwitchAudioTrack()
 		AAMPLOG_MIL("Queueing content protection from StreamSelection for type:%d", eMEDIATYPE_AUDIO);
 		QueueContentProtection(period, selAdaptationSetIndex, (AampMediaType)eMEDIATYPE_AUDIO);
 	}
-	AAMPLOG_MIL("StreamAbstractionAAMP_MPD: Media[%s] Adaptation set[%d] RepIdx[%d] TrackCnt[%d]",
-			GetMediaTypeName(AampMediaType(eMEDIATYPE_AUDIO)),selAdaptationSetIndex,selRepresentationIndex,(mNumberOfTracks+1) );
+	AAMPLOG_MIL("StreamAbstractionAAMP_MPD: Media[%s] Adaptation set[%d] RepIdx[%d] TrackCnt[%zu]",
+			GetMediaTypeName(AampMediaType(eMEDIATYPE_AUDIO)),selAdaptationSetIndex,selRepresentationIndex,mActiveTracks.Load().Size() + 1 );
 
 	AAMPLOG_INFO("StreamAbstractionAAMP_MPD: Media[%s] %s",
 			GetMediaTypeName(AampMediaType(eMEDIATYPE_AUDIO)), pMediaStreamContext->enabled?"enabled":"disabled");
@@ -7579,7 +7579,7 @@ void StreamAbstractionAAMP_MPD::StreamSelection( bool newTune, bool forceSpeedsC
 	std::vector<TextTrackInfo> tTracks;
 	std::string aTrackIdx;
 	std::string tTrackIdx;
-	mNumberOfTracks = 0;
+	mActiveTracks.Clear();
 	mVODSynthesisIframeActive = false; // re-evaluated each StreamSelection call
 	IPeriod *period = mCurrentPeriod;
 	int audioRepresentationIndex = -1;
@@ -7638,7 +7638,7 @@ void StreamAbstractionAAMP_MPD::StreamSelection( bool newTune, bool forceSpeedsC
 			}
 			if(mMediaStreamContext[eMEDIATYPE_SUBTITLE]->enabled)
 			{
-				mNumberOfTracks++;
+				mActiveTracks.Add(eMEDIATYPE_SUBTITLE);
 			}
 		}
 		if(eMEDIATYPE_SUBTITLE !=i)
@@ -7714,7 +7714,7 @@ void StreamAbstractionAAMP_MPD::StreamSelection( bool newTune, bool forceSpeedsC
 							pMediaStreamContext->enabled = true;
 							pMediaStreamContext->profileChanged = true;
 							pMediaStreamContext->adaptationSetIdx = iAdaptationSet;
-							mNumberOfTracks = 1;
+							mActiveTracks.Store({eMEDIATYPE_VIDEO});
 							isIframeAdaptationAvailable = true;
 							if(!mMPDParseHelper->GetContentProtection(adaptationSet).empty())
 							{
@@ -7739,11 +7739,7 @@ void StreamAbstractionAAMP_MPD::StreamSelection( bool newTune, bool forceSpeedsC
 					}
 				}
 			}// next iAdaptationSet
-			if ((eAUDIO_UNKNOWN == mAudioType) && (AAMP_NORMAL_PLAY_RATE == mPlayRate) && (eMEDIATYPE_VIDEO != i) && (selAdaptationSetIndex >= 0))
-			{
-				AAMPLOG_WARN("StreamAbstractionAAMP_MPD: Selected Audio Track codec is unknown");
-				mAudioType = eAUDIO_AAC; // assuming content is still playable
-			}
+			
 			if ((AAMP_NORMAL_PLAY_RATE == mPlayRate) && (pMediaStreamContext->enabled == false) && (selAdaptationSetIndex >= 0))
 			{
 				pMediaStreamContext->enabled = true;
@@ -7751,8 +7747,8 @@ void StreamAbstractionAAMP_MPD::StreamSelection( bool newTune, bool forceSpeedsC
 				pMediaStreamContext->representationIndex = selRepresentationIndex;
 				pMediaStreamContext->profileChanged = true;
 
-				AAMPLOG_MIL("StreamAbstractionAAMP_MPD: Media[%s] Adaptation set[%d] RepIdx[%d] TrackCnt[%d]",
-					GetMediaTypeName(AampMediaType(i)),selAdaptationSetIndex,selRepresentationIndex,(mNumberOfTracks+1) );
+				AAMPLOG_MIL("StreamAbstractionAAMP_MPD: Media[%s] Adaptation set[%d] RepIdx[%d] TrackCnt[%zu]",
+					GetMediaTypeName(AampMediaType(i)),selAdaptationSetIndex,selRepresentationIndex,mActiveTracks.Load().Size() + 1 );
 
 				// Skip processing content protection for multi video, since the right adaptation will be selected only after ABR
 				// This might cause an unwanted content prot to be queued and delay playback start
@@ -7762,7 +7758,7 @@ void StreamAbstractionAAMP_MPD::StreamSelection( bool newTune, bool forceSpeedsC
 					QueueContentProtection(period, selAdaptationSetIndex, (AampMediaType)i);
 				}
 
-				mNumberOfTracks++;
+				mActiveTracks.Add(static_cast<AampMediaType>(i));
 			}
 			else if (trickplayMode && aamp->IsVODIframeSynthesisEnabled()
 					 && !pMediaStreamContext->enabled
@@ -7771,12 +7767,12 @@ void StreamAbstractionAAMP_MPD::StreamSelection( bool newTune, bool forceSpeedsC
 			{
 				/* VOD iframe synthesis: enable the video track for trickplay, mirroring
 				   the iframe-track path but using the regular video adaptation.
-				   Audio is intentionally excluded (mNumberOfTracks stays at 1). */
+				   Audio is intentionally excluded (only video is active). */
 				pMediaStreamContext->enabled = true;
 				pMediaStreamContext->adaptationSetIdx = selAdaptationSetIndex;
 				pMediaStreamContext->representationIndex = -1; // ABR will select profile
 				pMediaStreamContext->profileChanged = true;
-				mNumberOfTracks = 1; // video-only track during trickplay synthesis
+				mActiveTracks.Store({eMEDIATYPE_VIDEO}); // video-only track during trickplay synthesis
 				mVODSynthesisIframeActive = true;
 				/* Queue content protection for the selected regular adaptation so that
 				   the DRM license/protection event is raised for encrypted VOD assets
@@ -7799,28 +7795,9 @@ void StreamAbstractionAAMP_MPD::StreamSelection( bool newTune, bool forceSpeedsC
 			AAMPLOG_MIL("StreamAbstractionAAMP_MPD: Media[%s] %s",
 				GetMediaTypeName(AampMediaType(i)), pMediaStreamContext->enabled?"enabled":"disabled");
 
-			if( aamp->IsLocalAAMPTsbFromConfig() && aamp->IsIframeExtractionEnabled())
+			if (i == eMEDIATYPE_VIDEO)
 			{
-				/** Fake the iframe track if AAMP TSB and i-frame extraction are enabled */
-				isIframeAdaptationAvailable = true;
-			}
-			else if (trickplayMode && aamp->IsVODIframeSynthesisEnabled() && pMediaStreamContext->enabled)
-			{
-				/** Fake iframe track availability when VOD synthesis is active.
-				    This sets mIsIframeTrackPresent = true and fires
-				    SendSupportedSpeedsChangedEvent so the player advertises trickplay speeds. */
-				isIframeAdaptationAvailable = true;
-			}
-
-			//Store the iframe track status in current period if there is any change
-			if (!ISCONFIGSET(eAAMPConfig_AudioOnlyPlayback) && (i == eMEDIATYPE_VIDEO) && (aamp->mIsIframeTrackPresent != isIframeAdaptationAvailable))
-			{
-				aamp->mIsIframeTrackPresent = isIframeAdaptationAvailable;
-				//Iframe tracks changed mid-stream, sent a playbackspeed changed event
-				if (!newTune || forceSpeedsChangedEvent)
-				{
-					aamp->SendSupportedSpeedsChangedEvent(aamp->mIsIframeTrackPresent);
-				}
+				UpdateTrickplaySupport(period, !newTune || forceSpeedsChangedEvent);
 			}
 		}
 
@@ -7842,11 +7819,11 @@ void StreamAbstractionAAMP_MPD::StreamSelection( bool newTune, bool forceSpeedsC
 
 	// mMediaStreamContext[eMEDIATYPE_AUDIO] is dereferenced inside this block.
 	// At trick-play rate (mMaxTracks==1) the audio context is null, but the
-	// condition here is logically unreachable in that case: mNumberOfTracks is
-	// set to 1 at trick-play only when an iframe track is found, which also sets
+	// condition here is logically unreachable in that case: only video is made
+	// active at trick-play, and only when an iframe track is found, which also sets
 	// mMediaStreamContext[eMEDIATYPE_VIDEO]->enabled=true, making !enabled false.
 	// At normal play rate all contexts are allocated, so the dereference is safe.
-	if(1 == mNumberOfTracks && mMediaStreamContext[eMEDIATYPE_VIDEO] && !mMediaStreamContext[eMEDIATYPE_VIDEO]->enabled)
+	if(1 == mActiveTracks.Load().Size() && mMediaStreamContext[eMEDIATYPE_VIDEO] && !mMediaStreamContext[eMEDIATYPE_VIDEO]->enabled)
 	{ // what about audio+subtitles?
 		if(newTune)
 		{
@@ -7863,6 +7840,8 @@ void StreamAbstractionAAMP_MPD::StreamSelection( bool newTune, bool forceSpeedsC
 			mMediaStreamContext[eMEDIATYPE_VIDEO]->type = eTRACK_VIDEO;
 			mMediaStreamContext[eMEDIATYPE_VIDEO]->profileChanged = true;
 			mMediaStreamContext[eMEDIATYPE_AUDIO]->enabled = false;
+			// The audio now lives in the video slot
+			mActiveTracks.Store(mActiveTracks.Load().Without(eMEDIATYPE_AUDIO).With(eMEDIATYPE_VIDEO));
 		}
 	}
 	// Set audio/text track related structures
@@ -7886,6 +7865,71 @@ void StreamAbstractionAAMP_MPD::StreamSelection( bool newTune, bool forceSpeedsC
 		bitratelist.push_back(audioTrack.bandwidth);
 	}
 	aamp->mCMCDCollector->SetBitrates(eMEDIATYPE_AUDIO, std::move(bitratelist));
+}
+
+bool StreamAbstractionAAMP_MPD::HasVideoAdaptationSet(IPeriod *period) const
+{
+	bool found = false;
+	if (period && !ISCONFIGSET(eAAMPConfig_AudioOnlyPlayback))
+	{
+		for (IAdaptationSet *adaptationSet : period->GetAdaptationSets())
+		{
+			if (mMPDParseHelper->IsContentType(adaptationSet, eMEDIATYPE_VIDEO) &&
+				!IsIframeTrack(adaptationSet) &&
+				(GetDesiredVideoCodecIndex(adaptationSet) != -1))
+			{
+				found = true;
+				break;
+			}
+		}
+	}
+	return found;
+}
+
+bool StreamAbstractionAAMP_MPD::HasIframeAdaptationSet(IPeriod *period) const
+{
+	bool found = false;
+	if (period && !ISCONFIGSET(eAAMPConfig_AudioOnlyPlayback))
+	{
+		for (IAdaptationSet *adaptationSet : period->GetAdaptationSets())
+		{
+			if (mMPDParseHelper->IsContentType(adaptationSet, eMEDIATYPE_VIDEO) && IsIframeTrack(adaptationSet))
+			{
+				found = true;
+				break;
+			}
+		}
+	}
+	return found;
+}
+
+bool StreamAbstractionAAMP_MPD::IsTrickplaySupported(IPeriod *period) const
+{
+	bool supported = HasIframeAdaptationSet(period);
+	if (!supported)
+	{
+		// Local TSB extraction and VOD synthesis both derive iframes from the video track.
+		// Extraction needs an active local TSB, as in UseIframeTrack(). Keep the IsLocalAAMPTsb()
+		// check: a developer config (aamp.cfg) can force extraction on without TSB, and trick play
+		// would then be advertised but fail to select a track.
+		const bool derivesIframes = (aamp->IsLocalAAMPTsb() && aamp->IsIframeExtractionEnabled()) ||
+			aamp->IsVODIframeSynthesisEnabled();
+		supported = derivesIframes && HasVideoAdaptationSet(period);
+	}
+	return supported;
+}
+
+void StreamAbstractionAAMP_MPD::UpdateTrickplaySupport(IPeriod *period, bool notifyChange)
+{
+	const bool trickplaySupported = IsTrickplaySupported(period);
+	if (aamp->mIsIframeTrackPresent != trickplaySupported)
+	{
+		aamp->mIsIframeTrackPresent = trickplaySupported;
+		if (notifyChange)
+		{
+			aamp->SendSupportedSpeedsChangedEvent(aamp->mIsIframeTrackPresent);
+		}
+	}
 }
 
 
@@ -7916,14 +7960,14 @@ int StreamAbstractionAAMP_MPD::GetProfileIdxForBandwidthNotification(BitsPerSeco
 std::string StreamAbstractionAAMP_MPD::GetCurrentMimeType(AampMediaType mediaType)
 {
 	std::string mimeType;
-	if( mediaType < mNumberOfTracks )
+	if( mActiveTracks.Load().Contains(mediaType) )
 	{
 		auto pMediaStreamContext = mMediaStreamContext[mediaType].get();
 		if( pMediaStreamContext )
 		{
-			// UpdateMPD() holds mMediaStreamContext[eMEDIATYPE_VIDEO]->mMediaStreamContextMutex and we do
-			// not want to access representation at the same time as it is being updated by UpdateMPD()
-			std::lock_guard<std::recursive_mutex> lock(mMediaStreamContext[eMEDIATYPE_VIDEO]->mMediaStreamContextMutex);
+			// UpdateMPD() holds this lock and we do not want to access representation
+			// at the same time as it is being updated by UpdateMPD()
+			auto lock = LockAbrMediaStreamContext();
 			if( pMediaStreamContext->representation )
 			{
 				mimeType = pMediaStreamContext->representation->GetMimeType();
@@ -7957,14 +8001,14 @@ std::string StreamAbstractionAAMP_MPD::GetCurrentMimeType(AampMediaType mediaTyp
 std::string StreamAbstractionAAMP_MPD::GetCurrentCodec(AampMediaType mediaType)
 {
 	std::string codec;
-	if( mediaType < mNumberOfTracks )
+	if( mActiveTracks.Load().Contains(mediaType) )
 	{
 		auto pMediaStreamContext = mMediaStreamContext[mediaType].get();
 		if( pMediaStreamContext )
 		{
-			// UpdateMPD() holds mMediaStreamContext[eMEDIATYPE_VIDEO]->mMediaStreamContextMutex and we do
-			// not want to access representation at the same time as it is being updated by UpdateMPD()
-			std::lock_guard<std::recursive_mutex> lock(mMediaStreamContext[eMEDIATYPE_VIDEO]->mMediaStreamContextMutex);
+			// UpdateMPD() holds this lock and we do not want to access representation
+			// at the same time as it is being updated by UpdateMPD()
+			auto lock = LockAbrMediaStreamContext();
 			if( pMediaStreamContext->representation )
 			{
 				const auto& repCodecs = pMediaStreamContext->representation->GetCodecs();
@@ -8129,9 +8173,9 @@ AAMPStatusType StreamAbstractionAAMP_MPD::UpdateTrackInfo(bool modifyDefaultBW, 
 		mABRMode = ABRMode::UNDEF;
 	}
 
-	for (int i = 0; i < mNumberOfTracks; i++)
+	for (const AampMediaType mediaType : mActiveTracks.Load())
 	{
-		class MediaStreamContext *pMediaStreamContext = mMediaStreamContext[i].get();
+		class MediaStreamContext *pMediaStreamContext = mMediaStreamContext[mediaType].get();
 		if(!pMediaStreamContext)
 		{
 			AAMPLOG_WARN("pMediaStreamContext  is null");  //CID:82464,84186 - Null Returns
@@ -8166,7 +8210,7 @@ AAMPStatusType StreamAbstractionAAMP_MPD::UpdateTrackInfo(bool modifyDefaultBW, 
 			}
 			std::string adapFrameRate = pMediaStreamContext->adaptationSet->GetFrameRate();
 			/*Populate StreamInfo for ABR Processing*/
-			if (i == eMEDIATYPE_VIDEO)
+			if (mediaType == eMEDIATYPE_VIDEO)
 			{
 				if(isFogTsb && mUpdateStreamInfo)
 				{
@@ -8297,7 +8341,7 @@ AAMPStatusType StreamAbstractionAAMP_MPD::UpdateTrackInfo(bool modifyDefaultBW, 
 					if(adaptationSets.size() > 0)
 					{
 						IAdaptationSet* adaptationSet = adaptationSets.at(0);
-						if ((mNumberOfTracks == 1) && (mMPDParseHelper->IsContentType(adaptationSet, eMEDIATYPE_AUDIO)))
+						if ((1 == mActiveTracks.Load().Size()) && (mMPDParseHelper->IsContentType(adaptationSet, eMEDIATYPE_AUDIO)))
 						{
 							representationCount += adaptationSet->GetRepresentation().size();
 							// Not to be done here, since its handled in a separate if condition below
@@ -8517,7 +8561,7 @@ AAMPStatusType StreamAbstractionAAMP_MPD::UpdateTrackInfo(bool modifyDefaultBW, 
 					{
 						// Skipping blacklist check for audio only track at the moment
 						IAdaptationSet* adaptationSet = adaptationSets.at(0);
-						if ((mNumberOfTracks == 1) && (mMPDParseHelper->IsContentType(adaptationSet, eMEDIATYPE_AUDIO)))
+						if ((1 == mActiveTracks.Load().Size()) && (mMPDParseHelper->IsContentType(adaptationSet, eMEDIATYPE_AUDIO)))
 						{
 							const auto &representations = adaptationSet->GetRepresentation();
 							for (int reprIdx = 0; reprIdx < representations.size(); reprIdx++)
@@ -8617,7 +8661,7 @@ AAMPStatusType StreamAbstractionAAMP_MPD::UpdateTrackInfo(bool modifyDefaultBW, 
 			{
 				if(!isFogTsb)
 				{
-					if(i == eMEDIATYPE_VIDEO)
+					if(mediaType == eMEDIATYPE_VIDEO)
 					{
 						if(UseIframeTrack())
 						{
@@ -8657,7 +8701,7 @@ AAMPStatusType StreamAbstractionAAMP_MPD::UpdateTrackInfo(bool modifyDefaultBW, 
 					else
 					{
 						pMediaStreamContext->representationIndex = (int)( pMediaStreamContext->adaptationSet->GetRepresentation().size() / 2); //Select the medium profile on start
-						if(i == eMEDIATYPE_AUDIO)
+						if(mediaType == eMEDIATYPE_AUDIO)
 						{
 							IRepresentation *selectedRepresentation = pMediaStreamContext->adaptationSet->GetRepresentation().at(pMediaStreamContext->representationIndex);
 							aamp->profiler.SetBandwidthBitsPerSecondAudio(selectedRepresentation->GetBandwidth());
@@ -8684,7 +8728,7 @@ AAMPStatusType StreamAbstractionAAMP_MPD::UpdateTrackInfo(bool modifyDefaultBW, 
 
 			// Only process content protection when there is a period change.
 			// On manifest refresh, the content protection is already processed during period change
-			if (eMEDIATYPE_VIDEO == i && mMultiVideoAdaptationPresent && periodChanged)
+			if (eMEDIATYPE_VIDEO == mediaType && mMultiVideoAdaptationPresent && periodChanged)
 			{
 				// Process content protection for the selected video and queue remaining CPs
 				ProcessAllContentProtectionForMediaType(eMEDIATYPE_VIDEO, pMediaStreamContext->adaptationSetIdx, chosenAdaptationIdxs);
@@ -8725,9 +8769,9 @@ AAMPStatusType StreamAbstractionAAMP_MPD::UpdateTrackInfo(bool modifyDefaultBW, 
 				aamp->mNextPeriodStartTime = mPeriodStartTime;
 				pMediaStreamContext->fragmentTime = mPeriodStartTime;
 				AAMPLOG_MIL("StreamAbstractionAAMP_MPD: Track %d PeriodId[%s] AdaptationSetId[%u] RepresentationId[%s] Codec[%s]",
-					i, mCurrentPeriod->GetId().c_str(), pMediaStreamContext->adaptationSet->GetId(),
+					static_cast<int>(mediaType), mCurrentPeriod->GetId().c_str(), pMediaStreamContext->adaptationSet->GetId(),
 					pMediaStreamContext->representation->GetId().c_str(),
-					GetCurrentCodec(static_cast<AampMediaType>(i)).c_str());
+					GetCurrentCodec(mediaType).c_str());
 				// For playing an ad in an ad break, seed fragmentTime using absoluteAdBreakStartTime +
 				// cumulative duration of all previously played ads. This is robust against
 				// basePeriodOffset=0 being set incorrectly by the waitForNextPeriod path in
@@ -8738,14 +8782,14 @@ AAMPStatusType StreamAbstractionAAMP_MPD::UpdateTrackInfo(bool modifyDefaultBW, 
 				{
 					pMediaStreamContext->fragmentTime = adFragmentTime;
 					AAMPLOG_INFO("StreamAbstractionAAMP_MPD: Track %d Period changed, but within an adbreak, mPeriodStartTime:%lf FragmentTime: %lf basePeriodOffset:%d",
-						i, mPeriodStartTime, pMediaStreamContext->fragmentTime,
+						static_cast<int>(mediaType), mPeriodStartTime, pMediaStreamContext->fragmentTime,
 						mCdaiObject->mCurAds->at(mCdaiObject->mCurAdIdx).basePeriodOffset);
 				}
 				else
 				{
-					AAMPLOG_WARN("StreamAbstractionAAMP_MPD: Track %d absoluteAdBreakStartTime is 0 or not in multi-ad pod", i);
+					AAMPLOG_WARN("StreamAbstractionAAMP_MPD: Track %d absoluteAdBreakStartTime is 0 or not in multi-ad pod", static_cast<int>(mediaType));
 				}
-				AAMPLOG_INFO("StreamAbstractionAAMP_MPD: Track %d Period changed, updating fragmentTime to %lf", i, pMediaStreamContext->fragmentTime);
+				AAMPLOG_INFO("StreamAbstractionAAMP_MPD: Track %d Period changed, updating fragmentTime to %lf", static_cast<int>(mediaType), pMediaStreamContext->fragmentTime);
 			}
 
 			SegmentTemplates segmentTemplates(pMediaStreamContext->representation->GetSegmentTemplate(),pMediaStreamContext->adaptationSet->GetSegmentTemplate());
@@ -8778,23 +8822,23 @@ AAMPStatusType StreamAbstractionAAMP_MPD::UpdateTrackInfo(bool modifyDefaultBW, 
 						{
 							uint64_t ptoFragmentNumber = 0;
 							ptoFragmentNumber = (pMediaStreamContext->scaledPTO / fragmentDuration) + 1;
-							AAMPLOG_DEBUG("StreamAbstractionAAMP_MPD: Track %d startnumber:%ld PTO specific fragment Number : %" PRIu64 , i,startNumber, ptoFragmentNumber);
+							AAMPLOG_DEBUG("StreamAbstractionAAMP_MPD: Track %d startnumber:%ld PTO specific fragment Number : %" PRIu64 , static_cast<int>(mediaType),startNumber, ptoFragmentNumber);
 							if(ptoFragmentNumber > startNumber)
 							{
 								startNumber = ptoFragmentNumber;
 							}
 						}
 
-						if(i == eMEDIATYPE_VIDEO)
+						if(mediaType == PrimaryMediaType())
 						{
 							mFirstPTS = pMediaStreamContext->scaledPTO;
 
 							if(periodChanged)
 							{
 								aamp->mNextPeriodScaledPtoStartTime = pMediaStreamContext->scaledPTO;
-								AAMPLOG_DEBUG("StreamAbstractionAAMP_MPD: Track %d Set mNextPeriodScaledPtoStartTime:%lf",i,aamp->mNextPeriodScaledPtoStartTime);
+								AAMPLOG_DEBUG("StreamAbstractionAAMP_MPD: Track %d Set mNextPeriodScaledPtoStartTime:%lf",static_cast<int>(mediaType),aamp->mNextPeriodScaledPtoStartTime);
 							}
-							AAMPLOG_DEBUG("StreamAbstractionAAMP_MPD: Track %d Set mFirstPTS:%lf",i,mFirstPTS);
+							AAMPLOG_DEBUG("StreamAbstractionAAMP_MPD: Track %d Set mFirstPTS:%lf",static_cast<int>(mediaType),mFirstPTS);
 							AAMPLOG_DEBUG("PTO= %" PRIu64 " tScale= %u", segmentTemplates.GetPresentationTimeOffset(), timeScale );
 						}
 					}
@@ -8805,7 +8849,7 @@ AAMPStatusType StreamAbstractionAAMP_MPD::UpdateTrackInfo(bool modifyDefaultBW, 
 					pMediaStreamContext->fragmentDescriptor.Number += (long)((mMPDParseHelper->GetPeriodStartTime(0,mLastPlaylistDownloadTimeMs) - mAvailabilityStartTime) / fragmentDuration);
 					// For LiveTimeSync cases, availability timeOffset and periodstart is same. So take first fragment time based on fragment number.
 				}
-				AAMPLOG_INFO("StreamAbstractionAAMP_MPD: Track %d timeLineIndex %d fragmentDescriptor.Number %" PRIu64 " mFirstPTS:%lf mPTSOffset:%lf", i, pMediaStreamContext->timeLineIndex, pMediaStreamContext->fragmentDescriptor.Number, mFirstPTS, mPTSOffset.inSeconds());
+				AAMPLOG_INFO("StreamAbstractionAAMP_MPD: Track %d timeLineIndex %d fragmentDescriptor.Number %" PRIu64 " mFirstPTS:%lf mPTSOffset:%lf", static_cast<int>(mediaType), pMediaStreamContext->timeLineIndex, pMediaStreamContext->fragmentDescriptor.Number, mFirstPTS, mPTSOffset.inSeconds());
 			}
 			else
 			{
@@ -8823,7 +8867,7 @@ AAMPStatusType StreamAbstractionAAMP_MPD::UpdateTrackInfo(bool modifyDefaultBW, 
 					}
 					if(!aamp->IsLive())
 					{
-						if(i == eMEDIATYPE_VIDEO)
+						if(mediaType == PrimaryMediaType())
 						{
 							mFirstPTS = pMediaStreamContext->scaledPTO;
 
@@ -8833,7 +8877,7 @@ AAMPStatusType StreamAbstractionAAMP_MPD::UpdateTrackInfo(bool modifyDefaultBW, 
 							}
 						}
 					}
-					AAMPLOG_INFO("SegmentBase: Track %d timescale %u mFirstPTS %f PTO %" PRIu64, i, timeScale, mFirstPTS, segmentBase->GetPresentationTimeOffset());
+					AAMPLOG_INFO("SegmentBase: Track %d timescale %u mFirstPTS %f PTO %" PRIu64, static_cast<int>(mediaType), timeScale, mFirstPTS, segmentBase->GetPresentationTimeOffset());
 				}
 			}
 		}
@@ -8905,7 +8949,7 @@ double StreamAbstractionAAMP_MPD::GetCulledSeconds(std::vector<PeriodInfo> &curr
 {
 	double newStartTimeSeconds = 0;
 	double culled = 0;
-	MediaStreamContext *pMediaStreamContext = mMediaStreamContext[eMEDIATYPE_VIDEO].get();
+	MediaStreamContext *pMediaStreamContext = PrimaryMediaStreamContext();
 	if (pMediaStreamContext->adaptationSet || pMediaStreamContext->representation)
 	{
 		if(mCurrentPeriod && mMPDParseHelper->aamp_HasSegmentTemplate(mCurrentPeriod))
@@ -9215,14 +9259,14 @@ void StreamAbstractionAAMP_MPD::UpdateCulledAndDurationFromPeriodInfo(std::vecto
  */
 void StreamAbstractionAAMP_MPD::FetchAndInjectInitFragments(bool discontinuity)
 {
-	for( int i = 0; i < mNumberOfTracks; i++)
+	for (const AampMediaType mediaType : mActiveTracks.Load())
 	{
 		if (!discontinuity)
 		{
-			mMediaStreamContext[i]->profileChanged = true;
+			mMediaStreamContext[mediaType]->profileChanged = true;
 		}
 
-		FetchAndInjectInitialization(i,discontinuity);
+		FetchAndInjectInitialization(mediaType,discontinuity);
 	}
 }
 
@@ -9293,7 +9337,8 @@ void StreamAbstractionAAMP_MPD::FetchAndInjectInitialization(int trackIdx, bool 
 						std::string fragmentUrl;
 						ConstructFragmentURL(fragmentUrl, &pMediaStreamContext->fragmentDescriptor, "", aamp->mConfig);
 
-						if(pMediaStreamContext->WaitForFreeFragmentAvailable(0))
+						// AAMP TSB paused: init goes to TSB only, no cache slot needed.
+						if(aamp->IsLocalAAMPTsbPausedWithoutUnderflow() || pMediaStreamContext->WaitForFreeFragmentAvailable(0))
 						{
 							if(!nextrange.empty())
 							{
@@ -9396,7 +9441,8 @@ void StreamAbstractionAAMP_MPD::FetchAndInjectInitialization(int trackIdx, bool 
 									AAMPLOG_INFO("%s [%s]", GetMediaTypeName(pMediaStreamContext->mediaType),
 											range.c_str());
 
-									if(pMediaStreamContext->WaitForFreeFragmentAvailable(0))
+									// AAMP TSB paused: init goes to TSB only, no cache slot needed.
+									if(aamp->IsLocalAAMPTsbPausedWithoutUnderflow() || pMediaStreamContext->WaitForFreeFragmentAvailable(0))
 									{
 										if(nextsegurl != NULL && (mIsFogTSB != true))
 										{
@@ -9444,9 +9490,9 @@ void StreamAbstractionAAMP_MPD::FetchAndInjectInitialization(int trackIdx, bool 
 bool StreamAbstractionAAMP_MPD::CheckForInitalClearPeriod()
 {
 	bool ret = true;
-	for(int i = 0; i < mNumberOfTracks; i++)
+	for (const AampMediaType mediaType : mActiveTracks.Load())
 	{
-		auto adaptSet = mMediaStreamContext[i]->adaptationSet;
+		auto adaptSet = mMediaStreamContext[mediaType]->adaptationSet;
 		if( adaptSet )
 		{
 			vector<IDescriptor*> contentProt = mMPDParseHelper->GetContentProtection(adaptSet);
@@ -9481,7 +9527,7 @@ void StreamAbstractionAAMP_MPD::PushEncryptedHeaders(std::map<int, std::string>&
 		AAMPLOG_DEBUG("Marking track %d encrypted before encrypted header injection", track);
 		aamp->SetTrackEncrypted(static_cast<AampMediaType>(track), true);
 		// L1 invokes this before track initialization; avoid dereferencing an unavailable media context.
-		if (track >= mNumberOfTracks || mMediaStreamContext[track] == nullptr)
+		if (!mActiveTracks.Load().Contains(static_cast<AampMediaType>(track)) || mMediaStreamContext[track] == nullptr)
 		{
 			AAMPLOG_ERR("No media stream context for encrypted header track %d", track);
 			continue;
@@ -9579,7 +9625,7 @@ bool StreamAbstractionAAMP_MPD::GetEncryptedHeaders(std::map<int, std::string>& 
 	bool ret = false;
 	//Find the first period with contentProtection
 	size_t numPeriods = mMPDParseHelper->GetNumberOfPeriods();  //CID:96576 - Removed the  headerCount variable which is initialized but not used
-	for(int i = mNumberOfTracks - 1; i >= 0; i--)
+	for (const AampMediaType mediaType : mActiveTracks.Load().Reversed())
 	{
 		bool encryptionFound = false;
 		unsigned iPeriod = 0;
@@ -9594,7 +9640,7 @@ bool StreamAbstractionAAMP_MPD::GetEncryptedHeaders(std::map<int, std::string>& 
 					IAdaptationSet *adaptationSet = period->GetAdaptationSets().at(iAdaptationSet);
 					if(adaptationSet != NULL)
 					{
-						if (mMPDParseHelper->IsContentType(adaptationSet, (AampMediaType)i ))
+						if (mMPDParseHelper->IsContentType(adaptationSet, mediaType))
 						{
 							vector<IDescriptor*> contentProt = mMPDParseHelper->GetContentProtection(adaptationSet);
 							if(0 == contentProt.size())
@@ -9605,7 +9651,7 @@ bool StreamAbstractionAAMP_MPD::GetEncryptedHeaders(std::map<int, std::string>& 
 							{
 								IRepresentation *representation = NULL;
 								size_t representationIndex = 0;
-								if(AampMediaType(i) == eMEDIATYPE_VIDEO)
+								if(mediaType == eMEDIATYPE_VIDEO)
 								{
 									size_t representationCount = adaptationSet->GetRepresentation().size();
 									if(adaptationSet->GetRepresentation().at(representationIndex)->GetBandwidth() > adaptationSet->GetRepresentation().at(representationCount - 1)->GetBandwidth())
@@ -9613,9 +9659,9 @@ bool StreamAbstractionAAMP_MPD::GetEncryptedHeaders(std::map<int, std::string>& 
 										representationIndex = representationCount - 1;
 									}
 								}
-								else if (mAudioType != eAUDIO_UNKNOWN)
+								else if (mAudioType != FORMAT_UNKNOWN)
 								{
-									AudioType selectedAudioType = eAUDIO_UNKNOWN;
+									StreamOutputFormat selectedAudioType = FORMAT_UNKNOWN;
 									uint32_t selectedRepBandwidth = 0;
 									bool disableEC3 = ISCONFIGSET(eAAMPConfig_DisableEC3);
 									// if EC3 disabled, implicitly disable ATMOS
@@ -9632,7 +9678,7 @@ bool StreamAbstractionAAMP_MPD::GetEncryptedHeaders(std::map<int, std::string>& 
 								}
 								else
 								{
-									AAMPLOG_WARN("Audio type eAUDIO_UNKNOWN");
+									AAMPLOG_WARN("Audio type FORMAT_UNKNOWN");
 								}
 								representation = adaptationSet->GetRepresentation().at(representationIndex);
 
@@ -9653,10 +9699,10 @@ bool StreamAbstractionAAMP_MPD::GetEncryptedHeaders(std::map<int, std::string>& 
 										}
 										else
 										{
-											fragmentDescriptor->manifestUrl = mMediaStreamContext[eMEDIATYPE_VIDEO]->fragmentDescriptor.manifestUrl;
+											fragmentDescriptor->manifestUrl = PrimaryMediaStreamContext()->fragmentDescriptor.manifestUrl;
 										}
 
-										QueueContentProtection(period, iAdaptationSet, (AampMediaType)i);
+										QueueContentProtection(period, iAdaptationSet, mediaType);
 
 										fragmentDescriptor->Bandwidth = representation->GetBandwidth();
 
@@ -9670,7 +9716,7 @@ bool StreamAbstractionAAMP_MPD::GetEncryptedHeaders(std::map<int, std::string>& 
 										 FragmentDescriptor *fragmentDescriptorCMCD(fragmentDescriptor);
 										ConstructFragmentURL(fragmentUrl,fragmentDescriptorCMCD , std::move(initialization), aamp->mConfig);
 
-										mappedHeaders[i] = std::move(fragmentUrl);
+										mappedHeaders[mediaType] = std::move(fragmentUrl);
 
 										SAFE_DELETE(fragmentDescriptor);
 										ret = true;
@@ -9743,7 +9789,7 @@ bool StreamAbstractionAAMP_MPD::ExtractAndAddSubtitleMediaHeader()
 								auto subtitleHeader = std::make_shared<AampStreamSinkManager::MediaHeader>();
 
 								fragmentDescriptor->bUseMatchingBaseUrl = ISCONFIGSET(eAAMPConfig_MatchBaseUrl);
-								fragmentDescriptor->manifestUrl = mMediaStreamContext[eMEDIATYPE_VIDEO]->fragmentDescriptor.manifestUrl;
+								fragmentDescriptor->manifestUrl = PrimaryMediaStreamContext()->fragmentDescriptor.manifestUrl;
 								fragmentDescriptor->Bandwidth = representation->GetBandwidth();
 								fragmentDescriptor->ClearMatchingBaseUrl();
 								fragmentDescriptor->AppendMatchingBaseUrl(&mpd->GetBaseUrls());
@@ -10200,7 +10246,7 @@ bool StreamAbstractionAAMP_MPD::SelectSourceOrAdPeriod(bool &periodChanged, bool
 				// If not: playing from aamp tsb, or paused on live before entering tsb
 				// Then wait for ad discontinuity to be processed by stream injection before continuing
 				if (aamp->GetIsPeriodChangeMarked() &&
-					!mMediaStreamContext[eMEDIATYPE_VIDEO]->IsLocalTSBInjection() &&
+					!PrimaryMediaStreamContext()->IsLocalTSBInjection() &&
 					!(aamp->IsLocalAAMPTsb() && aamp->mSinkPaused.load()))
 				{
 					aamp->WaitForDiscontinuityProcessToComplete();
@@ -10215,7 +10261,7 @@ bool StreamAbstractionAAMP_MPD::SelectSourceOrAdPeriod(bool &periodChanged, bool
 					mPrevAdaptationSetCount = adaptationSetCount;
 					periodChanged = true;
 					if ((mPlayRate == AAMP_NORMAL_PLAY_RATE) &&
-						!mMediaStreamContext[eMEDIATYPE_VIDEO]->IsLocalTSBInjection() &&
+						!PrimaryMediaStreamContext()->IsLocalTSBInjection() &&
 						!(aamp->IsLocalAAMPTsb() && aamp->mSinkPaused.load()))
 					{
 						aamp->SetIsPeriodChangeMarked(true);
@@ -10245,9 +10291,9 @@ bool StreamAbstractionAAMP_MPD::SelectSourceOrAdPeriod(bool &periodChanged, bool
 				}
 				else
 				{
-					for (int i = 0; i < mNumberOfTracks; i++)
+					for (const AampMediaType mediaType : mActiveTracks.Load())
 					{
-						mMediaStreamContext[i]->enabled = false;
+						mMediaStreamContext[mediaType]->enabled = false;
 					}
 					AAMPLOG_WARN("Period ID not changed from \'%s\' to \'%s\',since period is empty [BasePeriodId=\'%s\'] mIterPeriodIndex[%d] mUpperBoundaryPeriod[%d]", currentPeriodId.c_str(), mCurrentPeriod->GetId().c_str(), mBasePeriodId.c_str(), mIterPeriodIndex, mMPDParseHelper->mUpperBoundaryPeriod);
 					if (mIsLiveManifest && (mIterPeriodIndex > mMPDParseHelper->mUpperBoundaryPeriod) && aamp->DownloadsAreEnabled())
@@ -10270,11 +10316,11 @@ bool StreamAbstractionAAMP_MPD::SelectSourceOrAdPeriod(bool &periodChanged, bool
 				}
 
 				// We are moving to new period so reset the lastsegment time
-				for (int i = 0; i < mNumberOfTracks; i++)
+				for (const AampMediaType mediaType : mActiveTracks.Load())
 				{
-					mMediaStreamContext[i]->lastSegmentTime = 0;
-					mMediaStreamContext[i]->lastSegmentDuration = 0;
-					mMediaStreamContext[i]->lastSegmentNumber = 0; // looks like change in period may happen now. hence reset lastSegmentNumber
+					mMediaStreamContext[mediaType]->lastSegmentTime = 0;
+					mMediaStreamContext[mediaType]->lastSegmentDuration = 0;
+					mMediaStreamContext[mediaType]->lastSegmentNumber = 0; // looks like change in period may happen now. hence reset lastSegmentNumber
 					prevTimeScale = 0;
 				}
 			}
@@ -10286,12 +10332,12 @@ bool StreamAbstractionAAMP_MPD::SelectSourceOrAdPeriod(bool &periodChanged, bool
 			}
 			else
 			{
-				for (int i = 0; i < mNumberOfTracks; i++)
+				for (const AampMediaType mediaType : mActiveTracks.Load())
 				{
-					if (mMediaStreamContext[i]->adaptationSetId != adaptationSets.at(mMediaStreamContext[i]->adaptationSetIdx)->GetId())
+					if (mMediaStreamContext[mediaType]->adaptationSetId != adaptationSets.at(mMediaStreamContext[mediaType]->adaptationSetIdx)->GetId())
 					{
 						// StreamSelection() re-picks index and ID together; the stale ID is deliberately not kept.
-						AAMPLOG_WARN("AdaptationSet index changed; updating stream selection, track = %d", i);
+						AAMPLOG_WARN("AdaptationSet index changed; updating stream selection, track = %d", static_cast<int>(mediaType));
 						requireStreamSelection = true;
 					}
 				}
@@ -10436,10 +10482,10 @@ void StreamAbstractionAAMP_MPD::DetectDiscontinuityAndFetchInit(bool periodChang
 	bool discontinuity = false;
 
 	/*Discontinuity handling on period change*/
-	if (periodChanged && ISCONFIGSET(eAAMPConfig_MPDDiscontinuityHandling) && mMediaStreamContext[eMEDIATYPE_VIDEO]->enabled &&
+	if (periodChanged && ISCONFIGSET(eAAMPConfig_MPDDiscontinuityHandling) && PrimaryMediaStreamContext()->enabled &&
 		(ISCONFIGSET(eAAMPConfig_MPDDiscontinuityHandlingCdvr) || (!aamp->IsInProgressCDVR())))
 	{
-		MediaStreamContext *pMediaStreamContext = mMediaStreamContext[eMEDIATYPE_VIDEO].get();
+		MediaStreamContext *pMediaStreamContext = PrimaryMediaStreamContext();
 		SegmentTemplates segmentTemplates(pMediaStreamContext->representation->GetSegmentTemplate(),
 										pMediaStreamContext->adaptationSet->GetSegmentTemplate());
 		bool ignoreDiscontinuity = false;
@@ -10457,7 +10503,7 @@ void StreamAbstractionAAMP_MPD::DetectDiscontinuityAndFetchInit(bool periodChang
 		{
 			if (segmentTemplates.HasSegmentTemplate())
 			{
-				// Trying to maintain parity with GetFirstSegmentStartTime() logic, and get video start time
+				// Trying to maintain parity with GetFirstSegmentStartTime() logic, and get primary track start time
 				uint64_t segmentStartTime = 0;
 				bool usingPTO = false;
 				const ISegmentTimeline *segmentTimeline = segmentTemplates.GetSegmentTimeline();
@@ -10621,7 +10667,7 @@ void StreamAbstractionAAMP_MPD::FetcherLoop()
 	bool resetIterator = true;
 	bool mpdChanged = false;
 
-	MediaStreamContext *playlistDownloaderContext = mMediaStreamContext[eMEDIATYPE_VIDEO].get();
+	MediaStreamContext *playlistDownloaderContext = PrimaryMediaStreamContext();
 
 	IPeriod *currPeriod = mCurrentPeriod;
 	if (currPeriod == NULL)
@@ -10786,7 +10832,7 @@ void StreamAbstractionAAMP_MPD::FetcherLoop()
 				}
 			}
 
-			uint64_t nextSegmentTime = mMediaStreamContext[eMEDIATYPE_VIDEO]->fragmentDescriptor.Time;
+			uint64_t nextSegmentTime = PrimaryMediaStreamContext()->fragmentDescriptor.Time;
 			/*
 			 * Index selected period from ad or source content
 			 */
@@ -10853,28 +10899,28 @@ void StreamAbstractionAAMP_MPD::FetcherLoop()
 					SwitchSubtitleTrack(true);
 					mMediaStreamContext[eTRACK_SUBTITLE]->refreshSubtitles = false;
 				}
-				for (int trackIdx = (mNumberOfTracks - 1); trackIdx >= 0; trackIdx--)
+				for (const AampMediaType mediaType : mActiveTracks.Load().Reversed())
 				{
-					auto timeBasedBuffer = mMediaStreamContext[trackIdx]->GetTimeBasedBufferManager();
+					auto timeBasedBuffer = mMediaStreamContext[mediaType]->GetTimeBasedBufferManager();
 					// For live stream in ad break, avoid fetching next segment if current fragment time is exceeding the live edge
 					// This is to avoid unnecessary fetch and also to avoid fetching segments which are not expected to be played
 					const bool exceedsLiveEdge = mCdaiObject &&
 							mIsLiveManifest &&
 							(AdState::IN_ADBREAK_AD_PLAYING == mCdaiObject->mAdState) &&
-							(mMediaStreamContext[trackIdx]->fragmentTime >= aamp->mAbsoluteEndPosition);
+							(mMediaStreamContext[mediaType]->fragmentTime >= aamp->mAbsoluteEndPosition);
 
-						if (!mMediaStreamContext[trackIdx]->eos && timeBasedBuffer && !timeBasedBuffer->IsFull() && !exceedsLiveEdge)
+						if (!mMediaStreamContext[mediaType]->eos && timeBasedBuffer && !timeBasedBuffer->IsFull() && !exceedsLiveEdge)
 						{
-							AdvanceTrack(trackIdx, trickPlay, delta);
+							AdvanceTrack(mediaType, trickPlay, delta);
 						}
 						else
 						{
 							if (exceedsLiveEdge)
 							{
 								AAMPLOG_TRACE("Download skipped for trackIdx %d, eos %d, isFull %d, exceedsLiveEdge %d, fragmentTime %f, absoluteEndPos %f",
-										trackIdx, mMediaStreamContext[trackIdx]->eos,
+										static_cast<int>(mediaType), mMediaStreamContext[mediaType]->eos,
 										timeBasedBuffer ? timeBasedBuffer->IsFull() : -1,
-										exceedsLiveEdge, mMediaStreamContext[trackIdx]->fragmentTime,
+										exceedsLiveEdge, mMediaStreamContext[mediaType]->fragmentTime,
 										aamp->mAbsoluteEndPosition);
 							}
 						}
@@ -11170,24 +11216,60 @@ bool StreamAbstractionAAMP_MPD::AdvanceTsbFetch(int trackIdx, bool trickPlay, do
 			{
 				timeoutMs = MAX_WAIT_TIMEOUT_MS;
 			}
-			isAllowNextFrag = pMediaStreamContext->WaitForCachedFragmentInjected(timeoutMs);
+			isAllowNextFrag = pMediaStreamContext->WaitForCachedFragmentInjected(timeoutMs, &abortTsbReader);
 		}
 	}
 
 	if (isAllowNextFrag && tsbReader)
 	{
+			bool waitForInitFragmentSpace = false;
 			// profile not changed and not at EOS
 			if(!pMediaStreamContext->profileChanged && tsbReader->TrackEnabled() && !tsbReader->IsEos())
 			{
-				fragmentCached = tsbSessionManager->PushNextTsbFragment(pMediaStreamContext, activeCacheSize - pMediaStreamContext->numberOfFragmentsCached);
+				const int numFreeFragments = activeCacheSize - pMediaStreamContext->numberOfFragmentsCached;
+				fragmentCached = tsbSessionManager->PushNextTsbFragment(pMediaStreamContext, numFreeFragments);
 				AAMPLOG_TRACE("[%s] Fragment %s", GetMediaTypeName((AampMediaType)trackIdx), fragmentCached ? "cached" : "not cached");
+				// A fragment that brings a new init fragment needs more than one free slot. Wait for the injector to
+				// free one, rather than letting the TsbReader take the failure for the end of the TSB and wait for new content.
+				waitForInitFragmentSpace = !fragmentCached && (eMEDIATYPE_VIDEO == mediaType) &&
+					(numFreeFragments > 0) && (numFreeFragments < TSB_FRAGMENTS_NEEDED_WITH_INIT) &&
+					(activeCacheSize >= TSB_FRAGMENTS_NEEDED_WITH_INIT);
 			}
-			if(pMediaStreamContext->numberOfFragmentsCached != activeCacheSize && bCacheFullState)
+			if (waitForInitFragmentSpace)
+			{
+				AAMPLOG_TRACE("[%s] Waiting for cache space for init and media fragment", GetMediaTypeName(mediaType));
+				(void)pMediaStreamContext->WaitForCachedFragmentInjected(MAX_WAIT_TIMEOUT_MS, &abortTsbReader, TSB_FRAGMENTS_NEEDED_WITH_INIT);
+			}
+			else if(pMediaStreamContext->numberOfFragmentsCached != activeCacheSize && bCacheFullState)
 			{
 				bCacheFullState = false;
 			}
 	}
 	return fragmentCached;
+}
+
+/**
+ * @brief Sleep in the TsbReader, returning early when the reader is aborted
+ */
+void StreamAbstractionAAMP_MPD::TsbReaderSleep(int timeMs)
+{
+	if (aamp->DownloadsAreEnabled())
+	{
+		std::unique_lock<std::mutex> lock(mTsbReaderAbortMutex);
+		(void)mTsbReaderAbortCond.wait_for(lock, std::chrono::milliseconds(timeMs), [this] { return abortTsbReader.load(); });
+	}
+}
+
+/**
+ * @brief Ask the TsbReader to exit and wake it up if it is sleeping
+ */
+void StreamAbstractionAAMP_MPD::AbortTsbReader()
+{
+	{
+		std::lock_guard<std::mutex> lock(mTsbReaderAbortMutex);
+		abortTsbReader = true;
+	}
+	mTsbReaderAbortCond.notify_all();
 }
 
 /**
@@ -11203,6 +11285,8 @@ void StreamAbstractionAAMP_MPD::TsbReader()
 	//int direction = 1;
 	double delta = 0;
 	//bool adStateChanged = false;
+	// Read the first trickplay fragments back to back, so the sink has the frames it needs to start presenting sooner
+	int unpacedReads = trickPlay ? TSB_READER_TRICKPLAY_STARTUP_BURST : 0;
 
 	AAMPLOG_MIL("aamp: ready to read fragments");
 	/*
@@ -11218,13 +11302,19 @@ void StreamAbstractionAAMP_MPD::TsbReader()
 		{
 			while (!exitLoop)
 			{
-				bool segmentFound {false};
-				for (int trackIdx = (mNumberOfTracks - 1); trackIdx >= 0; trackIdx--)
+				if(abortTsbReader)
 				{
-					cacheFullStatus[trackIdx] = true;
-					if (!tsbSessionManager->GetTsbReader((AampMediaType) trackIdx)->IsEos())
+					AAMPLOG_INFO("Exit TsbReader due to abort");
+					exitLoop = true;
+					break;
+				}
+				bool segmentFound {false};
+				for (const AampMediaType mediaType : mActiveTracks.Load().Reversed())
+				{
+					cacheFullStatus[mediaType] = true;
+					if (!tsbSessionManager->GetTsbReader(mediaType)->IsEos())
 					{
-						bool trackSegmentFound = AdvanceTsbFetch(trackIdx, trickPlay, delta, waitForFreeFrag, cacheFullStatus[trackIdx]);
+						bool trackSegmentFound = AdvanceTsbFetch(mediaType, trickPlay, delta, waitForFreeFrag, cacheFullStatus[mediaType]);
 						segmentFound = segmentFound || trackSegmentFound;
 					}
 				}
@@ -11262,19 +11352,26 @@ void StreamAbstractionAAMP_MPD::TsbReader()
 						break;
 					}
 					AAMPLOG_INFO("EOS detected (video=%d, audio=%d) - Wait for next fragment", vEOS, aEOS);
-					aamp->interruptibleMsSleep(500);
+					TsbReaderSleep(500);
 				}
 				if(cacheFullStatus[eMEDIATYPE_VIDEO] || (vEOS && !aEOS))
 				{
 					int trackIdx = (vEOS && !aEOS) ? eMEDIATYPE_AUDIO : eMEDIATYPE_VIDEO;
 					// play cache is full , wait until cache is available to inject next, max wait of MAX_WAIT_TIMEOUT_MS
-					(void)mMediaStreamContext[trackIdx]->WaitForCachedFragmentInjected(MAX_WAIT_TIMEOUT_MS);
+					(void)mMediaStreamContext[trackIdx]->WaitForCachedFragmentInjected(MAX_WAIT_TIMEOUT_MS, &abortTsbReader);
 				}
 				else
 				{
 					if (segmentFound)
 					{
-						aamp->interruptibleMsSleep(50);				//To Avoid tight loop adding a small delay
+						if (unpacedReads > 0)
+						{
+							unpacedReads--;
+						}
+						else
+						{
+							TsbReaderSleep(50);				//To Avoid tight loop adding a small delay
+						}
 					}
 					// AAMP could reach the end of the TSB only when doing FF (rate > AAMP_NORMAL_PLAY_RATE)
 					else if (aamp->rate > AAMP_NORMAL_PLAY_RATE)
@@ -11379,13 +11476,13 @@ AAMPStatusType StreamAbstractionAAMP_MPD::UpdateMPD(bool init)
 		{
 			if(tmpManifestDnldRespPtr->mMPDInstance != mManifestDnldRespPtr->mMPDInstance)
 			{
-				// Drain before taking the video track mutex to keep it free during the ad download; GetMPDFromManifest waits again for any later fulfilment.
+				// Drain before taking the primary track mutex to keep it free during the ad download; GetMPDFromManifest waits again for any later fulfilment.
 				if (ISCONFIGSET(eAAMPConfig_EnableClientDai) && mCdaiObject)
 				{
 					mCdaiObject->WaitForAdFulfilmentIdle();
 				}
-				// Acquire lock to update current period to sync with ABR changes on video track
-				std::lock_guard<std::recursive_mutex> lock(mMediaStreamContext[eMEDIATYPE_VIDEO]->mMediaStreamContextMutex);
+				// Exclude ABR profile changes while updating the current period.
+				auto lock = LockAbrMediaStreamContext();
 				mManifestDnldRespPtr = std::move(tmpManifestDnldRespPtr);
 				ret = GetMPDFromManifest(mManifestDnldRespPtr , false);
 				// if no parse error
@@ -11394,6 +11491,12 @@ AAMPStatusType StreamAbstractionAAMP_MPD::UpdateMPD(bool init)
 					AAMPLOG_INFO("Got Manifest Updated . Continue with Fetcherloop");
 					// mCurrentPeriodIdx, mNumberOfPeriods based on mBasePeriodId
 					ret = IndexNewMPDDocument();
+					// A live to static transition (e.g. a finished recording) can enable VOD iframe synthesis
+					// without a change of period or adaptation sets, so StreamSelection() is not rerun
+					if ((ret == AAMPStatusType::eAAMPSTATUS_OK) && mUpdateManifestState)
+					{
+						UpdateTrickplaySupport(mCurrentPeriod, true);
+					}
 				}
 			}
 		}
@@ -11648,15 +11751,15 @@ void StreamAbstractionAAMP_MPD::StartFromOtherThanAampLocalTsb(void)
 
 	if(aamp->IsPlayEnabled())
 	{
-		for (int i = 0; i < mNumberOfTracks; i++)
+		for (const AampMediaType mediaType : mActiveTracks.Load())
 		{
-			aamp->ResumeTrackInjection((AampMediaType) i);
+			aamp->ResumeTrackInjection(mediaType);
 			// TODO: This could be moved to StartInjectLoop, but due to lack of testing will keep it here for now
-			if(mMediaStreamContext[i]->playContext)
+			if(mMediaStreamContext[mediaType]->playContext)
 			{
-				mMediaStreamContext[i]->playContext->reset();
+				mMediaStreamContext[mediaType]->playContext->reset();
 			}
-			mMediaStreamContext[i]->StartInjectLoop();
+			mMediaStreamContext[mediaType]->StartInjectLoop();
 		}
 	}
 }
@@ -11666,43 +11769,46 @@ void StreamAbstractionAAMP_MPD::StartFromAampLocalTsb(void)
 	aamp->ResetTrackDiscontinuityIgnoredStatus();
 	aamp->UnblockWaitForDiscontinuityProcessToComplete();
 	mTrackState = eDISCONTINUITY_FREE;
-	for (int i = 0; i < mNumberOfTracks; i++)
+	for (const AampMediaType mediaType : mActiveTracks.Load())
 	{
 		// Flush fragments cached during Live SLD
-		mMediaStreamContext[i]->FlushFetchedFragments();
+		mMediaStreamContext[mediaType]->FlushFetchedFragments();
 
 		// Flush fragments from mCachedFragment
-		mMediaStreamContext[i]->FlushFragments();
+		mMediaStreamContext[mediaType]->FlushFragments();
 
 		// For seek to live, we will employ chunk cache and hence size has to be increased to max
 		// For other tune types, we don't need chunks so revert to max cache fragment size
 
 		if ((mTuneType == eTUNETYPE_SEEKTOLIVE) && (aamp->GetLLDashChunkMode()))
 		{
-			mMediaStreamContext[i]->SetCachedFragmentSize(static_cast<size_t>(mMediaStreamContext[i]->maxLLDCachedFragmentsPerTrack));
+			mMediaStreamContext[mediaType]->SetCachedFragmentSize(static_cast<size_t>(mMediaStreamContext[mediaType]->maxLLDCachedFragmentsPerTrack));
 		}
 		else
 		{
-			mMediaStreamContext[i]->SetCachedFragmentSize(static_cast<size_t>(GETCONFIGVALUE(eAAMPConfig_MaxFragmentCached)));
+			mMediaStreamContext[mediaType]->SetCachedFragmentSize(static_cast<size_t>(GETCONFIGVALUE(eAAMPConfig_MaxFragmentCached)));
 		}
 
-		mMediaStreamContext[i]->eosReached = false;
+		mMediaStreamContext[mediaType]->eosReached = false;
 		if(aamp->IsPlayEnabled())
 		{
-			aamp->ResumeTrackInjection((AampMediaType) i);
+			aamp->ResumeTrackInjection(mediaType);
 			// TODO: This could be moved to StartInjectLoop, but due to lack of testing will keep it here for now
-			if(mMediaStreamContext[i]->playContext)
+			if(mMediaStreamContext[mediaType]->playContext)
 			{
-				mMediaStreamContext[i]->playContext->reset();
+				mMediaStreamContext[mediaType]->playContext->reset();
 			}
-			mMediaStreamContext[i]->StartInjectLoop(); ///TBD
+			mMediaStreamContext[mediaType]->StartInjectLoop(); ///TBD
 		}
 	}
 	try
 	{
-		abortTsbReader = false;
 		if (!tsbReaderThreadID.joinable())
 		{
+			{
+				std::lock_guard<std::mutex> lock(mTsbReaderAbortMutex);
+				abortTsbReader = false;
+			}
 			tsbReaderThreadID = std::thread(&StreamAbstractionAAMP_MPD::TsbReader, this);
 			AAMPLOG_INFO("Thread created for TsbReader [%zx]", GetPrintableThreadID(tsbReaderThreadID));
 		}
@@ -11751,9 +11857,15 @@ void StreamAbstractionAAMP_MPD::Stop(bool clearChannelData)
 	ReassessAndResumeAudioTrack(true);
 	AbortWaitForAudioTrackCatchup(false);
 	// Change order of stopping threads. Collector thread has to be stopped at the earliest
-	// There is a chance fragment collector is processing StreamSelection() which can change the mNumberOfTracks
+	// There is a chance fragment collector is processing StreamSelection() which can change mActiveTracks
 	// and Enabled() status of MediaTrack momentarily.
 	// Call AbortWaitForCachedAndFreeFragment() to unblock collector thread from WaitForFreeFragmentAvailable
+	if (tsbReaderThreadID.joinable())
+	{
+		// Before the track waits are aborted below: the TsbReader checks this flag together with its cache waits,
+		// so it exits instead of starting another wait that nothing would release
+		AbortTsbReader();
+	}
 	for (int iTrack = 0; iTrack < mMaxTracks; iTrack++)
 	{
 		MediaStreamContext *track = mMediaStreamContext[iTrack].get();
@@ -11795,7 +11907,6 @@ void StreamAbstractionAAMP_MPD::Stop(bool clearChannelData)
 	if(tsbReaderThreadID.joinable())
 	{
 		AAMPLOG_INFO("Abort TsbReader");
-		abortTsbReader = true;
 		// Unblock TsbReader if it is waiting for new video TSB content
 		if (AampTSBSessionManager *tsbMgr = aamp->GetTSBSessionManager())
 		{
@@ -11905,23 +12016,24 @@ void StreamAbstractionAAMP_MPD::GetStreamFormat(StreamOutputFormat &primaryOutpu
 		videoFormat = GetMp4DemuxVideoFormatForCodec(videoCodec.c_str());
 		audioFormat = GetMp4DemuxAudioFormatForCodec(audioCodec.c_str());
 
-		// Audio-only manifests can expose the selected stream on the primary slot.
-		// If audio codec is absent on AUDIO slot, derive it from primary codec.
+		// Audio-only content is carried in the video slot.
+		// If audio codec is absent on AUDIO slot, derive it from the video slot codec.
 		if (audioCodec.empty() && !videoCodec.empty() && audioFormat == FORMAT_UNKNOWN)
 		{
-			const StreamOutputFormat primaryAsAudioFormat = GetMp4DemuxAudioFormatForCodec(videoCodec.c_str());
-			if (primaryAsAudioFormat != FORMAT_UNKNOWN)
+			const StreamOutputFormat videoSlotAsAudioFormat = GetMp4DemuxAudioFormatForCodec(videoCodec.c_str());
+			if (videoSlotAsAudioFormat != FORMAT_UNKNOWN)
 			{
-				audioFormat = primaryAsAudioFormat;
-				AAMPLOG_INFO("Audio-only fallback: derived audioFormat %d from primary codec '%s'", audioFormat, videoCodec.c_str());
+				audioFormat = videoSlotAsAudioFormat;
+				AAMPLOG_INFO("Audio-only fallback: derived audioFormat %d from video slot codec '%s'", audioFormat, videoCodec.c_str());
 				if (videoFormat == FORMAT_UNKNOWN)
 				{
-					videoFormat = primaryAsAudioFormat;
-					AAMPLOG_INFO("Audio-only MPD: remapped primary output format to audio format %d", videoFormat);
+					videoFormat = videoSlotAsAudioFormat;
+					AAMPLOG_INFO("Audio-only MPD: remapped video slot output format to audio format %d", videoFormat);
 				}
 			}
 		}
 	}
+	// primaryOutputFormat configures the video sink, so it follows the video slot
 	if(mMediaStreamContext[eMEDIATYPE_VIDEO] && mMediaStreamContext[eMEDIATYPE_VIDEO]->enabled )
 	{
 		primaryOutputFormat = videoFormat;
@@ -12002,13 +12114,41 @@ MediaTrack* StreamAbstractionAAMP_MPD::GetMediaTrack(TrackType type)
 	return mMediaStreamContext[type].get();
 }
 
+TrackType StreamAbstractionAAMP_MPD::GetPrimaryTrackType() const
+{
+	// Audio-only content is carried in the video slot (see StreamSelection)
+	return eTRACK_VIDEO;
+}
+
+AampMediaType StreamAbstractionAAMP_MPD::PrimaryMediaType() const
+{
+	// TrackType and AampMediaType share their first values, as GetMediaTrack() relies on
+	return static_cast<AampMediaType>(GetPrimaryTrackType());
+}
+
+MediaStreamContext *StreamAbstractionAAMP_MPD::PrimaryMediaStreamContext() const
+{
+	return mMediaStreamContext[PrimaryMediaType()].get();
+}
+
+std::unique_lock<std::recursive_mutex> StreamAbstractionAAMP_MPD::LockAbrMediaStreamContext()
+{
+	std::unique_lock<std::recursive_mutex> lock;
+	MediaStreamContext *abrContext = PrimaryMediaStreamContext();
+	if (abrContext)
+	{
+		lock = std::unique_lock<std::recursive_mutex>(abrContext->mMediaStreamContextMutex);
+	}
+	return lock;
+}
+
 double StreamAbstractionAAMP_MPD::GetBufferedDuration()
 {
-	MediaTrack *video = GetMediaTrack(eTRACK_VIDEO);
+	MediaTrack *primary = GetMediaTrack(GetPrimaryTrackType());
 	double retval = -1.0;
-	if (video && video->enabled)
+	if (primary && primary->enabled)
 	{
-		retval = video->GetBufferedDuration();
+		retval = primary->GetBufferedDuration();
 	}
 	return retval;
 }
@@ -12145,14 +12285,14 @@ double StreamAbstractionAAMP_MPD::GetFirstPTS()
 
 	if (tsbSessionManager)
 	{
-		MediaTrack *video = GetMediaTrack(eTRACK_VIDEO);
-		if (!video)
+		MediaTrack *primary = GetMediaTrack(GetPrimaryTrackType());
+		if (!primary)
 		{
-			AAMPLOG_WARN("Video track unavailable, cannot determine if local tsb injection");
+			AAMPLOG_WARN("Primary track unavailable, cannot determine if local tsb injection");
 		}
-		else if (video->IsLocalTSBInjection())
+		else if (primary->IsLocalTSBInjection())
 		{
-			reader = tsbSessionManager->GetTsbReader(eMEDIATYPE_VIDEO);
+			reader = tsbSessionManager->GetTsbReader(PrimaryMediaType());
 		}
 		else
 		{
@@ -12208,8 +12348,8 @@ double StreamAbstractionAAMP_MPD::GetStartTimeOfFirstPTS()
 {
 	AampTSBSessionManager* tsbSessionManager = aamp->GetTSBSessionManager();
 	double startTime = mStartTimeOfFirstPTS;
-	MediaTrack *video = GetMediaTrack(eTRACK_VIDEO);
-	if (tsbSessionManager && video && video->IsLocalTSBInjection())
+	MediaTrack *primary = GetMediaTrack(GetPrimaryTrackType());
+	if (tsbSessionManager && primary && primary->IsLocalTSBInjection())
 	{
 		startTime = 0;
 	}
@@ -12721,12 +12861,12 @@ void StreamAbstractionAAMP_MPD::StartInjection(void)
 	mTrackState = eDISCONTINUITY_FREE;
 
 	SendMediaHeaders();
-	for (int iTrack = 0; iTrack < mNumberOfTracks; iTrack++)
+	for (const AampMediaType mediaType : mActiveTracks.Load())
 	{
-		MediaStreamContext *track = mMediaStreamContext[iTrack].get();
+		MediaStreamContext *track = mMediaStreamContext[mediaType].get();
 		if(track && track->Enabled())
 		{
-			aamp->ResumeTrackInjection((AampMediaType) iTrack);
+			aamp->ResumeTrackInjection(mediaType);
 			// TODO: This could be moved to StartInjectLoop, but due to lack of testing will keep it here for now
 			if(track->playContext)
 			{
@@ -13399,9 +13539,9 @@ bool StreamAbstractionAAMP_MPD::onAdEvent(AdEvent evt, double &adOffset)
 			{
 				mCurrentPeriod = adNode.mpd->GetPeriods().at(0);
 				/* TODO: Fix redundancy from UpdateTrackInfo */
-				for (int i = 0; i < mNumberOfTracks; i++)
+				for (const AampMediaType mediaType : mActiveTracks.Load())
 				{
-					mMediaStreamContext[i]->fragmentDescriptor.manifestUrl = adNode.url.c_str();
+					mMediaStreamContext[mediaType]->fragmentDescriptor.manifestUrl = adNode.url.c_str();
 				}
 
 				placementEvt2Send = AAMP_EVENT_AD_PLACEMENT_START;
@@ -15025,17 +15165,17 @@ uint32_t StreamAbstractionAAMP_MPD::GetSegmentRepeatCount(MediaStreamContext *pM
 
 /**
 * @fn SetSubtitleTrackOffset
-* @brief Function to calculate the start time offset between subtitle and video tracks
+* @brief Function to calculate the start time offset between subtitle and primary tracks
 */
 void StreamAbstractionAAMP_MPD::SetSubtitleTrackOffset()
 {
-	double videoSegmentStartTime = mMPDParseHelper->GetFirstSegmentScaledStartTime(mCurrentPeriod, eMEDIATYPE_VIDEO);
+	double primarySegmentStartTime = mMPDParseHelper->GetFirstSegmentScaledStartTime(mCurrentPeriod, PrimaryMediaType());
 	double subtitleSegmentStartTime = mMPDParseHelper->GetFirstSegmentScaledStartTime(mCurrentPeriod, eMEDIATYPE_SUBTITLE);
 
-	if (videoSegmentStartTime != -1 && subtitleSegmentStartTime != -1)
+	if (primarySegmentStartTime != -1 && subtitleSegmentStartTime != -1)
 	{
-		AAMPLOG_INFO("Calculating offset, videoSegmentStartTime=%lf, subtitleSegmentStartTime=%lf", videoSegmentStartTime, subtitleSegmentStartTime);
-		double offsetInSecs = subtitleSegmentStartTime - videoSegmentStartTime;
+		AAMPLOG_INFO("Calculating offset, primarySegmentStartTime=%lf, subtitleSegmentStartTime=%lf", primarySegmentStartTime, subtitleSegmentStartTime);
+		double offsetInSecs = subtitleSegmentStartTime - primarySegmentStartTime;
 		if (mMediaStreamContext[eMEDIATYPE_SUBTITLE]->playContext)
 		{
 			mMediaStreamContext[eMEDIATYPE_SUBTITLE]->playContext->setTrackOffset(offsetInSecs);
@@ -15516,38 +15656,37 @@ bool StreamAbstractionAAMP_MPD::IsEmptyPeriod(int iPeriodIndex) const
 
 /**
  * @fn GetManifestUpdateCounter
- * @brief Returns the current manifest update counter from the video track.
+ * @brief Returns the current manifest update counter from the primary track.
  *        Callers should snapshot this before performing any check or download work
  *        that leads to WaitForManifestUpdate(sinceGeneration).
  */
 uint32_t StreamAbstractionAAMP_MPD::GetManifestUpdateCounter()
 {
-	MediaTrack *video = GetMediaTrack(eTRACK_VIDEO);
-	if (video)
+	MediaTrack *primary = GetMediaTrack(GetPrimaryTrackType());
+	if (primary)
 	{
-		return video->GetManifestUpdateCounter();
+		return primary->GetManifestUpdateCounter();
 	}
-	AAMPLOG_WARN("BUG! Video track is not available to get manifest update counter");
+	AAMPLOG_WARN("BUG! Primary track is not available to get manifest update counter");
 	return 0;
 }
 
 /**
  * @fn WaitForManifestUpdate
- * @brief Waits for the manifest update to complete by waiting on the video track's manifest update condition variable.
+ * @brief Waits for the manifest update to complete by waiting on the primary track's manifest update condition variable.
  */
 void StreamAbstractionAAMP_MPD::WaitForManifestUpdate()
 {
-	// Let's use video as the primary track for synchronizing manifest updates.
-	// Compared to HLS, there is only one fetcher thread for DASH for video, audio and subtitle tracks.
-	MediaTrack *video = GetMediaTrack(eTRACK_VIDEO);
-	if (video)
+	// Compared to HLS, there is only one fetcher thread for DASH for video, audio and subtitle tracks,
+	// so the primary track is used for synchronizing manifest updates.
+	MediaTrack *primary = GetMediaTrack(GetPrimaryTrackType());
+	if (primary)
 	{
-		video->WaitForManifestUpdate();
+		primary->WaitForManifestUpdate();
 	}
 	else
 	{
-		// Video should be always present. In case of audio-only playback, it's currently masked as a video track.
-		AAMPLOG_WARN("BUG! Video track is not available to wait for manifest update");
+		AAMPLOG_WARN("BUG! Primary track is not available to wait for manifest update");
 	}
 }
 
@@ -15560,31 +15699,30 @@ void StreamAbstractionAAMP_MPD::WaitForManifestUpdate()
  */
 void StreamAbstractionAAMP_MPD::WaitForManifestUpdate(uint32_t snapshotCounter)
 {
-	MediaTrack *video = GetMediaTrack(eTRACK_VIDEO);
-	if (video)
+	MediaTrack *primary = GetMediaTrack(GetPrimaryTrackType());
+	if (primary)
 	{
-		video->WaitForManifestUpdate(snapshotCounter);
+		primary->WaitForManifestUpdate(snapshotCounter);
 	}
 	else
 	{
-		AAMPLOG_WARN("BUG! Video track is not available to wait for manifest update");
+		AAMPLOG_WARN("BUG! Primary track is not available to wait for manifest update");
 	}
 }
 
 /**
  * @fn AbortWaitForManifestUpdate
- * @brief Aborts waiting for the manifest update by signaling the video track's manifest update condition variable.
+ * @brief Aborts waiting for the manifest update by signaling the primary track's manifest update condition variable.
  */
 void StreamAbstractionAAMP_MPD::AbortWaitForManifestUpdate()
 {
-	MediaTrack *video = GetMediaTrack(eTRACK_VIDEO);
-	if (video)
+	MediaTrack *primary = GetMediaTrack(GetPrimaryTrackType());
+	if (primary)
 	{
-		video->AbortWaitForManifestUpdate();
+		primary->AbortWaitForManifestUpdate();
 	}
 	else
 	{
-		// Video should be always present. In case of audio-only playback, it's currently masked as a video track.
-		AAMPLOG_WARN("BUG! Video track is not available to abort wait for manifest update");
+		AAMPLOG_WARN("BUG! Primary track is not available to abort wait for manifest update");
 	}
 }

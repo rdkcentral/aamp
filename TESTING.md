@@ -228,7 +228,7 @@ make coverage_report
 ## Instruction References
 
 **Critical**: Before writing tests, review:
-- [.github/instructions/testing.instructions.md](.github/instructions/testing.instructions.md) - L1 test structure and framework details
+- [.github/skills/aamp-l1-testing/SKILL.md](.github/skills/aamp-l1-testing/SKILL.md) - L1 test structure and framework details
 - [.github/instructions/cpp.instructions.md](.github/instructions/cpp.instructions.md) - C++ coding standards
 - [CONTRIBUTING.md](CONTRIBUTING.md) - Code review and PR standards
 
@@ -269,4 +269,4 @@ For performance-critical components:
 - [Architecture](ARCHITECTURE.md)
 - [Build Instructions](BUILD.md)
 - [Contributing Guide](CONTRIBUTING.md)
-- [Testing Instructions](.github/instructions/testing.instructions.md)
+- [Testing Instructions](.github/skills/aamp-l1-testing/SKILL.md)

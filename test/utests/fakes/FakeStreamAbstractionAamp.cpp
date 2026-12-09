@@ -218,6 +218,15 @@ void MediaTrack::OnSinkBufferFull()
 {
 }
 
+bool MediaTrack::CompleteInitialCachingIfTargetMet(int minInitialCacheSeconds)
+{
+	if (g_mockMediaTrack != nullptr)
+	{
+		return g_mockMediaTrack->CompleteInitialCachingIfTargetMet(minInitialCacheSeconds);
+	}
+	return false;
+}
+
 BufferHealthStatus MediaTrack::GetBufferStatus()
 {
 	return BUFFER_STATUS_GREEN;
@@ -260,6 +269,10 @@ void MediaTrack::FlushFragments()
 {
 }
 
+void MediaTrack::FlushFragmentsLocked()
+{
+}
+
 BitsPerSecond MediaTrack::GetCurrentBandWidth()
 {
 	return 0;
@@ -296,7 +309,8 @@ bool MediaTrack::isPlaylistDownloaderThreadStarted()
 	return true;
 }
 
-MediaTrack::MediaTrack(TrackType type, PrivateInstanceAAMP* aamp, const char* name) : name(name), aamp(aamp), type(type), abort(false), abortInject(false)
+MediaTrack::MediaTrack(TrackType type, PrivateInstanceAAMP* aamp, const char* name) :
+	name(name), type(type), aamp(aamp)
 {
 }
 
@@ -342,8 +356,10 @@ uint32_t MediaTrack::GetManifestUpdateCounter()
 	return 0;
 }
 
-bool MediaTrack::WaitForCachedFragmentInjected(int timeoutMs)
+bool MediaTrack::WaitForCachedFragmentInjected(int timeoutMs, const std::atomic<bool> *cancel, uint32_t minFreeFragments)
 {
+	(void)cancel;
+	(void)minFreeFragments;
 	return true;
 }
 bool MediaTrack::CheckForDiscontinuity(CachedFragment* cachedFragment, bool& fragmentDiscarded, bool& isDiscontinuity, bool &ret)
@@ -523,6 +539,10 @@ double StreamAbstractionAAMP::GetBufferValue(MediaTrack *track)
 }
 void MediaTrack::SetCachedFragmentSize(size_t size)
 {
+	if (size > 0 && size <= MAX_CACHED_FRAGMENTS_PER_TRACK)
+	{
+		mCachedFragmentSize = size;
+	}
 }
 void StreamAbstractionAAMP::UpdateStreamInfoBitrateData(int profileIndex, StreamInfo &cacheFragStreamInfo)
 {

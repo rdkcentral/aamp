@@ -26,6 +26,7 @@
 #include "priv_aamp.h"   
 #include "DrmHelper.h"
 #include <pthread.h>
+#include <type_traits>
 #include "downloader/AampCurlStore.h"
 #include "_base64.h"
 #include "ContentSecurityManager.h"
@@ -116,14 +117,29 @@ AampDRMLicenseManager::AampDRMLicenseManager(int maxDrmSessions, PrivateInstance
 		aampInstance(aamp), mDrmSessionManager(NULL), accessToken()
 {
     aampInstance = aamp; 
-	std::function<void(uint32_t,uint32_t,const std::string&)> waterMarkSessionUpdateCB = std::bind(&PrivateInstanceAAMP::SendWatermarkSessionUpdateEvent, aampInstance, std::placeholders::_1, std::placeholders::_2, std::placeholders::_3);
+	// Current middleware-player-interface reports UUID string session handles; older releases
+	// report numeric ones. A generic lambda converts to either callback type, so AAMP builds
+	// against both and always exposes the handle as a string.
+	auto waterMarkSessionUpdateCB = [aamp](const auto &sessionHandle, uint32_t status, const std::string &system)
+	{
+		if constexpr (std::is_arithmetic<std::decay_t<decltype(sessionHandle)>>::value)
+		{
+			aamp->SendWatermarkSessionUpdateEvent(std::to_string(sessionHandle), status, system);
+		}
+		else
+		{
+			aamp->SendWatermarkSessionUpdateEvent(sessionHandle, status, system);
+		}
+	};
     mDrmSessionManager = new DrmSessionManager(maxDrmSessions, aampInstance, std::move(waterMarkSessionUpdateCB), std::move(creator));
+	AAMPLOG_DEBUG("[SessionIdString] AAMP registered MPI watermark callback with string sessionHandle");
     registerCb(this, mDrmSessionManager);
     getConfigs(mDrmSessionManager, aampInstance);
     mLicenseDownloader = new AampCurlDownloader[mMaxDRMSessions];
     mLicensePrefetcher = new AampLicensePreFetcher(aampInstance);
     ContentSecurityManager::UseFireboltSDK(aampInstance->mConfig->IsConfigSet(eAAMPConfig_UseFireboltSDK));
     mLicensePrefetcher->Init();
+	mWatermarkWorker = std::thread(&AampDRMLicenseManager::WatermarkWorkerThread, this);
 }
 
 /**
@@ -131,6 +147,7 @@ AampDRMLicenseManager::AampDRMLicenseManager(int maxDrmSessions, PrivateInstance
  */
 AampDRMLicenseManager::~AampDRMLicenseManager()
 {
+	StopWatermarkWorker();
 	SAFE_DELETE(mLicensePrefetcher);
 	SAFE_DELETE(mDrmSessionManager);
 	releaseLicenseRenewalThreads();
@@ -1429,7 +1446,12 @@ void AampDRMLicenseManager::QueueProtectionEvent(std::shared_ptr<DrmHelper> drmH
  */
 void AampDRMLicenseManager::setPlaybackSpeedState(bool live, double currentLatency, bool livepoint , double liveOffsetMs,int speed, double positionMs, bool firstFrameSeen)
 {
-	mDrmSessionManager->setPlaybackSpeedState(live, currentLatency, livepoint, liveOffsetMs, speed, positionMs, firstFrameSeen);
+	if (!EnqueueWatermarkTask([this, live, currentLatency, livepoint, liveOffsetMs, speed, positionMs, firstFrameSeen]() {
+		mDrmSessionManager->setPlaybackSpeedState(live, currentLatency, livepoint, liveOffsetMs, speed, positionMs, firstFrameSeen);
+	}))
+	{
+		mDrmSessionManager->setPlaybackSpeedState(live, currentLatency, livepoint, liveOffsetMs, speed, positionMs, firstFrameSeen);
+	}
 }
 
 /**
@@ -1437,7 +1459,12 @@ void AampDRMLicenseManager::setPlaybackSpeedState(bool live, double currentLaten
  */
 void AampDRMLicenseManager::hideWatermarkOnDetach(void)
 {
-	mDrmSessionManager->hideWatermarkOnDetach( );
+	if (!EnqueueWatermarkTask([this]() {
+		mDrmSessionManager->hideWatermarkOnDetach();
+	}))
+	{
+		mDrmSessionManager->hideWatermarkOnDetach();
+	}
 }
 
 /**
@@ -1445,12 +1472,85 @@ void AampDRMLicenseManager::hideWatermarkOnDetach(void)
  */
 void AampDRMLicenseManager::setVideoMute(bool live, double currentLatency, bool livepoint , double liveOffsetMs,bool isVideoOnMute, double positionMs)
 {
-	mDrmSessionManager->setVideoMute(live, currentLatency, livepoint, liveOffsetMs,isVideoOnMute, positionMs);
+	if (!EnqueueWatermarkTask([this, live, currentLatency, livepoint, liveOffsetMs, isVideoOnMute, positionMs]() {
+		mDrmSessionManager->setVideoMute(live, currentLatency, livepoint, liveOffsetMs, isVideoOnMute, positionMs);
+	}))
+	{
+		mDrmSessionManager->setVideoMute(live, currentLatency, livepoint, liveOffsetMs, isVideoOnMute, positionMs);
+	}
 }
 
 void AampDRMLicenseManager::setVideoWindowSize(int width, int height)
 {
-	mDrmSessionManager->setVideoWindowSize(width, height);
+	if (!EnqueueWatermarkTask([this, width, height]() {
+		mDrmSessionManager->setVideoWindowSize(width, height);
+	}))
+	{
+		mDrmSessionManager->setVideoWindowSize(width, height);
+	}
+}
+
+/**
+ * @brief Queue and process watermarking state updates serially away from caller threads.
+ */
+bool AampDRMLicenseManager::EnqueueWatermarkTask(std::function<void()> task)
+{
+	{
+		std::lock_guard<std::mutex> lock(mWatermarkTaskMutex);
+		if (mWatermarkWorkerStopping)
+		{
+			return false;
+		}
+		mWatermarkTaskQueue.emplace_back(std::move(task));
+	}
+	mWatermarkTaskCondition.notify_one();
+	return true;
+}
+
+void AampDRMLicenseManager::WatermarkWorkerThread()
+{
+	for (;;)
+	{
+		std::function<void()> task;
+		{
+			std::unique_lock<std::mutex> lock(mWatermarkTaskMutex);
+			mWatermarkTaskCondition.wait(lock, [this]() {
+				return mWatermarkWorkerStopping || !mWatermarkTaskQueue.empty();
+			});
+			if (mWatermarkTaskQueue.empty())
+			{
+				if (mWatermarkWorkerStopping)
+				{
+					return;
+				}
+				continue;
+			}
+			task = std::move(mWatermarkTaskQueue.front());
+			mWatermarkTaskQueue.pop_front();
+		}
+
+		try
+		{
+			task();
+		}
+		catch (...)
+		{
+			MW_LOG_ERR("Watermark worker task threw an exception");
+		}
+	}
+}
+
+void AampDRMLicenseManager::StopWatermarkWorker()
+{
+	{
+		std::lock_guard<std::mutex> lock(mWatermarkTaskMutex);
+		mWatermarkWorkerStopping = true;
+	}
+	mWatermarkTaskCondition.notify_all();
+	if (mWatermarkWorker.joinable())
+	{
+		mWatermarkWorker.join();
+	}
 }
 
 /**
@@ -1473,19 +1573,36 @@ void AampDRMLicenseManager::UpdateMaxDRMSessions(int maxSessions)
  */
 void AampDRMLicenseManager::clearDrmSession(bool forceClearSession)
 {
-	mDrmSessionManager->clearDrmSession(forceClearSession);
-	for (int i = 0; i < mMaxDRMSessions; i++)
+	const bool cleanupPending =
+		mDrmSessionCleanupPending.exchange(false, std::memory_order_acq_rel);
+	// If a session cleanup is pending (from a previous error), clear all sessions.
+	// This is a full cleanup to recover from middleware errors, not just the specific session.
+	const bool clearAllSessions = forceClearSession || cleanupPending;
+
+	if (cleanupPending)
 	{
-		bool isFailedKeyEntries = mDrmSessionManager->getFailedKeyIdStatus(i);
-		if ((mDrmSessionManager->drmSessionContexts != NULL && (isFailedKeyEntries || forceClearSession)))
-		{
-			if (mDrmSessionManager->drmSessionContexts[i].drmSession != NULL)
-			{
-				AAMPLOG_INFO("Clearing Session %d, isFailedKeyEntries=%d, forceClearSession=%d", i, isFailedKeyEntries, forceClearSession);
-				mLicenseDownloader[i].Clear();
-			}
-		}
+		AAMPLOG_WARN("Clearing cached DRM sessions after middleware session error");
 	}
+
+	mDrmSessionManager->clearDrmSession(clearAllSessions);
+}
+
+/**
+ * @brief Schedule cached DRM sessions for cleanup during the next tune.
+ */
+bool AampDRMLicenseManager::scheduleDrmSessionCleanup(DrmSession* session)
+{
+	if (session == nullptr)
+	{
+		AAMPLOG_ERR("Cannot schedule DRM cleanup for a null session");
+		return false;
+	}
+
+	mDrmSessionCleanupPending.store(true, std::memory_order_release);
+	AAMPLOG_WARN(
+		"Scheduled cached DRM session cleanup after error from session %p",
+		static_cast<void*>(session));
+	return true;
 }
 
 /**
