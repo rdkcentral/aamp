@@ -1103,25 +1103,27 @@ void AampTSBSessionManager::UpdateProgress(double manifestDuration, double manif
 	}
 	// GetFirstFragmentPosition() returns 0 when the store has no video fragments yet (e.g. just after
 	// a TSB flush/recreate); skip the update then so culledSeconds keeps its previously-valid value.
-	if (GetTsbDataManager(eMEDIATYPE_VIDEO)->GetFirstFragmentPosition() > 0.0)
+	// Read the position once: the store can be evicted concurrently between two reads.
+	double firstFragmentPosition = GetTsbDataManager(eMEDIATYPE_VIDEO)->GetFirstFragmentPosition();
+	if (firstFragmentPosition > 0.0)
 	{
-		mAamp->culledSeconds = GetTsbDataManager(eMEDIATYPE_VIDEO)->GetFirstFragmentPosition();
-		LockReadMutex();
-		AAMPLOG_TRACE("LiveDownloader:: Manifest total duration:%lf, ManifestCulledSeconds:%lf", manifestDuration, manifestCulledSecondsFromStart);
-		mStoreEndPosition = mAamp->culledSeconds + GetTotalStoreDuration(eMEDIATYPE_VIDEO);
-		if (mAamp->mConfig->IsConfigSet(eAAMPConfig_ProgressLogging))
-		{
-			AAMPLOG_INFO("tsb pos: [%lf..[X]..%lf]", mAamp->culledSeconds, mAamp->mAbsoluteEndPosition);
-		}
-		UnlockReadMutex();
-		double duration = mAamp->mAbsoluteEndPosition -mAamp->culledSeconds;
-		AAMPLOG_TRACE("Updating duration: %lf", duration);
-		mAamp->UpdateDuration(duration);
+		mAamp->culledSeconds = firstFragmentPosition;
 	}
 	else
 	{
 		AAMPLOG_INFO("No video fragments in TSB yet");
 	}
+	LockReadMutex();
+	AAMPLOG_TRACE("LiveDownloader:: Manifest total duration:%lf, ManifestCulledSeconds:%lf", manifestDuration, manifestCulledSecondsFromStart);
+	mStoreEndPosition = mAamp->culledSeconds + GetTotalStoreDuration(eMEDIATYPE_VIDEO);
+	if (mAamp->mConfig->IsConfigSet(eAAMPConfig_ProgressLogging))
+	{
+		AAMPLOG_INFO("tsb pos: [%lf..[X]..%lf]", mAamp->culledSeconds, mAamp->mAbsoluteEndPosition);
+	}
+	UnlockReadMutex();
+	double duration = mAamp->mAbsoluteEndPosition -mAamp->culledSeconds;
+	AAMPLOG_TRACE("Updating duration: %lf", duration);
+	mAamp->UpdateDuration(duration);
 }
 
 /**

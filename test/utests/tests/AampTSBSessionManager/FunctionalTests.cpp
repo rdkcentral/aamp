@@ -359,30 +359,39 @@ TEST_F(FunctionalTests, UpdateProgress_SkipsCulledSecondsUpdate_WhenStoreEmpty)
 	EXPECT_DOUBLE_EQ(aamp->culledSeconds, PREVIOUS_CULLED_SECONDS);
 
 	// An init fragment followed by a video fragment now arrives.
-	std::shared_ptr<CachedFragment> cachedFragment = std::make_shared<CachedFragment>();
-	cachedFragment->fragment.assign(TEST_DATA.begin(), TEST_DATA.end());
-	cachedFragment->initFragment = true;
-	cachedFragment->type = eMEDIATYPE_INIT_VIDEO;
+	// Separate objects: EnqueueWrite() retains the shared fragment until the writer thread processes it.
+	std::shared_ptr<CachedFragment> initFragment = std::make_shared<CachedFragment>();
+	initFragment->fragment.assign(TEST_DATA.begin(), TEST_DATA.end());
+	initFragment->initFragment = true;
+	initFragment->type = eMEDIATYPE_INIT_VIDEO;
+
+	std::shared_ptr<CachedFragment> videoFragment = std::make_shared<CachedFragment>();
+	videoFragment->fragment.assign(TEST_DATA.begin(), TEST_DATA.end());
+	videoFragment->initFragment = false;
+	videoFragment->type = eMEDIATYPE_VIDEO;
+	videoFragment->duration = 1.92;
+	videoFragment->absPosition = 2000.0;
 
 	EXPECT_CALL(*g_mockTSBStore, Write(_, _, _)).WillRepeatedly(Return(TSB::Status::OK));
 	EXPECT_CALL(*g_mockPrivateInstanceAAMP, GetVidTimeScale()).WillRepeatedly(Return(1));
 	EXPECT_CALL(*g_mockPrivateInstanceAAMP, RecalculatePTS(_, _, _)).WillRepeatedly(Return(0));
 
 	const std::string initUrl = std::string(TEST_BASE_URL) + std::string("init.mp4");
-	mAampTSBSessionManager->EnqueueWrite(initUrl, cachedFragment, TEST_PERIOD_ID);
-	std::this_thread::sleep_for(std::chrono::milliseconds(25));
-
-	cachedFragment->initFragment = false;
-	cachedFragment->type = eMEDIATYPE_VIDEO;
-	cachedFragment->duration = 1.92;
-	cachedFragment->absPosition = 2000.0;
-
+	mAampTSBSessionManager->EnqueueWrite(initUrl, initFragment, TEST_PERIOD_ID);
 	const std::string videoUrl = std::string(TEST_BASE_URL) + std::string("video.mp4");
-	mAampTSBSessionManager->EnqueueWrite(videoUrl, cachedFragment, TEST_PERIOD_ID);
-	std::this_thread::sleep_for(std::chrono::milliseconds(25));
+	mAampTSBSessionManager->EnqueueWrite(videoUrl, videoFragment, TEST_PERIOD_ID);
+
+	// Bounded wait for the writer thread to store the video fragment.
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+	while ((mAampTSBSessionManager->GetTsbDataManager(eMEDIATYPE_VIDEO)->GetFirstFragmentPosition() <= 0.0) &&
+		   (std::chrono::steady_clock::now() < deadline))
+	{
+		std::this_thread::sleep_for(std::chrono::milliseconds(5));
+	}
+	ASSERT_GT(mAampTSBSessionManager->GetTsbDataManager(eMEDIATYPE_VIDEO)->GetFirstFragmentPosition(), 0.0);
 
 	mAampTSBSessionManager->UpdateProgress(MANIFEST_DURATION, 0);
-	EXPECT_DOUBLE_EQ(aamp->culledSeconds, cachedFragment->absPosition);
+	EXPECT_DOUBLE_EQ(aamp->culledSeconds, videoFragment->absPosition);
 }
 
 TEST_F(FunctionalTests, TSBReadTests)
