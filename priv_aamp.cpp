@@ -15202,6 +15202,15 @@ std::shared_ptr<ManifestDownloadConfig> PrivateInstanceAAMP::prepareManifestDown
 	inpData->mIsLLDConfigEnabled	=	ISCONFIGSET_PRIV(eAAMPConfig_EnableLowLatencyDash);
 	// The overhang only matters when PTS restamping derives the next Period's PTS from the timeline
 	inpData->mTrimPeriodTailSegments	=	ISCONFIGSET_PRIV(eAAMPConfig_EnablePTSReStamp);
+	// Surface live manifest stalls (>= 3 segment durations without a publishTime change) as an anomaly report so the application can raise telemetry (e.g. xuaError)
+	AAMPLOG_DEBUG("Registering manifest stall callback for anomaly reporting");
+	inpData->mManifestStallCallback = [this](long long stalledForMs, uint64_t segmentDurationMs, uint64_t thresholdMs, uint64_t publishTimeMs)
+	{
+		AAMPLOG_DEBUG("Manifest stall callback invoked: stalled=%lldms segment=%" PRIu64 "ms threshold=%" PRIu64 "ms publishTime=%" PRIu64,
+					  stalledForMs, segmentDurationMs, thresholdMs, publishTimeMs);
+		SendAnomalyEvent(ANOMALY_WARNING, "MANIFEST_UPDATE_STALL: stalledMs=%lld segmentMs=%" PRIu64 " thresholdMs=%" PRIu64 " publishTimeMs=%" PRIu64,
+						 stalledForMs, segmentDurationMs, thresholdMs, publishTimeMs);
+	};
 	if(!mProvidedManifestFile.empty())
 	{
 		inpData->mPreProcessedManifest = std::move(mProvidedManifestFile);

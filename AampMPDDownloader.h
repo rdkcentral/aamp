@@ -39,6 +39,7 @@
 #include <string>
 #include <curl/curl.h>
 #include <chrono>
+#include <functional>
 #include <condition_variable> // std::condition_variable, std::cv_status
 #include <memory>
 #include <string>
@@ -67,6 +68,16 @@
 class TailDropTracker;
 
 typedef void (*ManifestUpdateCallbackFunc)(void *);
+
+/**
+ * @brief Invoked once per stale period when a live manifest has not advanced
+ *        for at least three segment durations.
+ * @param stalledForMs Time since the manifest publishTime last advanced
+ * @param segmentDurationMs Low-latency segment duration
+ * @param thresholdMs Stall threshold (3 x segment duration)
+ * @param publishTimeMs Last observed manifest publishTime
+ */
+typedef std::function<void(long long stalledForMs, uint64_t segmentDurationMs, uint64_t thresholdMs, uint64_t publishTimeMs)> ManifestStallCallbackFunc;
 
 /**
  * @brief Manifest-refresh status shared between downloader and player private instance.
@@ -108,6 +119,7 @@ typedef struct _manifestDownloadConfig
 	AampCMCDCollector* mCMCDCollector; // new variable for cmcd header collector
 	std::string mPreProcessedManifest; // provided pre-processed manifest file
 	int mPlayerId;
+	ManifestStallCallbackFunc mManifestStallCallback; // notified when a live manifest stops updating
 
 
 	_manifestDownloadConfig( int playerId ) :mDnldConfig(std::make_shared<DownloadConfig> ()),mTuneUrl(),mStichUrl(),
@@ -120,7 +132,8 @@ typedef struct _manifestDownloadConfig
 								mCullManifestAtTuneStart(other.mCullManifestAtTuneStart), mTrimPeriodTailSegments(other.mTrimPeriodTailSegments), mTSBDuration(other.mTSBDuration),
 								mStartPosnToTSB(other.mStartPosnToTSB),mCMCDCollector(other.mCMCDCollector),
 								mMPDStichOption(other.mMPDStichOption),mHarvestCountLimit(other.mHarvestCountLimit),
-								mHarvestConfig(other.mHarvestConfig),mHarvestPathConfigured(other.mHarvestPathConfigured),mPreProcessedManifest(other.mPreProcessedManifest),mPlayerId(other.mPlayerId) {}
+								mHarvestConfig(other.mHarvestConfig),mHarvestPathConfigured(other.mHarvestPathConfigured),mPreProcessedManifest(other.mPreProcessedManifest),mPlayerId(other.mPlayerId),
+								mManifestStallCallback(other.mManifestStallCallback) {}
 
 
 	_manifestDownloadConfig& operator=(const _manifestDownloadConfig& other)
@@ -447,6 +460,26 @@ private:
 	*	@brief Function to harvest the downloaded manifest
 	*/
 	void harvestManifest();
+	/**
+	*	@fn getManifestStallThresholdMs
+	*	@brief Stall threshold (3 x segment duration) for live streams; 0 when not applicable
+	*/
+	uint64_t getManifestStallThresholdMs() const;
+	/**
+	*	@fn getManifestSegmentDurationSec
+	*	@brief Segment duration (seconds) of a live manifest; 0 if it cannot be determined
+	*/
+	double getManifestSegmentDurationSec(const ManifestDownloadResponsePtr& dnldManifest) const;
+	/**
+	*	@fn checkManifestUpdateStall
+	*	@brief Reports (once per stale period) a live manifest whose publishTime has not advanced for the threshold
+	*/
+	void checkManifestUpdateStall();
+	/**
+	*	@fn resetManifestStallTracking
+	*	@brief Clears the stall baseline and the reported latch
+	*/
+	void resetManifestStallTracking();
 private:
 
 	std::queue<ManifestDownloadResponsePtr> mMPDBufferQ;
@@ -501,6 +534,10 @@ private:
 	std::atomic<long long> mManifestRefreshFailureStartMs{-1}; /**< Steady-clock start of the current refresh outage; -1 when refreshes are succeeding */
 	double mLastLiveFirstPeriodStart{0.0};
 	double mLastLiveFirstSegmentStart{-1.0};
+	uint64_t mStallPublishTimeMs{0};          /**< Last non-zero publishTime seen on a live manifest */
+	long long mStallPublishSeenAtMs{-1};      /**< Steady-clock time at which mStallPublishTimeMs was first observed; -1 if untracked */
+	double mStallSegmentDurationSec{0.0};     /**< Segment duration used for the stall threshold; 0 if unknown */
+	bool mManifestStallReported{false};       /**< Stall already reported for the current stale period */
 };
 
 #endif /* __AAMP_MPD_DOWNLOADER_H__ */
