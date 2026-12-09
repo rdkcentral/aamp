@@ -1467,19 +1467,36 @@ void AampDRMLicenseManager::UpdateMaxDRMSessions(int maxSessions)
  */
 void AampDRMLicenseManager::clearDrmSession(bool forceClearSession)
 {
-	mDrmSessionManager->clearDrmSession(forceClearSession);
-	for (int i = 0; i < mMaxDRMSessions; i++)
+	const bool cleanupPending =
+		mDrmSessionCleanupPending.exchange(false, std::memory_order_acq_rel);
+	// If a session cleanup is pending (from a previous error), clear all sessions.
+	// This is a full cleanup to recover from middleware errors, not just the specific session.
+	const bool clearAllSessions = forceClearSession || cleanupPending;
+
+	if (cleanupPending)
 	{
-		bool isFailedKeyEntries = mDrmSessionManager->getFailedKeyIdStatus(i);
-		if ((mDrmSessionManager->drmSessionContexts != NULL && (isFailedKeyEntries || forceClearSession)))
-		{
-			if (mDrmSessionManager->drmSessionContexts[i].drmSession != NULL)
-			{
-				AAMPLOG_INFO("Clearing Session %d, isFailedKeyEntries=%d, forceClearSession=%d", i, isFailedKeyEntries, forceClearSession);
-				mLicenseDownloader[i].Clear();
-			}
-		}
+		AAMPLOG_WARN("Clearing cached DRM sessions after middleware session error");
 	}
+
+	mDrmSessionManager->clearDrmSession(clearAllSessions);
+}
+
+/**
+ * @brief Schedule cached DRM sessions for cleanup during the next tune.
+ */
+bool AampDRMLicenseManager::scheduleDrmSessionCleanup(DrmSession* session)
+{
+	if (session == nullptr)
+	{
+		AAMPLOG_ERR("Cannot schedule DRM cleanup for a null session");
+		return false;
+	}
+
+	mDrmSessionCleanupPending.store(true, std::memory_order_release);
+	AAMPLOG_WARN(
+		"Scheduled cached DRM session cleanup after error from session %p",
+		static_cast<void*>(session));
+	return true;
 }
 
 /**
