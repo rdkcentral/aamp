@@ -25,6 +25,7 @@
 #include "AampCurlDownloader.h"
 #include "AampUtils.h"
 #include <vector>
+#include <atomic>
 #include "AampLogManager.h"
 
 
@@ -93,9 +94,11 @@ void AampCurlDownloader::Initialize(std::shared_ptr<DownloadConfig> dnldCfg)
 
 }
 
+std::atomic<int> g_fakeAampCurlDownloaderReleaseCalls{0};
 
 void AampCurlDownloader::Release()
 {
+	g_fakeAampCurlDownloaderReleaseCalls++;
 }
 
 

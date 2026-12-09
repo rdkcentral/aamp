@@ -165,6 +165,14 @@ void AampDRMLicenseManager::setLicenseRequestAbort(bool isAbort)
 	mAccessTokenConnector.Release();
 	MW_LOG_INFO("isAbort : %s", isAbort ? "true" : "false");
 	licenseRequestAbort.store(isAbort, std::memory_order_release);
+	if (isAbort && mLicenseDownloader)
+	{
+		// Abort in-flight license transfers so acquireLicense() can release the slot lock promptly.
+		for (int i = 0; i < mMaxDRMSessions; i++)
+		{
+			mLicenseDownloader[i].Release();
+		}
+	}
 }
 
 void AampDRMLicenseManager::licenseRenewalThread(std::shared_ptr<DrmHelper> drmHelper, int sessionSlot, PrivateInstanceAAMP* aampInstance)
@@ -250,6 +258,13 @@ KeyState AampDRMLicenseManager::acquireLicense( int& responseCode, const std::sh
 		 * Generate a License challenge from the CDM
 		 */
 		AAMPLOG_INFO("Request to generate license challenge to the aampDRMSession(CDM)");
+
+		if (mDrmSessionManager->drmSessionContexts[sessionSlot].drmSession == NULL)
+		{
+			AAMPLOG_WARN("DRM session at slot %d was cleared before the license request", sessionSlot);
+			eventHandle->setFailure(AAMP_TUNE_DRM_SELF_ABORT);
+			return KEY_ERROR;
+		}
 
 		ChallengeInfo challengeInfo;
 		challengeInfo.data.reset(mDrmSessionManager->drmSessionContexts[sessionSlot].drmSession->generateKeyRequest(challengeInfo.url, drmHelper->licenseGenerateTimeout()));
@@ -512,21 +527,21 @@ KeyState AampDRMLicenseManager::processLicenseResponse(std::shared_ptr<DrmHelper
 	 * for processing and the DRM session should await the key from the DRM implementation
 	 */
 	AAMPLOG_INFO("Updating the license response to the aampDRMSession(CDM)");
+	DrmSession *drmSession = NULL;
+	{
+		std::lock_guard<std::mutex> guard(mDrmSessionManager->drmSessionContexts[sessionSlot].sessionMutex);
+		drmSession = mDrmSessionManager->drmSessionContexts[sessionSlot].drmSession;
+		if (drmSession == NULL || !drmSession->AcquireForUse())
+		{
+			AAMPLOG_WARN("DRM session at slot %d was cleared before the license could be applied", sessionSlot);
+			eventHandle->setFailure(AAMP_TUNE_DRM_SELF_ABORT);
+			return KEY_ERROR;
+		}
+	}
+
 	if(!isLicenseRenewal)
 	{
 		aampInstance->profiler.ProfileBegin(PROFILE_BUCKET_LA_POSTPROC);
-	}
-
-	DrmSession *drmSession = mDrmSessionManager->drmSessionContexts[sessionSlot].drmSession;
-	if (!drmSession->AcquireForUse())
-	{
-		AAMPLOG_WARN("DRM session is being destroyed; aborting license response processing");
-		if(!isLicenseRenewal)
-		{
-			aampInstance->profiler.ProfileEnd(PROFILE_BUCKET_LA_POSTPROC);
-		}
-		eventHandle->setFailure(AAMP_TUNE_DRM_SELF_ABORT);
-		return KEY_ERROR;
 	}
 
 	cdmError = drmSession->processDRMKey(licenseResponse.get(), drmHelper->keyProcessTimeout());
@@ -538,6 +553,13 @@ KeyState AampDRMLicenseManager::processLicenseResponse(std::shared_ptr<DrmHelper
 
 	KeyState code = drmSession->getState();
 	drmSession->ReleaseAfterUse();
+
+	if (code == KEY_ERROR && licenseRequestAbort.load(std::memory_order_acquire))
+	{
+		AAMPLOG_WARN("License apply aborted by Stop for slot %d", sessionSlot);
+		eventHandle->setFailure(AAMP_TUNE_DRM_SELF_ABORT);
+		return code;
+	}
 
 	if (code == KEY_ERROR)
 	{
