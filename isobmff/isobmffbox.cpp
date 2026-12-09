@@ -589,7 +589,7 @@ TfdtBox* TfdtBox::constructTfdtBox(uint32_t sz, uint8_t *ptr)
 	constexpr uint32_t fullBoxHeaderSize = boxHeaderSize + sizeof(uint32_t);
 	if (sz < fullBoxHeaderSize)
 	{
-		AAMPLOG_WARN("[MEMDBG] constructTfdtBox: box size[%u] < full box header[%u] at %p - reading past box", sz, fullBoxHeaderSize, ptr);
+		AAMPLOG_WARN("[MEMDBG] constructTfdtBox: box size[%u] < full box header[%u] at %p - TFDT not parsed, PTS write disabled", sz, fullBoxHeaderSize, ptr);
 		FullBox fbox(sz, Box::TFDT, 0, 0);
 		return new TfdtBox(fbox, 0, nullptr);
 	}
@@ -600,17 +600,13 @@ TfdtBox* TfdtBox::constructTfdtBox(uint32_t sz, uint8_t *ptr)
 	const uint32_t timestampSize = (version == 1) ? sizeof(uint64_t) : sizeof(uint32_t);
 	if (sz - fullBoxHeaderSize < timestampSize)
 	{
+		AAMPLOG_WARN("[MEMDBG] constructTfdtBox: box size[%u] version[%u] too small for %u-byte timestamp at %p - PTS write disabled",
+			sz, version, timestampSize, mdt_loc);
 		FullBox fbox(sz, Box::TFDT, version, flags);
 		return new TfdtBox(fbox, 0, nullptr);
 	}
 
 	uint64_t mdt;
-	const uint32_t timestampSize = (1 == version) ? sizeof(uint64_t) : sizeof(uint32_t);
-	if (sz < kFullBoxHeaderSize + timestampSize)
-	{
-		AAMPLOG_WARN("[MEMDBG] constructTfdtBox: box size[%u] version[%u] too small for %u-byte timestamp at %p - setBaseMDT() will write past box",
-			sz, version, timestampSize, mdt_loc);
-	}
 
 	if (1 == version)
 	{
