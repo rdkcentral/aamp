@@ -1,6 +1,11 @@
 #include <gtest/gtest.h>
 
 #include "ContentSecurityManager.h"
+#include "LicenseResponseUtils.h"
+#include "_base64.h"
+
+#include <cstdlib>
+#include <cstring>
 
 int main(int argc, char** argv)
 {
@@ -101,6 +106,59 @@ TEST(ContentSecurityManagerHashTests, MatchingSessionStillUsesTheReactivationPat
 	ASSERT_TRUE(Acquire(manager, session));
 	EXPECT_EQ(manager.sessionStateUpdates, 1);
 	EXPECT_EQ(manager.backendCalls, 0);
+}
+
+TEST(ContentSecurityManagerLicenseResponseTests, SuccessfulTransferPreservesBufferAndExplicitLength)
+{
+	const unsigned char expected[] = {'A', 0, 'B', 'C'};
+	auto* decodedBytes = static_cast<unsigned char*>(std::malloc(sizeof(expected)));
+	ASSERT_NE(decodedBytes, nullptr);
+	std::memcpy(decodedBytes, expected, sizeof(expected));
+
+	ContentSecurityManagerUtils::DecodedLicenseBuffer decoded(decodedBytes, &std::free);
+	char* licenseResponse = nullptr;
+	size_t licenseResponseLength = 0;
+
+	ASSERT_TRUE(ContentSecurityManagerUtils::transferDecodedLicenseResponse(
+			decoded, sizeof(expected), &licenseResponse, &licenseResponseLength));
+	EXPECT_EQ(decoded.get(), nullptr);
+	EXPECT_EQ(licenseResponse, reinterpret_cast<char*>(decodedBytes));
+	EXPECT_EQ(licenseResponseLength, sizeof(expected));
+	EXPECT_EQ(std::memcmp(licenseResponse, expected, sizeof(expected)), 0);
+
+	std::free(licenseResponse);
+}
+
+TEST(ContentSecurityManagerLicenseResponseTests, FailedDecodeDoesNotTransferAResponse)
+{
+	const char invalidBase64[] = "!@#*(";
+	size_t decodedLength = 0;
+	ContentSecurityManagerUtils::DecodedLicenseBuffer decoded(
+			base64_Decode(invalidBase64, &decodedLength, sizeof(invalidBase64) - 1),
+			&std::free);
+	ASSERT_EQ(decoded.get(), nullptr);
+
+	char* licenseResponse = nullptr;
+	size_t licenseResponseLength = 0;
+	EXPECT_FALSE(ContentSecurityManagerUtils::transferDecodedLicenseResponse(
+			decoded, decodedLength, &licenseResponse, &licenseResponseLength));
+	EXPECT_EQ(licenseResponse, nullptr);
+	EXPECT_EQ(licenseResponseLength, 0);
+}
+
+TEST(ContentSecurityManagerLicenseResponseTests, ZeroLengthDecodedBufferIsReleasedWithoutTransfer)
+{
+	auto* decodedBytes = static_cast<unsigned char*>(std::malloc(1));
+	ASSERT_NE(decodedBytes, nullptr);
+	ContentSecurityManagerUtils::DecodedLicenseBuffer decoded(decodedBytes, &std::free);
+
+	char* licenseResponse = nullptr;
+	size_t licenseResponseLength = 0;
+	EXPECT_FALSE(ContentSecurityManagerUtils::transferDecodedLicenseResponse(
+			decoded, 0, &licenseResponse, &licenseResponseLength));
+	EXPECT_EQ(decoded.get(), nullptr);
+	EXPECT_EQ(licenseResponse, nullptr);
+	EXPECT_EQ(licenseResponseLength, 0);
 }
 
 }

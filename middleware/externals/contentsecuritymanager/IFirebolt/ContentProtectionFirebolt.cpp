@@ -18,6 +18,7 @@
  */
 #include "ContentSecurityManager.h"
 #include "ContentProtectionFirebolt.h"
+#include "LicenseResponseUtils.h"
 #include "PlayerSecInterface.h"
 #include "_base64.h"
 #include "PlayerJsonObject.h"
@@ -311,27 +312,16 @@ bool ContentProtectionFirebolt::AcquireLicenseOpenOrUpdate( std::string clientId
 
 							if (!license.empty())
 							{
-								unsigned char* licenseDecoded = nullptr;
 								size_t licenseDecodedLen = 0;
+								ContentSecurityManagerUtils::DecodedLicenseBuffer licenseDecoded(
+										base64_Decode(license.c_str(), &licenseDecodedLen, license.length()),
+										&std::free);
+								MW_LOG_TRACE("ContentProtection license decoded len: %zu and data: %p", licenseDecodedLen, licenseDecoded.get());
 
-								licenseDecoded = base64_Decode(license.c_str(), &licenseDecodedLen, license.length() );
-								MW_LOG_TRACE("ContentProtection license decoded len: %zu and data: %p", licenseDecodedLen, licenseDecoded);
-
-								if (licenseDecoded != nullptr && licenseDecodedLen != 0)
+								if (ContentSecurityManagerUtils::transferDecodedLicenseResponse(
+											licenseDecoded, licenseDecodedLen, licenseResponse, licenseResponseLength))
 								{
-									*licenseResponse = (char*)malloc(licenseDecodedLen);
-									if (*licenseResponse)
-									{
-										memcpy(*licenseResponse, licenseDecoded, licenseDecodedLen);
-										*licenseResponseLength = licenseDecodedLen;
-
-										MW_LOG_INFO("ContentProtection license post base64 decode length: %zu", *licenseResponseLength);
-									}
-									else
-									{
-										MW_LOG_ERR("ContentProtection failed to allocate memory for license!");
-									}
-									free(licenseDecoded);
+									MW_LOG_INFO("ContentProtection license post base64 decode length: %zu", *licenseResponseLength);
 									ret = true;
 								}
 								else

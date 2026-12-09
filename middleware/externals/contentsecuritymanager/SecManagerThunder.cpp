@@ -24,6 +24,7 @@
 
 #include "ContentSecurityManager.h"
 #include "SecManagerThunder.h"
+#include "LicenseResponseUtils.h"
 #include "PlayerLogManager.h"
 #include <string.h>
 #include "_base64.h"
@@ -238,25 +239,16 @@ bool SecManagerThunder::AcquireLicenseOpenOrUpdate( std::string clientId, std::s
 						if (!license.empty())
 						{
 							// Here license is base64 encoded
-							unsigned char * licenseDecoded = nullptr;
 							size_t licenseDecodedLen = 0;
-							licenseDecoded = base64_Decode( license.c_str(), &licenseDecodedLen, license.length() );
-							MW_LOG_TRACE("SecManager license decoded len: %d and data: %p", licenseDecodedLen, licenseDecoded);
+							ContentSecurityManagerUtils::DecodedLicenseBuffer licenseDecoded(
+									base64_Decode( license.c_str(), &licenseDecodedLen, license.length() ),
+									&std::free);
+							MW_LOG_TRACE("SecManager license decoded len: %zu and data: %p", licenseDecodedLen, licenseDecoded.get());
 
-							if (licenseDecoded != nullptr && licenseDecodedLen != 0)
+							if (ContentSecurityManagerUtils::transferDecodedLicenseResponse(
+										licenseDecoded, licenseDecodedLen, licenseResponse, licenseResponseLength))
 							{
-								MW_LOG_INFO("SecManager license post base64 decode length: %d", *licenseResponseLength);
-								*licenseResponse = (char*) malloc(licenseDecodedLen);
-								if (*licenseResponse)
-								{
-									memcpy(*licenseResponse, licenseDecoded, licenseDecodedLen);
-									*licenseResponseLength = licenseDecodedLen;
-								}
-								else
-								{
-									MW_LOG_ERR("SecManager failed to allocate memory for license!");
-								}
-								free(licenseDecoded);
+								MW_LOG_INFO("SecManager license post base64 decode length: %zu", *licenseResponseLength);
 								ret = true;
 							}
 							else
