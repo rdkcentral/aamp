@@ -345,7 +345,7 @@ bool DrmSessionManager::IsKeyIdProcessed(std::vector<uint8_t> keyIdArray, bool &
 	std::lock_guard<std::mutex> guard(cachedKeyMutex);
 	for (int sessionSlot = 0; sessionSlot < mMaxDRMSessions; sessionSlot++)
 	{
-		auto keyIDSlot = cachedKeyIDs[sessionSlot].data;
+		const auto& keyIDSlot = cachedKeyIDs[sessionSlot].data;
 		// Check if keyId is already cached or marked as failed
 		auto it = std::find_if(keyIDSlot.begin(), keyIDSlot.end(),
 			[&](const KeyIdEntry &entry)
@@ -748,7 +748,7 @@ KeyState DrmSessionManager::getDrmSession(int &err, std::shared_ptr<DrmHelper> d
 
 		for (; sessionSlot < mMaxDRMSessions; sessionSlot++)
 		{
-			auto keyIDSlot = cachedKeyIDs[sessionSlot].data;
+			const auto& keyIDSlot = cachedKeyIDs[sessionSlot].data;
 			// Check if keyId is already cached
 			auto it = std::find_if(keyIDSlot.begin(), keyIDSlot.end(),
 								   [&](const KeyIdEntry &entry)

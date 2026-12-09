@@ -274,6 +274,43 @@ static DrmInfo CreateWidevineDrmInfo()
 	return drmInfo;
 }
 
+TEST_F(DrmSessionManagerComplexTests, IsKeyIdProcessed_ReturnsSuccessForCachedKey)
+{
+	const std::vector<uint8_t> keyId = {0x01, 0x02, 0x03, 0x04};
+	KeyIdEntry entry;
+	entry.keyId = keyId;
+	KeyIdEntries entries;
+	entries.data.push_back(entry);
+	mDrmSessionManager->AddKeyIdEntryToCache(1, entries);
+
+	bool status = false;
+	EXPECT_TRUE(mDrmSessionManager->IsKeyIdProcessed(keyId, status));
+	EXPECT_TRUE(status);
+}
+
+TEST_F(DrmSessionManagerComplexTests, IsKeyIdProcessed_ReturnsFailureForFailedCachedKey)
+{
+	const std::vector<uint8_t> keyId = {0x05, 0x06, 0x07, 0x08};
+	KeyIdEntry entry;
+	entry.keyId = keyId;
+	entry.isFailedKeyId = true;
+	KeyIdEntries entries;
+	entries.data.push_back(entry);
+	mDrmSessionManager->AddKeyIdEntryToCache(1, entries);
+
+	bool status = true;
+	EXPECT_TRUE(mDrmSessionManager->IsKeyIdProcessed(keyId, status));
+	EXPECT_FALSE(status);
+}
+
+TEST_F(DrmSessionManagerComplexTests, IsKeyIdProcessed_PreservesStatusForCacheMiss)
+{
+	bool status = true;
+
+	EXPECT_FALSE(mDrmSessionManager->IsKeyIdProcessed({0x09, 0x0A}, status));
+	EXPECT_TRUE(status);
+}
+
 /**
  * @brief Test KeyIdEntry default constructor
  */
