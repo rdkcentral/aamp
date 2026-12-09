@@ -517,14 +517,27 @@ KeyState AampDRMLicenseManager::processLicenseResponse(std::shared_ptr<DrmHelper
 		aampInstance->profiler.ProfileBegin(PROFILE_BUCKET_LA_POSTPROC);
 	}
 
-	cdmError = mDrmSessionManager->drmSessionContexts[sessionSlot].drmSession->processDRMKey(licenseResponse.get(), drmHelper->keyProcessTimeout());
+	DrmSession *drmSession = mDrmSessionManager->drmSessionContexts[sessionSlot].drmSession;
+	if (!drmSession->AcquireForUse())
+	{
+		AAMPLOG_WARN("DRM session is being destroyed; aborting license response processing");
+		if(!isLicenseRenewal)
+		{
+			aampInstance->profiler.ProfileEnd(PROFILE_BUCKET_LA_POSTPROC);
+		}
+		eventHandle->setFailure(AAMP_TUNE_DRM_SELF_ABORT);
+		return KEY_ERROR;
+	}
+
+	cdmError = drmSession->processDRMKey(licenseResponse.get(), drmHelper->keyProcessTimeout());
 
 	if(!isLicenseRenewal)
 	{
 		aampInstance->profiler.ProfileEnd(PROFILE_BUCKET_LA_POSTPROC);
 	}
 
-	KeyState code = mDrmSessionManager->drmSessionContexts[sessionSlot].drmSession->getState();
+	KeyState code = drmSession->getState();
+	drmSession->ReleaseAfterUse();
 
 	if (code == KEY_ERROR)
 	{

@@ -115,6 +115,14 @@ public:
 	 */
 	void PrepareForDestruction(uint32_t timeoutMs = 3000);
 
+protected:
+	/**
+	 * @fn abortKeyWait
+	 * @brief Called by PrepareForDestruction() so key waits return immediately during teardown.
+	 */
+	virtual void abortKeyWait() {}
+
+public:
 
 	/**
 	 * @brief Create drm session with given init data
