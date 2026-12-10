@@ -52,6 +52,7 @@
 #include "MockAampEventManager.h"
 #include "MockAampLicManager.h"
 #include "MockAampDRMSessionManager.h"
+#include "DrmSession.h"
 #include "MockAampConfig.h"
 #include "MockCurl.h"
 #include "MockAampCurlStore.h"
@@ -8398,4 +8399,52 @@ TEST_F(PrivAampPrivTests, StartLatencyMonitor_LiveLatencyCorrectionDisabled_Does
 
 	testp_aamp->CallStartLatencyMonitor();
 	testp_aamp->mpStreamAbstractionAAMP = nullptr;
+}
+
+/**
+ * @brief Minimal concrete DrmSession, so tests pass a real object that the
+ *        code under test can safely dereference.
+ */
+class StubDrmSession : public DrmSession
+{
+public:
+	StubDrmSession() : DrmSession("stub-key-system") {}
+	void generateDRMSession(const uint8_t *, uint32_t, std::string &) override {}
+	DrmData *generateKeyRequest(std::string &, uint32_t) override { return nullptr; }
+	int processDRMKey(DrmData *, uint32_t) override { return -1; }
+	KeyState getState() override { return KEY_ERROR; }
+	void clearDecryptContext() override {}
+};
+
+/**
+ * @brief Forward the session through the DRM callback interface,
+ *        regardless of whether the manager accepts cleanup.
+ */
+TEST_F(PrivAampTests, DrmSessionError_ForwardsSessionThroughCallback)
+{
+	StubDrmSession session;
+	DrmCallbacks *callbacks = p_aamp;
+
+	for (bool accepted : {true, false})
+	{
+		EXPECT_CALL(*g_mockAampLicenseManager, scheduleDrmSessionCleanup(&session))
+			.Times(1)
+			.WillOnce(Return(accepted));
+
+		callbacks->DrmSessionError(&session, "Session unusable");
+	}
+}
+
+/**
+ * @brief An unavailable license manager causes no cleanup call or crash.
+ */
+TEST_F(PrivAampTests, DrmSessionError_NoManager_SkipsCleanup)
+{
+	std::unique_ptr<AampDRMLicenseManager> manager{p_aamp->mDRMLicenseManager};
+	p_aamp->mDRMLicenseManager = nullptr;
+
+	EXPECT_CALL(*g_mockAampLicenseManager, scheduleDrmSessionCleanup(_)).Times(0);
+
+	DrmCallbacks *callbacks = p_aamp;
+	callbacks->DrmSessionError(nullptr, "");
 }
