@@ -47,6 +47,7 @@
 #include "MockAampLicManager.h"
 #include "MockAampDRMSessionManager.h"
 #include "MockAampConfig.h"
+#include "MockAampScheduler.h"
 #include "MockCurl.h"
 #include "MockAampCurlStore.h"
 #include "MockAampJsonObject.h"
@@ -953,6 +954,34 @@ TEST_F(PrivAampPrivTests, NotifyFirstFrameReceivedDefersPlayStartUntilFirstProgr
 	EXPECT_EQ(testp_aamp->GetState(), eSTATE_PLAYING);
 	EXPECT_TRUE(testp_aamp->IsPlayStartPending());
 	EXPECT_GT(testp_aamp->GetPlayStartPendingRemainingMs(), 0);
+}
+
+TEST_F(PrivAampPrivTests, NotifyFirstFrameReceivedArmsDeferralBeforePublishingPlaying)
+{
+	EXPECT_CALL(*g_mockAampConfig, IsConfigSet(_)).WillRepeatedly(Return(false));
+	EXPECT_CALL(*g_mockAampConfig, IsConfigSet(eAAMPConfig_DeferPlayStartSignalUntilProgress)).WillRepeatedly(Return(true));
+
+	AampScheduler scheduler;
+	NiceMock<MockAampScheduler> mockScheduler;
+	g_mockAampScheduler = &mockScheduler;
+	testp_aamp->SetScheduler(&scheduler);
+	testp_aamp->SetState(eSTATE_PREPARED);
+	testp_aamp->SetFirstProgress(true);
+
+	bool deferralArmedWhenPlayingPublished = false;
+	EXPECT_CALL(mockScheduler, SetState(eSTATE_PLAYING))
+		.WillOnce(testing::Invoke([&](AAMPPlayerState state)
+		{
+			EXPECT_EQ(state, eSTATE_PLAYING);
+			EXPECT_EQ(testp_aamp->GetState(), eSTATE_PLAYING);
+			deferralArmedWhenPlayingPublished = testp_aamp->IsPlayStartPending();
+		}));
+
+	testp_aamp->NotifyFirstFrameReceived(0);
+
+	testp_aamp->SetScheduler(nullptr);
+	g_mockAampScheduler = nullptr;
+	EXPECT_TRUE(deferralArmedWhenPlayingPublished);
 }
 
 /**

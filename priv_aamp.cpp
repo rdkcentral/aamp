@@ -8398,6 +8398,15 @@ void PrivateInstanceAAMP::NotifyFirstFrameReceived(unsigned long ccDecoderHandle
 		return;
 	}
 
+	// Arm the deferral before publishing PLAYING so fetchers observe it with the state change.
+	bool deferPlayStartSignal = ISCONFIGSET_PRIV(eAAMPConfig_DeferPlayStartSignalUntilProgress)
+		&& mFirstProgress && !mFirstVideoFrameDisplayedEnabled;
+	if (deferPlayStartSignal)
+	{
+		AAMPLOG_MIL("Deferring play start signal until first progress event, max %dms", AAMP_PLAYSTART_PROGRESS_WAIT_MS);
+		DeferPlayStartSignal();
+	}
+
 	// If mFirstVideoFrameDisplayedEnabled, state will be changed in NotifyFirstVideoDisplayed()
 	if(!mFirstVideoFrameDisplayedEnabled)
 	{
@@ -8407,12 +8416,7 @@ void PrivateInstanceAAMP::NotifyFirstFrameReceived(unsigned long ccDecoderHandle
 	// Downloaders and other waitforplaystart waiters are released here by default. When the first progress event
 	// is still to be sent, deferPlayStartSignalUntilProgress holds them until MonitorProgress() has sent it,
 	// so the first progress event (and the app's unmute) isn't delayed by the download burst.
-	if (ISCONFIGSET_PRIV(eAAMPConfig_DeferPlayStartSignalUntilProgress) && mFirstProgress && !mFirstVideoFrameDisplayedEnabled)
-	{
-		AAMPLOG_MIL("Deferring play start signal until first progress event, max %dms", AAMP_PLAYSTART_PROGRESS_WAIT_MS);
-		DeferPlayStartSignal();
-	}
-	else
+	if (!deferPlayStartSignal)
 	{
 		std::lock_guard<std::mutex> guard(mMutexPlaystart);
 		waitforplaystart.notify_all();
