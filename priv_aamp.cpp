@@ -7934,12 +7934,12 @@ void PrivateInstanceAAMP::detach()
 		{
 			mAampTrackWorkerManager->StopWorkers();
 		}
-		mpStreamAbstractionAAMP->SeekPosUpdate(seek_pos_seconds );
-		mpStreamAbstractionAAMP->StopInjection();
 		if(mMPDDownloaderInstance != nullptr)
 		{
-			mMPDDownloaderInstance->Release();
+			mMPDDownloaderInstance->RequestStop();
 		}
+		mpStreamAbstractionAAMP->SeekPosUpdate(seek_pos_seconds );
+		mpStreamAbstractionAAMP->StopInjection();
 		// Stop CC when pipeline is stopped
 		if (ISCONFIGSET_PRIV(eAAMPConfig_NativeCCRendering))
 		{
@@ -7953,6 +7953,10 @@ void PrivateInstanceAAMP::detach()
 		if (sink)
 		{
 			sink->Stop(true);
+		}
+		if(mMPDDownloaderInstance != nullptr)
+		{
+			mMPDDownloaderInstance->Release();
 		}
 		mbPlayEnabled = false;
 		mbDetached=true;
@@ -8887,6 +8891,12 @@ void PrivateInstanceAAMP::Stop( bool sendStateChangeEvent )
 		mAutoResumeTaskPending = false;
 	}
 	DisableDownloads();
+
+	if(mMPDDownloaderInstance != nullptr)
+	{
+		mMPDDownloaderInstance->RequestStop();
+	}
+
 	mDeferredSpeedChange.Cancel();
 	{
 		std::string abandoned = mTrickplayTransitionProfiler.Stop();

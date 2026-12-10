@@ -20,12 +20,17 @@
 #include <gtest/gtest.h>
 #include <gmock/gmock.h>
 #include <chrono>
+#include <condition_variable>
+#include <future>
+#include <memory>
+#include <mutex>
 #include "downloader/AampCurlDownloader.h"
 #include "AampMPDDownloader.h"
 #include "AampDefine.h"
 #include "AampConfig.h"
 #include "AampLogManager.h"
 #include "priv_aamp.h"
+#include "MockCurl.h"
 #include <thread>
 #include <unistd.h>
 #include <atomic>
@@ -49,6 +54,23 @@ std::string url2 = "http://example.com/Content/CMAF_S2-CTR-4s-v2/Live/channel(ex
 std::string url3 = "https://example-livesim.org/livesim/Manifest.mpd";
 std::string url4 = "https://example.com/GOLFD_HD_NAT_16403_0_example.mpd";
 
+static const char kLiveMpdManifest[] =
+R"(<?xml version="1.0" encoding="UTF-8"?>
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="dynamic" profiles="urn:mpeg:dash:profile:isoff-live:2011" minBufferTime="PT2.000S" maxSegmentDuration="PT0H0M1.92S" minimumUpdatePeriod="PT0.5S" availabilityStartTime="1977-05-25T18:00:00.000Z" timeShiftBufferDepth="PT0H0M30.000S" publishTime="2024-11-08T12:53:09.725Z">
+    <Period id="901591170" start="PT416006H37M27.854S">
+        <AdaptationSet id="2" contentType="video" mimeType="video/mp4" segmentAlignment="true" startWithSAP="1">
+            <Role schemeIdUri="urn:mpeg:dash:role:2011" value="main"/>
+            <SegmentTemplate initialization="init-$RepresentationID$.mp4" media="seg-$Number$.m4s" timescale="90000" startNumber="901599260" presentationTimeOffset="20213">
+                <SegmentTimeline>
+                    <S t="1377581813" d="172800" r="14"/>
+                </SegmentTimeline>
+            </SegmentTemplate>
+            <Representation id="root_video4" bandwidth="562800" codecs="hvc1.1.6.L63.90" width="640" height="360" frameRate="25000/1000"/>
+        </AdaptationSet>
+    </Period>
+</MPD>
+)";
+
 class FunctionalTests : public ::testing::Test
 {
 protected:
@@ -57,6 +79,15 @@ protected:
     ManifestDownloadConfigPtr mpdDnldCfg;
     ManifestDownloadResponsePtr dnldManifest;
     PrivateInstanceAAMP *mPrivateInstanceAAMP1{};
+    std::shared_ptr<::testing::NiceMock<MockCurl>> mCurlMock;
+    std::mutex mCurlMockMutex;
+    std::condition_variable mCurlMockCond;
+    bool mCurlPerformEntered = false;
+    bool mReleaseCurlPerform = false;
+    const void *mCurlProgressData = nullptr;
+    curl_progress_callback_t mCurlProgressCallback = nullptr;
+    int mCurlProgressResult = -1;
+
     void SetUp() override
     {
         mAampMPDDownloader = new AampMPDDownloader();
@@ -64,8 +95,42 @@ protected:
 
     void TearDown() override
     {
+        {
+            std::lock_guard<std::mutex> lock(mCurlMockMutex);
+            mReleaseCurlPerform = true;
+        }
+        mCurlMockCond.notify_all();
         delete mAampMPDDownloader;
         mAampMPDDownloader = nullptr;
+        if(mCurlMock)
+        {
+            g_mockCurl = nullptr;
+            mCurlMock.reset();
+        }
+    }
+
+    void UseMockCurl()
+    {
+        mCurlMock = std::make_shared<::testing::NiceMock<MockCurl>>();
+        g_mockCurl = mCurlMock;
+    }
+
+    void CaptureCurlProgressCallback(CURL *curlHandle)
+    {
+        EXPECT_CALL(*mCurlMock, curl_easy_setopt_ptr(curlHandle, CURLOPT_PROGRESSDATA, ::testing::_))
+            .Times(::testing::AnyNumber())
+            .WillRepeatedly(::testing::Invoke([this](CURL *, CURLoption, const void *data)
+            {
+                mCurlProgressData = data;
+                return CURLE_OK;
+            }));
+        EXPECT_CALL(*mCurlMock, curl_easy_setopt_func_xferinfo(curlHandle, CURLOPT_XFERINFOFUNCTION, ::testing::_))
+            .Times(::testing::AnyNumber())
+            .WillRepeatedly(::testing::Invoke([this](CURL *, CURLoption, curl_progress_callback_t callback)
+            {
+                mCurlProgressCallback = callback;
+                return CURLE_OK;
+            }));
     }
 
 public:
@@ -305,6 +370,363 @@ TEST_F(FunctionalTests, AampMPDDownloader_NotifyLockup)
 
 	EXPECT_NO_THROW(mAampMPDDownloader->UnRegisterCallback());
 	EXPECT_NO_THROW(mAampMPDDownloader->Release());
+}
+
+/**
+ * Test that the last manifest is preserved after a request to stop the downloader.
+ */
+TEST_F(FunctionalTests, AampMPDDownloader_RequestStopPreservesLastManifest)
+{
+	auto inpData = std::make_shared<ManifestDownloadConfig>(-1);
+	inpData->mTuneUrl = url1;
+	inpData->mPreProcessedManifest = kLiveMpdManifest;
+	mAampMPDDownloader->Initialize(inpData, appName);
+	mAampMPDDownloader->Start();
+
+	auto firstManifest = mAampMPDDownloader->GetManifest(true, 2000);
+	ASSERT_TRUE(firstManifest != nullptr);
+	ASSERT_EQ(AAMPStatusType::eAAMPSTATUS_OK, firstManifest->mMPDStatus);
+
+	mAampMPDDownloader->RequestStop();
+	EXPECT_TRUE(mAampMPDDownloader->IsDownloaderDisabled());
+
+	auto stoppedManifest = mAampMPDDownloader->GetManifest(false, 0);
+	ASSERT_TRUE(stoppedManifest != nullptr);
+	EXPECT_EQ(AAMPStatusType::eAAMPSTATUS_OK, stoppedManifest->mMPDStatus);
+	EXPECT_EQ(std::string(kLiveMpdManifest),
+			  stoppedManifest->mMPDDownloadResponse->getString());
+
+	mAampMPDDownloader->Release();
+}
+
+/**
+ * Test that the last good manifest is preserved after a failed refresh and a subsequent request to stop the downloader.
+ */
+TEST_F(FunctionalTests, AampMPDDownloader_RequestStopPreservesLastGoodAfterFailedRefresh)
+{
+	struct FailedRefreshSignal
+	{
+		AampMPDDownloader *downloader;
+		std::atomic<bool> failurePublished{false};
+	} signal{mAampMPDDownloader};
+
+	auto preprocessCalls = std::make_shared<std::atomic<int>>(0);
+	auto inpData = std::make_shared<ManifestDownloadConfig>(-1);
+	inpData->mTuneUrl = url1;
+	mAampMPDDownloader->Initialize(inpData, appName,
+		[preprocessCalls]() -> std::pair<std::string, int>
+		{
+			if(preprocessCalls->fetch_add(1) == 0)
+			{
+				return {std::string(kLiveMpdManifest), 200};
+			}
+			return {std::string(), 500};
+		});
+	mAampMPDDownloader->SetBufferAvailability(0);
+	// This notification follows queue publication, confirming the error is enqueued.
+	mAampMPDDownloader->RegisterCallback([](void *arg)
+	{
+		auto *state = static_cast<FailedRefreshSignal *>(arg);
+		auto response = state->downloader->GetManifest(false, 0);
+		const bool isDownloadFailure =
+			response &&
+			response->mMPDStatus ==
+				AAMPStatusType::eAAMPSTATUS_MANIFEST_DOWNLOAD_ERROR &&
+			response->mMPDDownloadResponse->iHttpRetValue == 500;
+		if(isDownloadFailure)
+		{
+			state->failurePublished.store(true);
+		}
+	}, &signal);
+	mAampMPDDownloader->Start();
+
+	const auto failureDeadline = std::chrono::steady_clock::now() +
+		std::chrono::seconds(2);
+	while(!signal.failurePublished.load() &&
+		  std::chrono::steady_clock::now() < failureDeadline)
+	{
+		std::this_thread::yield();
+	}
+	const bool failurePublished = signal.failurePublished.load();
+
+	if(!failurePublished)
+	{
+		mAampMPDDownloader->RequestStop();
+		mAampMPDDownloader->Release();
+		ADD_FAILURE() << "The failed refresh was not published to the manifest queue";
+		return;
+	}
+
+	auto failedRefresh = mAampMPDDownloader->GetManifest(false, 0);
+	mAampMPDDownloader->RequestStop();
+	auto stoppedManifest = mAampMPDDownloader->GetManifest(false, 0);
+	mAampMPDDownloader->Release();
+
+	ASSERT_TRUE(failedRefresh != nullptr);
+	EXPECT_EQ(AAMPStatusType::eAAMPSTATUS_MANIFEST_DOWNLOAD_ERROR,
+			  failedRefresh->mMPDStatus);
+	EXPECT_EQ(500, failedRefresh->mMPDDownloadResponse->iHttpRetValue);
+	ASSERT_TRUE(stoppedManifest != nullptr);
+	EXPECT_EQ(AAMPStatusType::eAAMPSTATUS_OK, stoppedManifest->mMPDStatus);
+	EXPECT_EQ(std::string(kLiveMpdManifest),
+			  stoppedManifest->mMPDDownloadResponse->getString());
+}
+
+/**
+ * Test that a request to stop the downloader wakes any thread waiting for a manifest.
+ */
+TEST_F(FunctionalTests, AampMPDDownloader_RequestStopWakesManifestWaiter)
+{
+	auto inpData = std::make_shared<ManifestDownloadConfig>(-1);
+	mAampMPDDownloader->Initialize(inpData, appName);
+
+	std::promise<void> waiterStarted;
+	auto waiterStartedFuture = waiterStarted.get_future();
+	auto waiter = std::async(std::launch::async, [this, &waiterStarted]()
+	{
+		waiterStarted.set_value();
+		return mAampMPDDownloader->GetManifest(true, 2000);
+	});
+	waiterStartedFuture.wait();
+	EXPECT_EQ(std::future_status::timeout,
+			  waiter.wait_for(std::chrono::milliseconds(50)));
+
+	mAampMPDDownloader->RequestStop();
+	auto waiterStatus = waiter.wait_for(std::chrono::milliseconds(500));
+	if(waiterStatus != std::future_status::ready)
+	{
+		mAampMPDDownloader->Release();
+	}
+	EXPECT_EQ(std::future_status::ready, waiterStatus);
+
+	auto response = waiter.get();
+	ASSERT_TRUE(response != nullptr);
+	EXPECT_EQ(CURLE_ABORTED_BY_CALLBACK,
+			  response->mMPDDownloadResponse->iHttpRetValue);
+
+	mAampMPDDownloader->Release();
+}
+
+/**
+ * Test that a request to stop the downloader does not wait for a notification callback to complete.
+ */
+TEST_F(FunctionalTests, AampMPDDownloader_RequestStopDoesNotWaitForNotificationCallback)
+{
+	struct CallbackGate
+	{
+		std::mutex mutex;
+		std::condition_variable condition;
+		bool entered = false;
+		bool release = false;
+	} callbackGate;
+
+	auto inpData = std::make_shared<ManifestDownloadConfig>(-1);
+	inpData->mTuneUrl = url1;
+	inpData->mPreProcessedManifest = kLiveMpdManifest;
+	mAampMPDDownloader->Initialize(inpData, appName);
+	mAampMPDDownloader->RegisterCallback([](void *arg)
+	{
+		auto *gate = static_cast<CallbackGate *>(arg);
+		std::unique_lock<std::mutex> lock(gate->mutex);
+		gate->entered = true;
+		gate->condition.notify_all();
+		gate->condition.wait(lock, [gate]() { return gate->release; });
+	}, &callbackGate);
+	mAampMPDDownloader->Start();
+
+	auto firstManifest = mAampMPDDownloader->GetManifest(true, 2000);
+	if(!firstManifest || firstManifest->mMPDStatus != AAMPStatusType::eAAMPSTATUS_OK)
+	{
+		{
+			std::lock_guard<std::mutex> lock(callbackGate.mutex);
+			callbackGate.release = true;
+		}
+		callbackGate.condition.notify_all();
+		mAampMPDDownloader->Release();
+	}
+	ASSERT_TRUE(firstManifest != nullptr);
+	ASSERT_EQ(AAMPStatusType::eAAMPSTATUS_OK, firstManifest->mMPDStatus);
+
+	bool callbackEntered;
+	{
+		std::unique_lock<std::mutex> lock(callbackGate.mutex);
+		callbackEntered = callbackGate.condition.wait_for(
+			lock, std::chrono::seconds(2), [&callbackGate]() { return callbackGate.entered; });
+	}
+	if(!callbackEntered)
+	{
+		{
+			std::lock_guard<std::mutex> lock(callbackGate.mutex);
+			callbackGate.release = true;
+		}
+		callbackGate.condition.notify_all();
+		mAampMPDDownloader->Release();
+		ADD_FAILURE() << "The manifest notification callback did not start";
+		return;
+	}
+
+	std::atomic<bool> stopReturned{false};
+	std::thread stopThread([this, &stopReturned]()
+	{
+		mAampMPDDownloader->RequestStop();
+		stopReturned.store(true);
+	});
+	auto stopDeadline = std::chrono::steady_clock::now() +
+		std::chrono::milliseconds(500);
+	while(!stopReturned.load() && std::chrono::steady_clock::now() < stopDeadline)
+	{
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+	bool stopWasPrompt = stopReturned.load();
+	if(!stopWasPrompt)
+	{
+		{
+			std::lock_guard<std::mutex> lock(callbackGate.mutex);
+			callbackGate.release = true;
+		}
+		callbackGate.condition.notify_all();
+	}
+	stopThread.join();
+	EXPECT_TRUE(stopWasPrompt);
+
+	std::promise<void> releaseStarted;
+	std::promise<void> releaseDone;
+	auto releaseDoneFuture = releaseDone.get_future();
+	std::thread releaseThread([this, &releaseStarted, &releaseDone]()
+	{
+		releaseStarted.set_value();
+		mAampMPDDownloader->Release();
+		releaseDone.set_value();
+	});
+	releaseStarted.get_future().wait();
+	bool releaseWaitedForCallback =
+		releaseDoneFuture.wait_for(std::chrono::milliseconds(50)) ==
+		std::future_status::timeout;
+	{
+		std::lock_guard<std::mutex> lock(callbackGate.mutex);
+		callbackGate.release = true;
+	}
+	callbackGate.condition.notify_all();
+	releaseThread.join();
+
+	EXPECT_TRUE(releaseWaitedForCallback);
+}
+
+/**
+ * Test that RequestStop cancels an active transfer and that the aborted refresh
+ * is discarded rather than recorded as a refresh failure.
+ */
+TEST_F(FunctionalTests, AampMPDDownloader_RequestStopCancelsActiveTransfer)
+{
+	UseMockCurl();
+	CURL *curlHandle = reinterpret_cast<CURL *>(mAampMPDDownloader);
+	CaptureCurlProgressCallback(curlHandle);
+	EXPECT_CALL(*mCurlMock, curl_easy_setopt_ptr(curlHandle, CURLOPT_HEADERDATA, ::testing::_))
+		.Times(::testing::AnyNumber())
+		.WillRepeatedly(Return(CURLE_OK));
+	EXPECT_CALL(*mCurlMock, curl_easy_setopt_ptr(curlHandle, CURLOPT_WRITEDATA, ::testing::_))
+		.Times(::testing::AnyNumber())
+		.WillRepeatedly(Return(CURLE_OK));
+	EXPECT_CALL(*mCurlMock, curl_easy_setopt_str(curlHandle, CURLOPT_URL, ::testing::StrEq(url1)))
+		.WillOnce(Return(CURLE_OK));
+	// The preprocessed manifest supplies the initial tune without curl, so this
+	// Times(1) expectation covers only the subsequent refresh.
+	EXPECT_CALL(*mCurlMock, curl_easy_perform(curlHandle))
+		.Times(1)
+		.WillOnce(::testing::Invoke([this](CURL *)
+		{
+			{
+				std::unique_lock<std::mutex> lock(mCurlMockMutex);
+				mCurlPerformEntered = true;
+				mCurlMockCond.notify_all();
+				mCurlMockCond.wait(lock, [this]() { return mReleaseCurlPerform; });
+			}
+			if(mCurlProgressCallback && mCurlProgressData)
+			{
+				mCurlProgressResult = mCurlProgressCallback(
+					const_cast<void *>(mCurlProgressData), 0, 0, 0, 0);
+			}
+			return mCurlProgressResult == 1
+				? CURLE_ABORTED_BY_CALLBACK
+				: CURLE_RECV_ERROR;
+		}));
+
+	auto inpData = std::make_shared<ManifestDownloadConfig>(-1);
+	inpData->mTuneUrl = url1;
+	inpData->mPreProcessedManifest = kLiveMpdManifest;
+	inpData->mDnldConfig->pCurl = curlHandle;
+	inpData->mDnldConfig->iDownloadRetryCount = 3;
+	mAampMPDDownloader->Initialize(inpData, appName);
+	mAampMPDDownloader->SetBufferAvailability(0);
+	mAampMPDDownloader->Start();
+
+	auto firstManifest = mAampMPDDownloader->GetManifest(true, 2000);
+	ASSERT_TRUE(firstManifest != nullptr);
+	ASSERT_EQ(AAMPStatusType::eAAMPSTATUS_OK, firstManifest->mMPDStatus);
+
+	bool performEntered;
+	{
+		std::unique_lock<std::mutex> lock(mCurlMockMutex);
+		performEntered = mCurlMockCond.wait_for(
+			lock, std::chrono::seconds(3), [this]() { return mCurlPerformEntered; });
+	}
+	if(!performEntered)
+	{
+		{
+			std::lock_guard<std::mutex> lock(mCurlMockMutex);
+			mReleaseCurlPerform = true;
+		}
+		mCurlMockCond.notify_all();
+		mAampMPDDownloader->Release();
+		ADD_FAILURE() << "The refresh transfer did not start";
+		return;
+	}
+
+	std::atomic<bool> stopReturned{false};
+	std::thread stopThread([this, &stopReturned]()
+	{
+		mAampMPDDownloader->RequestStop();
+		stopReturned.store(true);
+	});
+	auto stopDeadline = std::chrono::steady_clock::now() +
+		std::chrono::milliseconds(500);
+	while(!stopReturned.load() && std::chrono::steady_clock::now() < stopDeadline)
+	{
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+	bool stopWasPrompt = stopReturned.load();
+	auto stoppedManifest = stopWasPrompt
+		? mAampMPDDownloader->GetManifest(false, 0)
+		: ManifestDownloadResponsePtr();
+
+	{
+		std::lock_guard<std::mutex> lock(mCurlMockMutex);
+		mReleaseCurlPerform = true;
+	}
+	mCurlMockCond.notify_all();
+	stopThread.join();
+
+	// The aborted refresh must be discarded, not recorded as a refresh failure. The
+	// downloader thread cannot be observed directly, so allow a short window for a
+	// wrongly recorded failure to appear.
+	AAMPStatusType refreshStatus = AAMPStatusType::eAAMPSTATUS_OK;
+	const auto observeDeadline = std::chrono::steady_clock::now() +
+		std::chrono::milliseconds(200);
+	while(refreshStatus == AAMPStatusType::eAAMPSTATUS_OK &&
+		  std::chrono::steady_clock::now() < observeDeadline)
+	{
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		refreshStatus = mAampMPDDownloader->GetManifestRefreshStatus().type;
+	}
+	mAampMPDDownloader->Release();
+
+	EXPECT_TRUE(stopWasPrompt);
+	EXPECT_EQ(1, mCurlProgressResult);
+	EXPECT_EQ(AAMPStatusType::eAAMPSTATUS_OK, refreshStatus);
+	ASSERT_TRUE(stoppedManifest != nullptr);
+	EXPECT_EQ(AAMPStatusType::eAAMPSTATUS_OK, stoppedManifest->mMPDStatus);
+	EXPECT_EQ(std::string(kLiveMpdManifest),
+			  stoppedManifest->mMPDDownloadResponse->getString());
 }
 
 TEST_F(FunctionalTests,

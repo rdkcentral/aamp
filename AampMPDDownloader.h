@@ -258,6 +258,12 @@ public:
 	void Release();
 
 	/**
+	*	@fn RequestStop
+	*	@brief Signal stop, cancel active work, and preserve the last manifest without waiting.
+	*/
+	void RequestStop();
+
+	/**
 	*	@fn Start
 	*	@brief Function to start the download based on the Initialization set
 	*/
@@ -327,7 +333,7 @@ public:
 	 * @fn IsDownloaderDisabled
 	 * @brief Return the Downloader disabled status
 	 */
-	bool IsDownloaderDisabled() {return mReleaseCalled;}
+	bool IsDownloaderDisabled() {return mReleaseCalled || mStopRequested;}
 	/**
 	 * @fn GetLastDownloadMPDSize
 	 * @brief Function to last downloaded manifest data
@@ -449,18 +455,19 @@ private:
 	void harvestManifest();
 private:
 
-	std::queue<ManifestDownloadResponsePtr> mMPDBufferQ;
-	uint32_t mMPDBufferSize; // maximum size of buffer
-	std::mutex mMPDBufferMutex; // mutex to protect buffer
+	std::queue<ManifestDownloadResponsePtr> mMPDBufferQ; // queue to hold downloaded MPD data
+	ManifestDownloadResponsePtr mLastManifestData; // last downloaded MPD data
+	uint32_t mMPDBufferSize; // maximum size of buffer for downloaded MPD data
+	std::mutex mMPDBufferMutex; // mutex to protect the queue of downloaded MPD data
 
-	std::recursive_mutex mMPDDnldMutex;
+	std::recursive_mutex mMPDDnldMutex; // mutex to protect the MPD download process
 	// Download network configuration
-	ManifestDownloadConfigPtr mMPDDnldCfg;
+	ManifestDownloadConfigPtr mMPDDnldCfg; // configuration for MPD download
 	// Remembers which tail-segment drops were already reported; reset by Initialize()
 	std::shared_ptr<TailDropTracker> mTailDropTracker;
 	// Download data
-	ManifestDownloadResponsePtr mMPDData;
-	ManifestDownloadResponsePtr mCachedMPDData;
+	ManifestDownloadResponsePtr mMPDData; // current downloaded MPD data
+	ManifestDownloadResponsePtr mCachedMPDData; // cached MPD data
 
 	uint32_t mRefreshInterval ; 		// refresh interval in mSec
 	int mLatencyValue;			// buffer value to be considered for manifest refresh
@@ -472,19 +479,23 @@ private:
 	AampCurlDownloader mDownloader1;
 	AampCurlDownloader mDownloader2;
 
-	std::mutex mRefreshMtx;
-	std::condition_variable mRefreshCondVar;
+	std::mutex mRefreshMtx; // mutex to protect the refresh interval
+	std::condition_variable mRefreshCondVar; // condition variable to signal changes in the refresh interval
 
-	std::condition_variable mMPDDnldDataCondVar; // waits on mMPDBufferMutex
+	std::condition_variable mMPDDnldDataCondVar; // waits on mMPDBufferMutex for new MPD download data
 
-	std::mutex mMPDNotifierMtx;
-	std::condition_variable mMPDNotifierCondVar;
+	std::mutex mMPDNotifierMtx; // mutex to protect the MPD notifier
+	std::mutex mMPDNotifierWaitMtx; // mutex to protect the MPD notifier wait
+	std::condition_variable mMPDNotifierCondVar; // condition variable to signal changes in the MPD notifier
 
-	std::atomic<bool> mReleaseCalled;
+	std::mutex mReleaseMtx; // mutex to serialise Release(); never held by the worker threads
+	std::atomic<bool> mReleaseCalled; // flag indicating whether Release() has been called
+	std::atomic<bool> mStopRequested{false}; // flag indicating whether a stop has been requested
 	bool mCheckedLLDData;
 	std::string mAppName;
 	ManifestUpdateCallbackFunc mManifestUpdateCb;
 	void *mManifestUpdateCbArg;
+	std::atomic<bool> mManifestUpdateCbRegistered{false};
 
 	unsigned int mManifestRefreshCount; 	/**< counter which keeps the count of manifest/Playlist success refresh */
 

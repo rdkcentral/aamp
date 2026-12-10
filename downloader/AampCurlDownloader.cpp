@@ -155,7 +155,7 @@ AampCurlDownloader::~AampCurlDownloader()
 bool AampCurlDownloader::IsDownloadActive()
 {
 	std::lock_guard<std::mutex> lock(mCurlMutex);
-	return mDownloadActive;
+	return mDownloadActive.load();
 }
 
 int AampCurlDownloader::Download(const std::string &urlStr, std::shared_ptr<DownloadResponse> dnldData )
@@ -169,273 +169,298 @@ int AampCurlDownloader::Download(const std::string &urlStr, std::shared_ptr<Down
 	}
 	else if(mCurl)
 	{
-		if(!mDownloadActive)
 		{
+			std::lock_guard<std::mutex> lock(mCurlMutex);
+			if(mDownloadInProgress)
 			{
-				std::lock_guard<std::mutex> lock(mCurlMutex);
-				mDownloadActive = true;
-				mDownloadResponse = dnldData;
-				mDownloadResponse->sEffectiveUrl = urlStr;
-				CURL_EASY_SETOPT_STRING(mCurl, CURLOPT_URL, urlStr.c_str());
+				AAMPLOG_ERR("Already download in progress.Ignore new request for download %s",urlStr.c_str());
+				return httpRetVal;
 			}
-			// ── Network persona: load once before first download ────────────────
-			// Manifest downloads always precede segment downloads, so loading here
-			// ensures the persona is active for every subsequent GetFile call.
-			// LoadFromFile is internally double-check guarded so this is safe to
-			// call on every manifest refresh; the file is only parsed once.
-			if (mDnldCfg && !mDnldCfg->networkPersonaFile.empty())
-				AampNetworkPersona::Instance().LoadFromFile(mDnldCfg->networkPersonaFile);
+			if(mDownloadCancelRequested)
+			{
+				mDownloadCancelRequested = false;
+				dnldData->iHttpRetValue = CURLE_ABORTED_BY_CALLBACK;
+				return CURLE_ABORTED_BY_CALLBACK;
+			}
+			mDownloadInProgress = true;
+			mDownloadActive = true;
+			mDownloadResponse = dnldData;
+			mDownloadResponse->sEffectiveUrl = urlStr;
+			CURL_EASY_SETOPT_STRING(mCurl, CURLOPT_URL, urlStr.c_str());
+		}
+		// ── Network persona: load once before first download ────────────────
+		// Manifest downloads always precede segment downloads, so loading here
+		// ensures the persona is active for every subsequent GetFile call.
+		// LoadFromFile is internally double-check guarded so this is safe to
+		// call on every manifest refresh; the file is only parsed once.
+		if (mDnldCfg && !mDnldCfg->networkPersonaFile.empty())
+			AampNetworkPersona::Instance().LoadFromFile(mDnldCfg->networkPersonaFile);
 
-			bool loopAgain = false;
-			// High-resolution start time captured before any retry so that total in
-			// downloadCompleteMetrics reflects the full wall-clock span including retries.
-			auto loopStartTimeHR = std::chrono::steady_clock::now();
-			double ttfbSleptMs = 0.0; // TTFB slept on the last attempt; used to synthesize startTransfer
-			do{
-				// Single lock-free atomic load for the entire iteration.
-				// In production (no persona loaded) this is the only overhead: one
-				// acquire-load (~1 ns) with no mutex, no clock call, nothing else.
-				const bool personaActive = AampNetworkPersona::Instance().IsLoaded();
-				// Wall-clock start captured only when throttling is active, so
-				// production builds pay zero cost for the timeout-budget tracking.
-				const long long loopIterStartMs = personaActive ? NOW_STEADY_TS_MS : 0LL;
+		bool loopAgain = false;
+		// High-resolution start time captured before any retry so that total in
+		// downloadCompleteMetrics reflects the full wall-clock span including retries.
+		auto loopStartTimeHR = std::chrono::steady_clock::now();
+		double ttfbSleptMs = 0.0; // TTFB slept on the last attempt; used to synthesize startTransfer
+		do{
+			if(!mDownloadActive || mDownloadCancelRequested)
+			{
+				httpRetVal = CURLE_ABORTED_BY_CALLBACK;
+				break;
+			}
 
-				if( mDnldCfg && mDnldCfg->bCurlThroughput )
+			// Single lock-free atomic load for the entire iteration.
+			// In production (no persona loaded) this is the only overhead: one
+			// acquire-load (~1 ns) with no mutex, no clock call, nothing else.
+			const bool personaActive = AampNetworkPersona::Instance().IsLoaded();
+			// Wall-clock start captured only when throttling is active, so
+			// production builds pay zero cost for the timeout-budget tracking.
+			const long long loopIterStartMs = personaActive ? NOW_STEADY_TS_MS : 0LL;
+
+			if( mDnldCfg && mDnldCfg->bCurlThroughput )
+			{
+				AAMPLOG_MIL( "curl-begin type=%d", eMEDIATYPE_MANIFEST);
+			}
+
+			// ── Network persona: TTFB sleep (test only) ─────────────────────
+			// Sleep before curl_easy_perform to simulate time-to-first-byte.
+			// The sleep is chunked into 50 ms slices so that Release() or a
+			// track-abort can interrupt it without waiting for the full TTFB delay.
+			// ttfbAborted is a separate flag so that httpRetVal (which may be
+			// non-zero on a retry iteration) does not incorrectly gate the sleep
+			// or the subsequent curl_easy_perform call.
+			bool ttfbAborted = false;
+			ttfbSleptMs = 0.0; // reset per iteration — will hold last attempt's value after the loop
+			if (personaActive)
+			{
+				double ttfbRemMs = AampNetworkPersona::Instance().SampleTtfbMs();
+				constexpr double kTtfbChunkMs = 50.0;
+				while (ttfbRemMs >= 1.0 && !ttfbAborted)
 				{
-					AAMPLOG_MIL( "curl-begin type=%d", eMEDIATYPE_MANIFEST);
+					const double sleepMs = std::min(ttfbRemMs, kTtfbChunkMs);
+					usleep(static_cast<useconds_t>(sleepMs * 1000.0));
+					ttfbRemMs -= sleepMs;
+					ttfbSleptMs += sleepMs;
+					std::lock_guard<std::mutex> lk(mCurlMutex);
+					if (!mDownloadActive)
+						ttfbAborted = true;
 				}
+			}
 
-				// ── Network persona: TTFB sleep (test only) ─────────────────────
-				// Sleep before curl_easy_perform to simulate time-to-first-byte.
-				// The sleep is chunked into 50 ms slices so that Release() or a
-				// track-abort can interrupt it without waiting for the full TTFB delay.
-				// ttfbAborted is a separate flag so that httpRetVal (which may be
-				// non-zero on a retry iteration) does not incorrectly gate the sleep
-				// or the subsequent curl_easy_perform call.
-				bool ttfbAborted = false;
-				ttfbSleptMs = 0.0; // reset per iteration — will hold last attempt's value after the loop
-				if (personaActive)
+			// Reset download-progress timers AFTER the TTFB sleep so that
+			// progress-callback timeout checks (iStartTimeout, iStallTimeout,
+			// iLowBWTimeout) measure actual curl transfer time, not wall-clock
+			// time that includes the simulated TTFB delay.
+			mDownloadStartTime = mDownloadUpdatedTime = NOW_STEADY_TS_MS;
+
+			if (ttfbAborted)
+				httpRetVal = CURLE_ABORTED_BY_CALLBACK;
+			else
+				httpRetVal = curl_easy_perform(mCurl);
+
+			// ── Network persona: idle sleep to reach predicted transfer time ─
+			// Pads remaining wall-clock time so that total elapsed
+			// (TTFB + curl + idle) matches the persona's predicted transfer
+			// duration.  This makes AAMP's ABR bandwidth estimator see
+			// realistic throughput without requiring an actual slow network.
+			//
+			// Two safety constraints are enforced:
+			//   1. The idle sleep is capped by the configured download-timeout
+			//      budget (measured from loopIterStartMs so TTFB counts against
+			//      it).  If the persona predicts a longer download than the
+			//      timeout allows, CURLE_OPERATION_TIMEDOUT is returned so
+			//      AAMP's bail/retry logic fires exactly as on a real network.
+			//   2. The sleep is chunked into 50 ms slices and mDownloadActive
+			//      is checked between each slice, so Release() or a track-abort
+			//      can interrupt the sleep immediately rather than blocking for
+			//      the full idle duration.
+			if (personaActive && httpRetVal == CURLE_OK)
+			{
+				const long long tActualCurlMs = NOW_STEADY_TS_MS - mDownloadStartTime;
+				const double predictedTransferMs =
+					AampNetworkPersona::Instance().SampleTransferMs(
+						mDownloadResponse ? mDownloadResponse->mDownloadData.size() : 0);
+				double idleMs = predictedTransferMs - static_cast<double>(tActualCurlMs);
+				AAMPLOG_WARN("AampCurlDownloader: persona idle: predicted=%.0fms actualCurl=%lldms idle=%.0fms timeout_budget=%lldms",
+							predictedTransferMs, tActualCurlMs, idleMs,
+							(mDnldCfg && mDnldCfg->iDownloadTimeout > 0) ? static_cast<long long>(mDnldCfg->iDownloadTimeout) * 1000LL - (NOW_STEADY_TS_MS - loopIterStartMs) : -1LL);
+
+				// Cap idle to the remaining download-timeout budget.
+				if (mDnldCfg && mDnldCfg->iDownloadTimeout > 0)
 				{
-					double ttfbRemMs = AampNetworkPersona::Instance().SampleTtfbMs();
-					constexpr double kTtfbChunkMs = 50.0;
-					while (ttfbRemMs >= 1.0 && !ttfbAborted)
+					const long long totalElapsedMs    = NOW_STEADY_TS_MS - loopIterStartMs;
+					const long long budgetRemainingMs = static_cast<long long>(mDnldCfg->iDownloadTimeout) * 1000LL - totalElapsedMs;
+					if (budgetRemainingMs <= 0)
 					{
-						const double sleepMs = std::min(ttfbRemMs, kTtfbChunkMs);
-						usleep(static_cast<useconds_t>(sleepMs * 1000.0));
-						ttfbRemMs -= sleepMs;
-						ttfbSleptMs += sleepMs;
-						std::lock_guard<std::mutex> lk(mCurlMutex);
-						if (!mDownloadActive)
-							ttfbAborted = true;
-					}
-				}
-
-				// Reset download-progress timers AFTER the TTFB sleep so that
-				// progress-callback timeout checks (iStartTimeout, iStallTimeout,
-				// iLowBWTimeout) measure actual curl transfer time, not wall-clock
-				// time that includes the simulated TTFB delay.
-				mDownloadStartTime = mDownloadUpdatedTime = NOW_STEADY_TS_MS;
-
-				if (ttfbAborted)
-					httpRetVal = CURLE_ABORTED_BY_CALLBACK;
-				else
-					httpRetVal = curl_easy_perform(mCurl);
-
-				// ── Network persona: idle sleep to reach predicted transfer time ─
-				// Pads remaining wall-clock time so that total elapsed
-				// (TTFB + curl + idle) matches the persona's predicted transfer
-				// duration.  This makes AAMP's ABR bandwidth estimator see
-				// realistic throughput without requiring an actual slow network.
-				//
-				// Two safety constraints are enforced:
-				//   1. The idle sleep is capped by the configured download-timeout
-				//      budget (measured from loopIterStartMs so TTFB counts against
-				//      it).  If the persona predicts a longer download than the
-				//      timeout allows, CURLE_OPERATION_TIMEDOUT is returned so
-				//      AAMP's bail/retry logic fires exactly as on a real network.
-				//   2. The sleep is chunked into 50 ms slices and mDownloadActive
-				//      is checked between each slice, so Release() or a track-abort
-				//      can interrupt the sleep immediately rather than blocking for
-				//      the full idle duration.
-				if (personaActive && httpRetVal == CURLE_OK)
-				{
-					const long long tActualCurlMs = NOW_STEADY_TS_MS - mDownloadStartTime;
-					const double predictedTransferMs =
-						AampNetworkPersona::Instance().SampleTransferMs(
-							mDownloadResponse ? mDownloadResponse->mDownloadData.size() : 0);
-					double idleMs = predictedTransferMs - static_cast<double>(tActualCurlMs);
-					AAMPLOG_WARN("AampCurlDownloader: persona idle: predicted=%.0fms actualCurl=%lldms idle=%.0fms timeout_budget=%lldms",
-							 predictedTransferMs, tActualCurlMs, idleMs,
-							 (mDnldCfg && mDnldCfg->iDownloadTimeout > 0) ? static_cast<long long>(mDnldCfg->iDownloadTimeout) * 1000LL - (NOW_STEADY_TS_MS - loopIterStartMs) : -1LL);
-
-					// Cap idle to the remaining download-timeout budget.
-					if (mDnldCfg && mDnldCfg->iDownloadTimeout > 0)
-					{
-						const long long totalElapsedMs    = NOW_STEADY_TS_MS - loopIterStartMs;
-						const long long budgetRemainingMs = static_cast<long long>(mDnldCfg->iDownloadTimeout) * 1000LL - totalElapsedMs;
-						if (budgetRemainingMs <= 0)
-						{
-							// Already over budget — simulate download timeout.
-							AAMPLOG_WARN("AampCurlDownloader: persona idle BUDGET EXCEEDED before sleep — simulating timeout (iDownloadTimeout=%u elapsed=%lldms)",
-									mDnldCfg->iDownloadTimeout, totalElapsedMs);
-							httpRetVal = CURLE_OPERATION_TIMEDOUT;
-							idleMs = 0.0;
-						}
-						else
-						{
-							idleMs = std::min(idleMs, static_cast<double>(budgetRemainingMs));
-						}
-					}
-
-					// Chunked idle sleep with abort and timeout checks.
-					constexpr double kIdleChunkMs = 50.0;
-					while (idleMs >= 1.0 && httpRetVal == CURLE_OK)
-					{
-						const double sleepMs = std::min(idleMs, kIdleChunkMs);
-						usleep(static_cast<useconds_t>(sleepMs * 1000.0));
-						idleMs -= sleepMs;
-
-						// Abort if download was cancelled externally (e.g. Release() called).
-						{
-							std::lock_guard<std::mutex> lk(mCurlMutex);
-							if (!mDownloadActive)
-							{
-								httpRetVal = CURLE_ABORTED_BY_CALLBACK;
-								break;
-							}
-						}
-
-						// Abort if the download-timeout budget has been exhausted.
-						if (mDnldCfg && mDnldCfg->iDownloadTimeout > 0)
-						{
-							const long long totalElapsedMs = NOW_STEADY_TS_MS - loopIterStartMs;
-							if (totalElapsedMs >= static_cast<long long>(mDnldCfg->iDownloadTimeout) * 1000LL)
-							{
-								AAMPLOG_WARN("AampCurlDownloader: persona idle TIMEOUT during sleep — totalElapsed=%lldms budget=%lldms",
-										 totalElapsedMs, static_cast<long long>(mDnldCfg->iDownloadTimeout) * 1000LL);
-								httpRetVal = CURLE_OPERATION_TIMEDOUT;
-								break;
-							}
-						}
-					}
-				}
-				loopAgain = false;
-				numDownloadAttempts++;
-				if(httpRetVal == CURLE_OK)
-				{
-					if( memcmp(urlStr.c_str(), "file:", 5) == 0 )
-					{ // file uri scheme
-						// libCurl does not provide CURLINFO_RESPONSE_CODE for 'file:' protocol.
-						// Handle CURL_OK to http_code mapping here, other values handled below (see http_code = res).
-						httpRetVal = mDownloadResponse->iHttpRetValue = 200;
+						// Already over budget — simulate download timeout.
+						AAMPLOG_WARN("AampCurlDownloader: persona idle BUDGET EXCEEDED before sleep — simulating timeout (iDownloadTimeout=%u elapsed=%lldms)",
+								mDnldCfg->iDownloadTimeout, totalElapsedMs);
+						httpRetVal = CURLE_OPERATION_TIMEDOUT;
+						idleMs = 0.0;
 					}
 					else
 					{
-						httpRetVal = mDownloadResponse->iHttpRetValue = (int)aamp_CurlEasyGetinfoLong( mCurl, CURLINFO_RESPONSE_CODE );
+						idleMs = std::min(idleMs, static_cast<double>(budgetRemainingMs));
 					}
+				}
 
-					numRetriesAllowed = mDnldCfg?mDnldCfg->iDownloadRetryCount:0;
-					if(mDownloadResponse->iHttpRetValue == 408 && numRetriesAllowed == 0)
+				// Chunked idle sleep with abort and timeout checks.
+				constexpr double kIdleChunkMs = 50.0;
+				while (idleMs >= 1.0 && httpRetVal == CURLE_OK)
+				{
+					const double sleepMs = std::min(idleMs, kIdleChunkMs);
+					usleep(static_cast<useconds_t>(sleepMs * 1000.0));
+					idleMs -= sleepMs;
+
+					// Abort if download was cancelled externally (e.g. Release() called).
 					{
-						numRetriesAllowed++;
-					}
-					else if (mDownloadResponse->iHttpRetValue == 502 &&  mDnldCfg && mDnldCfg->iDownload502RetryCount)
-					{
-						numRetriesAllowed = mDnldCfg->iDownload502RetryCount;
-					}
-					AAMPLOG_INFO("Download Status Ret:%d %s", mDownloadResponse->iHttpRetValue, urlStr.c_str());
-					if ( numDownloadAttempts <= numRetriesAllowed )
-					{
-						//make http 408 retry-worthy as well
-						if(mDownloadResponse->iHttpRetValue == 408 ||
-								(mDownloadResponse->iHttpRetValue != 200 &&
-								mDownloadResponse->iHttpRetValue != 204 &&
-								mDownloadResponse->iHttpRetValue != 206 &&
-								mDownloadResponse->iHttpRetValue >= 500 ))
+						std::lock_guard<std::mutex> lk(mCurlMutex);
+						if (!mDownloadActive)
 						{
-							AAMPLOG_WARN("Download failed due to Server error http-%d numDownloadAttempts %d numRetriesAllowed %d",mDownloadResponse->iHttpRetValue,numDownloadAttempts,numRetriesAllowed);
-							int retryDelayMs = mDnldCfg ? ((mDownloadResponse->iHttpRetValue == 502) ? mDnldCfg->iDownload502RetryWaitMs : mDnldCfg->iDownloadRetryWaitMs) : 0;
-							std::this_thread::sleep_for(std::chrono::milliseconds(retryDelayMs));
-							loopAgain = true; //retry on manifest download failure
+							httpRetVal = CURLE_ABORTED_BY_CALLBACK;
+							break;
 						}
 					}
+
+					// Abort if the download-timeout budget has been exhausted.
+					if (mDnldCfg && mDnldCfg->iDownloadTimeout > 0)
+					{
+						const long long totalElapsedMs = NOW_STEADY_TS_MS - loopIterStartMs;
+						if (totalElapsedMs >= static_cast<long long>(mDnldCfg->iDownloadTimeout) * 1000LL)
+						{
+							AAMPLOG_WARN("AampCurlDownloader: persona idle TIMEOUT during sleep — totalElapsed=%lldms budget=%lldms",
+										totalElapsedMs, static_cast<long long>(mDnldCfg->iDownloadTimeout) * 1000LL);
+							httpRetVal = CURLE_OPERATION_TIMEDOUT;
+							break;
+						}
+					}
+				}
+			}
+			loopAgain = false;
+			numDownloadAttempts++;
+			if(httpRetVal == CURLE_OK)
+			{
+				if( memcmp(urlStr.c_str(), "file:", 5) == 0 )
+				{ // file uri scheme
+					// libCurl does not provide CURLINFO_RESPONSE_CODE for 'file:' protocol.
+					// Handle CURL_OK to http_code mapping here, other values handled below (see http_code = res).
+					httpRetVal = mDownloadResponse->iHttpRetValue = 200;
 				}
 				else
 				{
-					if(numDownloadAttempts <= numRetriesAllowed)
-					{ //Attempt retry for partial downloads, which have a higher chance to succeed
-						if (httpRetVal == CURLE_COULDNT_CONNECT || IsCurlTimeoutFailure (httpRetVal) ||
-							httpRetVal == CURLE_SEND_ERROR || httpRetVal == CURLE_RECV_ERROR ||
-							httpRetVal == CURLE_COULDNT_RESOLVE_HOST)
+					httpRetVal = mDownloadResponse->iHttpRetValue = (int)aamp_CurlEasyGetinfoLong( mCurl, CURLINFO_RESPONSE_CODE );
+				}
+
+				numRetriesAllowed = mDnldCfg?mDnldCfg->iDownloadRetryCount:0;
+				if(mDownloadResponse->iHttpRetValue == 408 && numRetriesAllowed == 0)
+				{
+					numRetriesAllowed++;
+				}
+				else if (mDownloadResponse->iHttpRetValue == 502 &&  mDnldCfg && mDnldCfg->iDownload502RetryCount)
+				{
+					numRetriesAllowed = mDnldCfg->iDownload502RetryCount;
+				}
+				AAMPLOG_INFO("Download Status Ret:%d %s", mDownloadResponse->iHttpRetValue, urlStr.c_str());
+				if ( numDownloadAttempts <= numRetriesAllowed )
+				{
+					//make http 408 retry-worthy as well
+					if(mDownloadResponse->iHttpRetValue == 408 ||
+							(mDownloadResponse->iHttpRetValue != 200 &&
+							mDownloadResponse->iHttpRetValue != 204 &&
+							mDownloadResponse->iHttpRetValue != 206 &&
+							mDownloadResponse->iHttpRetValue >= 500 ))
+					{
+						AAMPLOG_WARN("Download failed due to Server error http-%d numDownloadAttempts %d numRetriesAllowed %d",mDownloadResponse->iHttpRetValue,numDownloadAttempts,numRetriesAllowed);
+						int retryDelayMs = mDnldCfg ? ((mDownloadResponse->iHttpRetValue == 502) ? mDnldCfg->iDownload502RetryWaitMs : mDnldCfg->iDownloadRetryWaitMs) : 0;
+						std::unique_lock<std::mutex> retryLock(mCurlMutex);
+						mDownloadCancelCondVar.wait_for(retryLock, std::chrono::milliseconds(retryDelayMs), [this]()
 						{
-							AAMPLOG_WARN("Download failed due to curl error %d numDownloadAttempts %d numRetriesAllowed %d", httpRetVal, numDownloadAttempts, numRetriesAllowed);
-							loopAgain = true;
-						}
+							return mDownloadCancelRequested.load();
+						});
+						loopAgain = true; //retry on manifest download failure
 					}
 				}
-				if (loopAgain)
-				{
-					// A failed attempt can leave a partial or error body and headers; the write callbacks append.
-					std::lock_guard<std::mutex> lock(mCurlMutex);
-					this->mDownloadResponse->mDownloadData.clear();
-					this->mDownloadResponse->mResponseHeader.clear();
-					mWriteCallbackBufferSize = 0;
+			}
+			else
+			{
+				if(numDownloadAttempts <= numRetriesAllowed)
+				{ //Attempt retry for partial downloads, which have a higher chance to succeed
+					if (httpRetVal == CURLE_COULDNT_CONNECT || IsCurlTimeoutFailure (httpRetVal) ||
+						httpRetVal == CURLE_SEND_ERROR || httpRetVal == CURLE_RECV_ERROR ||
+						httpRetVal == CURLE_COULDNT_RESOLVE_HOST)
+					{
+						AAMPLOG_WARN("Download failed due to curl error %d numDownloadAttempts %d numRetriesAllowed %d", httpRetVal, numDownloadAttempts, numRetriesAllowed);
+						loopAgain = true;
+					}
 				}
-			}while(loopAgain);
-
-			/*
-			 * Assigning curl error to http_code, for sending the error code as
-			 * part of error event if required
-			 * We can distinguish curl error and http error based on value
-			 * curl errors are below 100 and http error starts from 100
-			 */
-			if( httpRetVal == CURLE_FILE_COULDNT_READ_FILE )
-			{
-				mDownloadResponse->iHttpRetValue = httpRetVal = 404; // translate file not found to URL not found
 			}
-			else if(mDownloadResponse->mAbortReason == eCURL_ABORT_REASON_LOW_BANDWIDTH_TIMEDOUT)
-			{ // Timed out wrt configured low bandwidth timeout.
-				mDownloadResponse->iHttpRetValue = httpRetVal = CURLE_OPERATION_TIMEDOUT;
-			}
-			// update the download response metrics for success and failure case 
-			// and for last attempt only (if retries enabled)
-			updateResponseParams();
-			// Override total/downloadbps with cumulative wall time across all retry attempts.
-			// CURLINFO_TOTAL_TIME (set by updateResponseParams) only reflects the last attempt,
-			// which causes autotriage timeline tools to see a long idle gap instead of a long bar.
-			if (mDnldCfg && mDnldCfg->bNeedDownloadMetrics)
+			if (loopAgain)
 			{
+				// A failed attempt can leave a partial or error body and headers; the write callbacks append.
 				std::lock_guard<std::mutex> lock(mCurlMutex);
-				double cumulativeTotal = std::chrono::duration<double>(
-					std::chrono::steady_clock::now() - loopStartTimeHR).count();
-				// Always override total: CURLINFO_TOTAL_TIME only covers the last attempt.
-				mDownloadResponse->downloadCompleteMetrics.total = cumulativeTotal;
-				// Synthesize startTransfer to include persona TTFB so HttpRequestEnd
-				// is indistinguishable from a real impaired-network session.
-				if (AampNetworkPersona::Instance().IsLoaded() && httpRetVal == CURLE_OK)
-				{
-					mDownloadResponse->downloadCompleteMetrics.startTransfer += ttfbSleptMs / 1000.0;
-				}
-				if (cumulativeTotal > 0)
-				{
-					mDownloadResponse->downloadCompleteMetrics.downloadbps =
-						(long)(mDownloadResponse->downloadCompleteMetrics.dlSize * 8 / cumulativeTotal);
-				}
+				this->mDownloadResponse->mDownloadData.clear();
+				this->mDownloadResponse->mResponseHeader.clear();
+				mWriteCallbackBufferSize = 0;
 			}
-			mDownloadActive = false;
-			mDownloadResponse->iHttpRetValue = httpRetVal;		
-			if( mDnldCfg && mDnldCfg->bCurlThroughput )
+		} while (loopAgain && mDownloadActive && !mDownloadCancelRequested);
+		if(loopAgain)
+		{
+			// Exited with a retry still pending, so it was cancelled during the retry wait.
+			// Report the cancellation rather than the failed attempt's error.
+			httpRetVal = CURLE_ABORTED_BY_CALLBACK;
+		}
+		/*
+			* Assigning curl error to http_code, for sending the error code as
+			* part of error event if required
+			* We can distinguish curl error and http error based on value
+			* curl errors are below 100 and http error starts from 100
+			*/
+		if( httpRetVal == CURLE_FILE_COULDNT_READ_FILE )
+		{
+			mDownloadResponse->iHttpRetValue = httpRetVal = 404; // translate file not found to URL not found
+		}
+		else if(mDownloadResponse->mAbortReason == eCURL_ABORT_REASON_LOW_BANDWIDTH_TIMEDOUT)
+		{ // Timed out wrt configured low bandwidth timeout.
+			mDownloadResponse->iHttpRetValue = httpRetVal = CURLE_OPERATION_TIMEDOUT;
+		}
+		// update the download response metrics for success and failure case
+		// and for last attempt only (if retries enabled)
+		updateResponseParams();
+		// Override total/downloadbps with cumulative wall time across all retry attempts.
+		// CURLINFO_TOTAL_TIME (set by updateResponseParams) only reflects the last attempt,
+		// which causes autotriage timeline tools to see a long idle gap instead of a long bar.
+		if (mDnldCfg && mDnldCfg->bNeedDownloadMetrics)
+		{
+			std::lock_guard<std::mutex> lock(mCurlMutex);
+			double cumulativeTotal = std::chrono::duration<double>(
+				std::chrono::steady_clock::now() - loopStartTimeHR).count();
+			// Always override total: CURLINFO_TOTAL_TIME only covers the last attempt.
+			mDownloadResponse->downloadCompleteMetrics.total = cumulativeTotal;
+			// Synthesize startTransfer to include persona TTFB so HttpRequestEnd
+			// is indistinguishable from a real impaired-network session.
+			if (AampNetworkPersona::Instance().IsLoaded() && httpRetVal == CURLE_OK)
 			{
-				AAMPLOG_MIL( "curl-end type=%d appConnect=%f redirect=%f error=%d",
-					   eMEDIATYPE_MANIFEST,
-					   mDownloadResponse->downloadCompleteMetrics.appConnect,
-					   mDownloadResponse->downloadCompleteMetrics.redirect,
-					   mDownloadResponse->iHttpRetValue );
+				mDownloadResponse->downloadCompleteMetrics.startTransfer += ttfbSleptMs / 1000.0;
+			}
+			if (cumulativeTotal > 0)
+			{
+				mDownloadResponse->downloadCompleteMetrics.downloadbps =
+					(long)(mDownloadResponse->downloadCompleteMetrics.dlSize * 8 / cumulativeTotal);
 			}
 		}
-		else
+		mDownloadResponse->iHttpRetValue = httpRetVal;
+		if( mDnldCfg && mDnldCfg->bCurlThroughput )
 		{
-			AAMPLOG_ERR("Already download in progress.Ignore new request for download %s",urlStr.c_str());
+			AAMPLOG_MIL( "curl-end type=%d appConnect=%f redirect=%f error=%d",
+					eMEDIATYPE_MANIFEST,
+					mDownloadResponse->downloadCompleteMetrics.appConnect,
+					mDownloadResponse->downloadCompleteMetrics.redirect,
+					mDownloadResponse->iHttpRetValue );
+		}
+		{
+			std::lock_guard<std::mutex> lock(mCurlMutex);
+			mDownloadActive = false;
+			mDownloadInProgress = false;
+			mDownloadCancelRequested = false;
 		}
 	}
 	else
@@ -532,12 +557,16 @@ void AampCurlDownloader::Initialize(std::shared_ptr<DownloadConfig> dnldCfg)
 			mCurl =	mDnldCfg->pCurl;
 		}
 		updateCurlParams();
+		mDownloadActive = false;
+		mDownloadCancelRequested = false;
+		mDownloadInProgress = false;
 	}
 }
 
 
 void AampCurlDownloader::Release()
 {
+	CancelDownload();
 	std::lock_guard<std::mutex> lock(mCurlMutex);
 	mDownloadActive = false;
 }
@@ -553,6 +582,14 @@ void AampCurlDownloader::CleanupCurlHeaderResources()
 		curl_slist_free_all(mHeaders);
 		mHeaders = NULL;
 	}
+}
+
+void AampCurlDownloader::CancelDownload()
+{
+	std::lock_guard<std::mutex> lock(mCurlMutex);
+	mDownloadCancelRequested = true;
+	mDownloadActive = false;
+	mDownloadCancelCondVar.notify_all();
 }
 
 
@@ -772,7 +809,7 @@ int AampCurlDownloader::progress_callback(
 	if (!mDownloadActive)
 	{
 		rc = 1; // trigger curl to abort early and return CURLE_ABORTED_BY_CALLBACK
-		AAMPLOG_WARN("Abort download... Release called");
+		AAMPLOG_WARN("Abort download... cancellation requested");
 	}
 	else
 	{
