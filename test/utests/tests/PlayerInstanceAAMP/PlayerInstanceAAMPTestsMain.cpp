@@ -29,6 +29,7 @@
 #include "MockAampGstPlayer.h"
 #include "MockStreamAbstractionAAMP.h"
 #include "MockAampStreamSinkManager.h"
+#include "MockAampMPDDownloader.h"
 #include "main_aamp.h"
 
 using ::testing::_;
@@ -821,6 +822,51 @@ TEST_F(PlayerInstanceAAMPTests, PauseAt_Stop)
 	EXPECT_CALL(*g_mockPrivateInstanceAAMP, StartPausePositionMonitoring(_)).Times(0);
 
 	mPlayerInstance->Stop();
+}
+
+/**
+ * @brief Stop requests an in-flight manifest abort without releasing the
+ * downloader.
+ */
+TEST_F(PlayerInstanceAAMPTests, StopRequestsManifestAbortWithoutReleasingDownloader)
+{
+	struct TestablePrivateInstanceAAMP : PrivateInstanceAAMP
+	{
+		using PrivateInstanceAAMP::PrivateInstanceAAMP;
+
+		void SetMPDDownloader(AampMPDDownloader *downloader)
+		{
+			mMPDDownloaderInstance = downloader;
+		}
+	};
+
+	auto stopAamp = std::make_unique<TestablePrivateInstanceAAMP>(gpGlobalConfig);
+	auto mpdDownloader = std::make_unique<AampMPDDownloader>();
+	stopAamp->SetMPDDownloader(mpdDownloader.get());
+	stopAamp->initialManifestFetchInProgress = true;
+	PrivateInstanceAAMP *originalAamp = mPlayerInstance->aamp;
+	mPlayerInstance->aamp = stopAamp.get();
+	auto mpdDownloaderMock =
+		std::make_shared<::testing::StrictMock<MockAampMPDDownloader>>();
+	g_mockAampMPDDownloader = mpdDownloaderMock;
+
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, GetState())
+		.WillRepeatedly(Return(eSTATE_IDLE));
+	EXPECT_CALL(*mpdDownloaderMock, Release()).Times(0);
+	EXPECT_CALL(*g_mockAampScheduler, DisableScheduleTask()).Times(1);
+	EXPECT_CALL(*g_mockAampScheduler, EnableScheduleTask()).Times(1);
+	::testing::Sequence stopOrder;
+	EXPECT_CALL(*mpdDownloaderMock, RequestStop())
+		.Times(1)
+		.InSequence(stopOrder);
+	EXPECT_CALL(*g_mockAampScheduler, SuspendScheduler())
+		.Times(1)
+		.InSequence(stopOrder);
+
+	mPlayerInstance->Stop();
+
+	mPlayerInstance->aamp = originalAamp;
+	g_mockAampMPDDownloader.reset();
 }
 
 // Testing calling Seek cancels any pause position monitoring
