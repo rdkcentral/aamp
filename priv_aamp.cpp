@@ -130,6 +130,8 @@ struct gActivePrivAAMP_t
 	PrivateInstanceAAMP* pAAMP;
 	bool reTune;
 	int numPtsErrors;
+	uint32_t retuneTuneHelperCount;
+	bool checkStreamerStalled;
 };
 
 static std::list<gActivePrivAAMP_t> gActivePrivAAMPs = std::list<gActivePrivAAMP_t>();
@@ -354,6 +356,18 @@ static gboolean PrivateInstanceAAMP_ProcessDiscontinuity(gpointer ptr)
 }
 
 /**
+ * @brief Idle task to report underflow buffering state and pause the pipeline
+ * @param ptr pointer to PrivateInstanceAAMP object
+ * @retval G_SOURCE_REMOVE
+ */
+static gboolean PrivateInstanceAAMP_UnderflowBuffering(gpointer ptr)
+{
+	PrivateInstanceAAMP* aamp = (PrivateInstanceAAMP*) ptr;
+	aamp->ProcessUnderflowBuffering();
+	return G_SOURCE_REMOVE;
+}
+
+/**
  * @brief Tune again to currently viewing asset. Used for internal error handling
  * @param ptr pointer to PrivateInstanceAAMP object
  * @retval G_SOURCE_REMOVE
@@ -363,6 +377,8 @@ static gboolean PrivateInstanceAAMP_Retune(gpointer ptr)
 	PrivateInstanceAAMP* aamp = (PrivateInstanceAAMP*) ptr;
 	bool activeAAMPFound = false;
 	bool reTune = false;
+	uint32_t retuneTuneHelperCount = 0;
+	bool checkStreamerStalled = true;
 	gActivePrivAAMP_t *gAAMPInstance = NULL;
 	std::unique_lock<std::mutex> lock(gMutex);
 	for (std::list<gActivePrivAAMP_t>::iterator iter = gActivePrivAAMPs.begin(); iter != gActivePrivAAMPs.end(); iter++)
@@ -372,6 +388,8 @@ static gboolean PrivateInstanceAAMP_Retune(gpointer ptr)
 			gAAMPInstance = &(*iter);
 			activeAAMPFound = true;
 			reTune = gAAMPInstance->reTune;
+			retuneTuneHelperCount = gAAMPInstance->retuneTuneHelperCount;
+			checkStreamerStalled = gAAMPInstance->checkStreamerStalled;
 			break;
 		}
 	}
@@ -385,16 +403,30 @@ static gboolean PrivateInstanceAAMP_Retune(gpointer ptr)
 	}
 	else
 	{
-		if (aamp->mSinkPaused.load())
-		{
-			aamp->mSinkPaused = false;
-		}
-
 		aamp->mIsRetuneInProgress = true;
 		lock.unlock();
 
 		aamp->AcquireStreamLock();
-		aamp->TuneHelper(eTUNETYPE_RETUNE);
+		// The error may belong to a pipeline that was replaced while this task waited for mStreamLock.
+		if (aamp->mTuneHelperCount.load() != retuneTuneHelperCount)
+		{
+			AAMPLOG_WARN("PrivateInstanceAAMP: Ignore stale reTune request");
+		}
+		// Veto is evaluated here, under mStreamLock, rather than on the (GStreamer/Rialto) thread that reported the error
+		else if (checkStreamerStalled && aamp->mpStreamAbstractionAAMP &&
+				 aamp->mpStreamAbstractionAAMP->IsStreamerStalled())
+		{
+			AAMPLOG_WARN("PrivateInstanceAAMP: Ignore reTune due to playback stall");
+		}
+		else
+		{
+			if (aamp->mSinkPaused.load())
+			{
+				aamp->mSinkPaused = false;
+			}
+			aamp->AdditionalTuneFailLogEntries();
+			aamp->TuneHelper(eTUNETYPE_RETUNE);
+		}
 		aamp->ReleaseStreamLock();
 
 		lock.lock();
@@ -1360,7 +1392,7 @@ PrivateInstanceAAMP::PrivateInstanceAAMP(AampConfig *config) : mReportProgressPo
 	}
 	{
 		std::lock_guard<std::mutex> guard(gMutex);
-		gActivePrivAAMP_t gAAMPInstance = { this, false, 0 };
+		gActivePrivAAMP_t gAAMPInstance = { this, false, 0, mTuneHelperCount.load(), true };
 		gActivePrivAAMPs.push_back(gAAMPInstance);
 	}
 	mPendingAsyncEvents.clear();
@@ -3202,9 +3234,12 @@ bool PrivateInstanceAAMP::ProcessPendingDiscontinuity()
 		// This can lead to discontinuity stall detection kicking in. So once we start discontinuity processing, reset the flags
 		ResetDiscontinuityInTracks();
 		ResetTrackDiscontinuityIgnoredStatus();
-		lastUnderFlowTimeMs[eMEDIATYPE_VIDEO] = 0;
-		lastUnderFlowTimeMs[eMEDIATYPE_AUDIO] = 0;
-		lastUnderFlowTimeMs[eMEDIATYPE_AUX_AUDIO] = 0;
+		{
+			std::lock_guard<std::mutex> guard(mUnderflowTimestampMutex);
+			lastUnderFlowTimeMs[eMEDIATYPE_VIDEO] = 0;
+			lastUnderFlowTimeMs[eMEDIATYPE_AUDIO] = 0;
+			lastUnderFlowTimeMs[eMEDIATYPE_AUX_AUDIO] = 0;
+		}
 
 		{
 			double newPosition = GetPositionSeconds();
@@ -5311,10 +5346,14 @@ void PrivateInstanceAAMP::TuneHelper(TuneType tuneType, bool seekWhilePaused)
 {
 	bool newTune;
 
+	mTuneHelperCount++;
 	aampApplyThreadPrioFromEnv("AAMP_AV_PIPELINE_PRIORITY", SCHED_OTHER, 0);
-	for (int i = 0; i < AAMP_TRACK_COUNT; i++)
 	{
-		lastUnderFlowTimeMs[i] = 0;
+		std::lock_guard<std::mutex> guard(mUnderflowTimestampMutex);
+		for (int i = 0; i < AAMP_TRACK_COUNT; i++)
+		{
+			lastUnderFlowTimeMs[i] = 0;
+		}
 	}
 	{
 		std::lock_guard<std::recursive_mutex> guard(mFragmentCachingLock);
@@ -7865,6 +7904,8 @@ void PrivateInstanceAAMP::Stop( bool isDestructing )
 		mAutoResumeTaskId = AAMP_TASK_ID_INVALID;
 		mAutoResumeTaskPending = false;
 	}
+	// Queued underflow tasks have been dropped by the scheduler; allow the next session to queue a new one
+	mUnderflowBufferTaskPending = false;
 	DisableDownloads();
 	//Moved the tsb delete request from XRE to AAMP to avoid the HTTP-404 erros
 	if(IsFogTSBSupported())
@@ -8398,10 +8439,50 @@ bool PrivateInstanceAAMP::Discontinuity(AampMediaType track, bool setDiscontinui
 }
 
 /**
+ * @brief Report buffer underflow and pause the pipeline if the video buffer is empty.
+ */
+void PrivateInstanceAAMP::ProcessUnderflowBuffering()
+{
+	// Clear first so an underflow reported while this runs queues another evaluation
+	mUnderflowBufferTaskPending = false;
+
+	std::lock_guard<std::recursive_mutex> guard(mStreamLock);
+	// TuneHelper() runs with mStreamLock held, so the count is stable here. A tune/seek ran after the underflow
+	// was reported (e.g. this task was queued behind a seek), so the buffer state it saw no longer applies.
+	if (mUnderflowTuneHelperCount != mTuneHelperCount)
+	{
+		AAMPLOG_INFO("Ignore underflow buffering, tune/seek occurred since the underflow was reported");
+		return;
+	}
+	if ((GetState() != eSTATE_PLAYING) || mSeekOperationInProgress || (AAMP_NORMAL_PLAY_RATE != rate))
+	{
+		AAMPLOG_INFO("Ignore underflow buffering, state = %d, mSeekOperationInProgress = %d", GetState(), mSeekOperationInProgress);
+		return;
+	}
+
+	if (mpStreamAbstractionAAMP == nullptr || mpStreamAbstractionAAMP->IsStreamerStalled())
+	{
+		return;
+	}
+
+	MediaTrack* mediaTrack = mpStreamAbstractionAAMP->GetMediaTrack((TrackType)eMEDIATYPE_VIDEO);
+	if (mediaTrack && (mediaTrack->GetBufferStatus() == BUFFER_STATUS_RED))
+	{
+		SendBufferChangeEvent(true);  // Buffer state changed, buffer Under flow started
+		if (!mSinkPaused.load() && !PausePipeline(true, true))
+		{
+			AAMPLOG_ERR("Failed to pause the Pipeline");
+		}
+	}
+}
+
+/**
  * @brief Schedules retune or discontinuity processing based on state.
  */
 void PrivateInstanceAAMP::ScheduleRetune(PlaybackErrorType errorType, AampMediaType trackType, bool bufferFull)
 {
+	const uint32_t tuneHelperCount = mTuneHelperCount.load();
+	const bool lowLatencyMode = mLowLatencyModeSnapshot.load();
 	std::unique_lock<std::mutex> gLock(gMutex, std::defer_lock);
 	if (AAMP_NORMAL_PLAY_RATE == rate && ContentType_EAS != mContentType)
 	{
@@ -8452,44 +8533,26 @@ void PrivateInstanceAAMP::ScheduleRetune(PlaybackErrorType errorType, AampMediaT
 
 		lock.unlock();
 
-		// Take a local copy of the stream abstraction to check for tune
-		// NOTE - this copy is taken outside of the mutex protection as it is only used to see if it has changed while waiting
-		// for the mutex (i.e. checks to see if a 'retune' occurred). It should NOT be dereferenced as it may be invalid after the lock
-		const StreamAbstractionAAMP *oldStreamAbstraction = mpStreamAbstractionAAMP;
-		std::lock_guard<std::recursive_mutex> guard(mStreamLock); // protect mpStreamAbstractionAAMP (this must cover calls to AdditionalTuneFailLogEntries)
-
-		// Check that the stream abstraction has not changed while waiting for the mutex (we have not done some form of tune).
-		if (oldStreamAbstraction != mpStreamAbstractionAAMP)
-		{
-			AAMPLOG_WARN("PrivateInstanceAAMP: Ignore reTune due to stream changed");
-			return;
-		}
-
-		if (mpStreamAbstractionAAMP && mpStreamAbstractionAAMP->IsStreamerStalled())
-		{
-			AAMPLOG_WARN("PrivateInstanceAAMP: Ignore reTune due to playback stall");
-			return;
-		}
-		else if (!ISCONFIGSET_PRIV(eAAMPConfig_InternalReTune))
+		if (!ISCONFIGSET_PRIV(eAAMPConfig_InternalReTune))
 		{
 			AAMPLOG_WARN("PrivateInstanceAAMP: Ignore reTune as disabled in configuration");
 			return;
 		}
 
-		MediaTrack* mediaTrack = (mpStreamAbstractionAAMP != NULL) ? (mpStreamAbstractionAAMP->GetMediaTrack((TrackType)trackType)) : NULL;
-
-		if((ISCONFIGSET_PRIV(eAAMPConfig_ReportBufferEvent)) &&
-		(errorType == eGST_ERROR_UNDERFLOW) &&
-		(trackType == eMEDIATYPE_VIDEO) &&
-		(mediaTrack) &&
-		(mediaTrack->GetBufferStatus() == BUFFER_STATUS_RED)
-		&& (!bufferFull)
-		)
+		// This path can run on the GStreamer/Rialto message thread, which may be what a mStreamLock holder
+		// (e.g. SetVideoMute) is waiting on, so it must not take mStreamLock. Checks that need
+		// mpStreamAbstractionAAMP are deferred to the scheduler (ProcessUnderflowBuffering / PrivateInstanceAAMP_Retune).
+		if (ISCONFIGSET_PRIV(eAAMPConfig_ReportBufferEvent) &&
+			(errorType == eGST_ERROR_UNDERFLOW) &&
+			(trackType == eMEDIATYPE_VIDEO) &&
+			(!bufferFull))
 		{
-			SendBufferChangeEvent(true);  // Buffer state changed, buffer Under flow started
-			if (!mSinkPaused.load() &&  !PausePipeline(true, true))
+			// Always record the latest underflow so a task queued before a seek is dropped, while a fresh underflow after it is not
+			mUnderflowTuneHelperCount = mTuneHelperCount.load();
+			if (!mUnderflowBufferTaskPending.exchange(true) &&
+				(ScheduleAsyncTask(PrivateInstanceAAMP_UnderflowBuffering, (void *)this, "PrivateInstanceAAMP_UnderflowBuffering") == AAMP_TASK_ID_INVALID))
 			{
-					AAMPLOG_ERR("Failed to pause the Pipeline");
+				mUnderflowBufferTaskPending = false;
 			}
 		}
 
@@ -8510,13 +8573,22 @@ void PrivateInstanceAAMP::ScheduleRetune(PlaybackErrorType errorType, AampMediaT
 					if(eGST_ERROR_PTS == errorType || eGST_ERROR_UNDERFLOW == errorType)
 					{
 						long long now = aamp_GetCurrentTimeMS();
-						long long lastErrorReportedTimeMs = lastUnderFlowTimeMs[trackType];
+						long long lastErrorReportedTimeMs;
+						{
+							std::lock_guard<std::mutex> guard(mUnderflowTimestampMutex);
+							if (tuneHelperCount != mTuneHelperCount.load())
+							{
+								return;
+							}
+							lastErrorReportedTimeMs = lastUnderFlowTimeMs[trackType];
+							lastUnderFlowTimeMs[trackType] = now;
+						}
 						int ptsErrorThresholdValue = GETCONFIGVALUE_PRIV(eAAMPConfig_PTSErrorThreshold);
 						if (lastErrorReportedTimeMs)
 						{
 							bool isRetuneRequired = false;
 							long long diffMs = (now - lastErrorReportedTimeMs);
-							if(GetLLDashServiceData()->lowLatencyMode )
+							if(lowLatencyMode)
 							{
 								if (diffMs < AAMP_MAX_TIME_LL_BW_UNDERFLOWS_TO_TRIGGER_RETUNE_MS)
 								{
@@ -8539,10 +8611,11 @@ void PrivateInstanceAAMP::ScheduleRetune(PlaybackErrorType errorType, AampMediaT
 									gAAMPInstance->numPtsErrors, ptsErrorThresholdValue);
 									gAAMPInstance->numPtsErrors = 0;
 									gAAMPInstance->reTune = true;
+									gAAMPInstance->retuneTuneHelperCount = tuneHelperCount;
+									gAAMPInstance->checkStreamerStalled = true;
 									AAMPLOG_WARN("PrivateInstanceAAMP: Schedule Retune. diffMs %lld < threshold %lld",
-										diffMs, GetLLDashServiceData()->lowLatencyMode?
+										diffMs, lowLatencyMode?
 										AAMP_MAX_TIME_LL_BW_UNDERFLOWS_TO_TRIGGER_RETUNE_MS:AAMP_MAX_TIME_BW_UNDERFLOWS_TO_TRIGGER_RETUNE_MS);
-									AdditionalTuneFailLogEntries();
 									ScheduleAsyncTask(PrivateInstanceAAMP_Retune, (void *)this, "PrivateInstanceAAMP_Retune");
 								}
 							}
@@ -8550,7 +8623,7 @@ void PrivateInstanceAAMP::ScheduleRetune(PlaybackErrorType errorType, AampMediaT
 							{
 								gAAMPInstance->numPtsErrors = 0;
 								AAMPLOG_ERR("PrivateInstanceAAMP: Not scheduling reTune since (diff %lld > threshold %lld) numPtsErrors %d, ptsErrorThreshold %d.",
-									diffMs, GetLLDashServiceData()->lowLatencyMode?
+									diffMs, lowLatencyMode?
 									AAMP_MAX_TIME_LL_BW_UNDERFLOWS_TO_TRIGGER_RETUNE_MS:AAMP_MAX_TIME_BW_UNDERFLOWS_TO_TRIGGER_RETUNE_MS,
 									gAAMPInstance->numPtsErrors, ptsErrorThresholdValue);
 							}
@@ -8560,13 +8633,13 @@ void PrivateInstanceAAMP::ScheduleRetune(PlaybackErrorType errorType, AampMediaT
 							gAAMPInstance->numPtsErrors = 0;
 							AAMPLOG_WARN("PrivateInstanceAAMP: Not scheduling reTune since first %s.", getStringForPlaybackError(errorType));
 						}
-						lastUnderFlowTimeMs[trackType] = now;
 					}
 					else
 					{
 						AAMPLOG_ERR("PrivateInstanceAAMP: Schedule Retune errorType %d error %s", errorType, getStringForPlaybackError(errorType));
 						gAAMPInstance->reTune = true;
-						AdditionalTuneFailLogEntries();
+						gAAMPInstance->retuneTuneHelperCount = tuneHelperCount;
+						gAAMPInstance->checkStreamerStalled = true;
 						ScheduleAsyncTask(PrivateInstanceAAMP_Retune, (void *)this, "PrivateInstanceAAMP_Retune");
 					}
 				}
@@ -8585,19 +8658,6 @@ void PrivateInstanceAAMP::ScheduleRetune(PlaybackErrorType errorType, AampMediaT
 		//pipeline error during trickplay
 		if(errorType == eGST_ERROR_GST_PIPELINE_INTERNAL)
 		{
-			// Take a local copy of the stream abstraction to check for tune
-			// NOTE - this copy is taken outside of the mutex protection as it is only used to see if it has changed while waiting
-			// for the mutex (i.e. checks to see if a 'retune' occurred). It should NOT be dereferenced as it may be invalid after the lock
-			const StreamAbstractionAAMP *oldStreamAbstraction = mpStreamAbstractionAAMP;
-			std::lock_guard<std::recursive_mutex> guard(mStreamLock); // protect mpStreamAbstractionAAMP (this must cover calls to AdditionalTuneFailLogEntries)
-
-			// Check that the stream abstraction has not changed while waiting for the mutex (we have not done some form of tune).
-			if (oldStreamAbstraction != mpStreamAbstractionAAMP)
-			{
-				AAMPLOG_WARN("PrivateInstanceAAMP: Ignore reTune due to stream changed");
-				return;
-			}
-
 			AAMPLOG_WARN("Processing retune for GstPipeline Internal Error and rate %f", rate);
 			SendAnomalyEvent(ANOMALY_WARNING, "%s GstPipeline Internal Error", GetMediaTypeName(trackType));
 			gLock.lock();
@@ -8607,7 +8667,8 @@ void PrivateInstanceAAMP::ScheduleRetune(PlaybackErrorType errorType, AampMediaT
 				{
 					gActivePrivAAMP_t *gAAMPInstance = &(*iter);
 					gAAMPInstance->reTune = true;
-					AdditionalTuneFailLogEntries();
+					gAAMPInstance->retuneTuneHelperCount = tuneHelperCount;
+					gAAMPInstance->checkStreamerStalled = false;
 					ScheduleAsyncTask(PrivateInstanceAAMP_Retune, (void *)this, "PrivateInstanceAAMP_Retune");
 				}
 			}
@@ -13425,6 +13486,7 @@ bool PrivateInstanceAAMP::GetPauseOnFirstVideoFrameDisp(void)
 void PrivateInstanceAAMP::SetLLDashServiceData(AampLLDashServiceData &stAampLLDashServiceData)
 {
 	this->mAampLLDashServiceData = stAampLLDashServiceData;
+	mLowLatencyModeSnapshot.store(stAampLLDashServiceData.lowLatencyMode);
 }
 
 /**
