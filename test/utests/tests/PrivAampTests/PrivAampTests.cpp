@@ -3746,9 +3746,10 @@ struct MediaFormatSniffCase
 /**
  * @brief GetMediaFormatType() sniffs extension-less URLs using only the downloaded bytes.
  *
- * Each body is delivered in an exact-size heap buffer so that any read past it is
- * reported by AddressSanitizer. Bodies that stop inside a "<MPD " or
- * "<SmoothStreamingMedia " tag must fall back to progressive.
+ * Each body is intentionally truncated to exercise sniffing behavior near tag boundaries.
+ * The bytes are stored contiguously, but the test does not guarantee an exact-size heap
+ * allocation after the logical end (so small over-reads may not always be caught by ASan).
+ * Bodies that stop inside a "<MPD " or "<SmoothStreamingMedia " tag must fall back to progressive.
  */
 class GetMediaFormatTypeSniffTests : public PrivAampTests,
 									 public WithParamInterface<MediaFormatSniffCase>
