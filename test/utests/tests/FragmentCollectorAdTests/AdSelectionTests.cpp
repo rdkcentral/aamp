@@ -2126,7 +2126,7 @@ TEST_F(AdSelectionTests, PushNextFragment_DoesNotFetchWhenCurrentAdCancelled)
 
 	/* Initialize MPD. The video initialization segment is cached. */
 	fragmentUrl = std::string(TEST_BASE_URL) + std::string("video_p0_init.mp4");
-	EXPECT_CALL(*g_mockMediaStreamContext, CacheFragment(fragmentUrl, _, _, _, _, true, _, _, _))
+	EXPECT_CALL(*g_mockMediaStreamContext, CacheFragment(fragmentUrl, _, _, _, _, true, _, _, _, _, _))
 		.Times(1)
 		.WillOnce(Return(true));
 	status = InitializeMPD(mVodManifest, eTUNETYPE_NEW_NORMAL);
@@ -2158,7 +2158,7 @@ TEST_F(AdSelectionTests, PushNextFragment_DoesNotFetchWhenCurrentAdCancelled)
 	pMediaStreamContext->fragmentTime = 1e6; // sufficiently large value
 
 	// After initialization, no media fragment (isInit=false) should be cached
-	EXPECT_CALL(*g_mockMediaStreamContext, CacheFragment(_, _, _, _, _, false, _, _, _))
+	EXPECT_CALL(*g_mockMediaStreamContext, CacheFragment(_, _, _, _, _, false, _, _, _, _, _))
 		.Times(0);
 
 	bool ret = PushNextFragment(eTRACK_VIDEO);
@@ -2193,7 +2193,7 @@ TEST_F(AdSelectionTests, onAdEventTest_ReservationEndPositionIndependentOfBasePe
 	InitializeAdMPDObject(adManifest);
 	/* Initialize MPD. The video initialization segment is cached. */
 	std::string fragmentUrl = std::string(TEST_BASE_URL) + std::string("video_p0_init.mp4");
-	EXPECT_CALL(*g_mockMediaStreamContext, CacheFragment(fragmentUrl, _, _, _, _, true, _, _, _))
+	EXPECT_CALL(*g_mockMediaStreamContext, CacheFragment(fragmentUrl, _, _, _, _, true, _, _, _, _, _))
 		.Times(1)
 		.WillOnce(Return(true));
 	EXPECT_EQ(InitializeMPD(mVodManifest, eTUNETYPE_NEW_NORMAL), eAAMPSTATUS_OK);
@@ -2229,6 +2229,8 @@ TEST_F(AdSelectionTests, onAdEventTest_ReservationEndPositionIndependentOfBasePe
 	mStreamAbstractionAAMP_MPD->SetBasePeriodoffset(0.0);
 
 	constexpr uint64_t expectedEndMs = 100000 + 30000; // break start + duration of both ads
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, GetTSBSessionManager()).WillRepeatedly(Return(nullptr));
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, IsLocalAAMPTsbInjection()).WillRepeatedly(Return(false));
 	EXPECT_CALL(*g_mockPrivateInstanceAAMP, SendAdReservationEvent(AAMP_EVENT_AD_RESERVATION_END, adPeriodId, _, expectedEndMs, _, _)).Times(1);
 	EXPECT_TRUE(mStreamAbstractionAAMP_MPD->CallOnAdEvent(AdEvent::PERIOD_CHANGE));
 	EXPECT_EQ(cdaiObj->mAdState, AdState::OUTSIDE_ADBREAK);
@@ -2263,7 +2265,7 @@ TEST_F(AdSelectionTests, onAdEventTest_ReservationEndPositionExcludesSkippedTrai
 	InitializeAdMPDObject(adManifest);
 	/* Initialize MPD. The video initialization segment is cached. */
 	std::string fragmentUrl = std::string(TEST_BASE_URL) + std::string("video_p0_init.mp4");
-	EXPECT_CALL(*g_mockMediaStreamContext, CacheFragment(fragmentUrl, _, _, _, _, true, _, _, _))
+	EXPECT_CALL(*g_mockMediaStreamContext, CacheFragment(fragmentUrl, _, _, _, _, true, _, _, _, _, _))
 		.Times(1)
 		.WillOnce(Return(true));
 	EXPECT_EQ(InitializeMPD(mVodManifest, eTUNETYPE_NEW_NORMAL), eAAMPSTATUS_OK);
@@ -2304,6 +2306,8 @@ TEST_F(AdSelectionTests, onAdEventTest_ReservationEndPositionExcludesSkippedTrai
 	mStreamAbstractionAAMP_MPD->SetBasePeriodoffset(0.0);
 
 	constexpr uint64_t expectedEndMs = 100000 + 30000 + 10000; // break start + first ad + trimmed second ad
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, GetTSBSessionManager()).WillRepeatedly(Return(nullptr));
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, IsLocalAAMPTsbInjection()).WillRepeatedly(Return(false));
 	EXPECT_CALL(*g_mockPrivateInstanceAAMP, SendAdReservationEvent(AAMP_EVENT_AD_RESERVATION_END, adPeriodId, _, expectedEndMs, _, _)).Times(1);
 	EXPECT_TRUE(mStreamAbstractionAAMP_MPD->CallOnAdEvent(AdEvent::PERIOD_CHANGE));
 	EXPECT_EQ(cdaiObj->mAdState, AdState::OUTSIDE_ADBREAK);
