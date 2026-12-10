@@ -239,6 +239,12 @@ public:
 	void Release();
 
 	/**
+	*	@fn RequestStop
+	*	@brief Cancel active work, stop refreshes, and preserve the last manifest without joining.
+	*/
+	void RequestStop();
+
+	/**
 	*	@fn Start
 	*	@brief Function to start the download based on the Initialization set
 	*/
@@ -308,7 +314,7 @@ public:
 	 * @fn IsDownloaderDisabled
 	 * @brief Return the Downloader disabled status
 	 */
-	bool IsDownloaderDisabled() {return mReleaseCalled;}
+	bool IsDownloaderDisabled() {return mReleaseCalled || mStopRequested;}
 	/**
 	 * @fn GetLastDownloadMPDSize
 	 * @brief Function to last downloaded manifest data
@@ -420,6 +426,7 @@ private:
 private:
 
 	std::queue<ManifestDownloadResponsePtr> mMPDBufferQ;
+	ManifestDownloadResponsePtr mLastManifestData;
 	uint32_t mMPDBufferSize; // maximum size of buffer
 	std::mutex mMPDBufferMutex; // mutex to protect buffer
 
@@ -450,10 +457,12 @@ private:
 	std::condition_variable mMPDNotifierCondVar;
 
 	std::atomic<bool> mReleaseCalled;
+	std::atomic<bool> mStopRequested{false};
 	bool mCheckedLLDData;
 	std::string mAppName;
 	ManifestUpdateCallbackFunc mManifestUpdateCb;
 	void *mManifestUpdateCbArg;
+	std::atomic<bool> mManifestUpdateCbRegistered{false};
 
 	unsigned int mManifestRefreshCount; 	/**< counter which keeps the count of manifest/Playlist success refresh */
 

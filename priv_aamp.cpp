@@ -6993,12 +6993,12 @@ void PrivateInstanceAAMP::detach()
 		seek_pos_seconds  = GetPositionSeconds();
 		AAMPLOG_WARN("Player %s=>%s and soft release.Detach at position %f", STRFGPLAYER, STRBGPLAYER,seek_pos_seconds );
 		DisableDownloads(); //disable download
-		mpStreamAbstractionAAMP->SeekPosUpdate(seek_pos_seconds );
-		mpStreamAbstractionAAMP->StopInjection();
 		if(mMPDDownloaderInstance != nullptr)
 		{
-			mMPDDownloaderInstance->Release();
+			mMPDDownloaderInstance->RequestStop();
 		}
+		mpStreamAbstractionAAMP->SeekPosUpdate(seek_pos_seconds );
+		mpStreamAbstractionAAMP->StopInjection();
 		// Stop CC when pipeline is stopped
 		if (ISCONFIGSET_PRIV(eAAMPConfig_NativeCCRendering))
 		{
@@ -7012,6 +7012,10 @@ void PrivateInstanceAAMP::detach()
 		if (sink)
 		{
 			sink->Stop(true);
+		}
+		if(mMPDDownloaderInstance != nullptr)
+		{
+			mMPDDownloaderInstance->Release();
 		}
 		mbPlayEnabled = false;
 		mbDetached=true;
@@ -7907,6 +7911,10 @@ void PrivateInstanceAAMP::Stop( bool isDestructing )
 	// Queued underflow tasks have been dropped by the scheduler; allow the next session to queue a new one
 	mUnderflowBufferTaskPending = false;
 	DisableDownloads();
+	if(mMPDDownloaderInstance != nullptr)
+	{
+		mMPDDownloaderInstance->RequestStop();
+	}
 	//Moved the tsb delete request from XRE to AAMP to avoid the HTTP-404 erros
 	if(IsFogTSBSupported())
 	{

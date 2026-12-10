@@ -189,6 +189,7 @@ AampMPDDownloader::~AampMPDDownloader()
 		AAMPLOG_ERR("mReleaseCalled=true, but t1 = %d, t2 = %d, t3 = %d. Force mReleaseCalled=false before Release() to avoid a crash",
 			mDownloaderThread_t1.joinable() , mDownloaderThread_t2.joinable() , mDownloadNotifierThread.joinable());
 		mReleaseCalled=false;	// check for and force thread cleanups + join, since we're in a bad state
+		mStopRequested=false;
 	}
 	Release();
 	// reset the pointers , its shared pointer, it will released automatically
@@ -215,9 +216,10 @@ void AampMPDDownloader::Initialize(ManifestDownloadConfigPtr mpdDnldCfg, std::st
 	// Initialize to be called only once . If repeatedly called , then stored vars will be
 	// reset
 	Release();
-	mReleaseCalled = false;
 
 	std::lock_guard<std::recursive_mutex> lock(mMPDDnldMutex);
+	mStopRequested = false;
+	mReleaseCalled = false;
 	mMPDDnldCfg = std::move(mpdDnldCfg);
 
 	if(mpdPreProcessFuncptr)
@@ -279,20 +281,26 @@ void AampMPDDownloader::SetBufferAvailability(int iDurationMilliSec)
 void AampMPDDownloader::Release()
 {
 	AAMPLOG_INFO("Release Called in MPD Downloader");
+	RequestStop();
 
-	if(!mReleaseCalled)
+	bool shouldRelease = false;
 	{
+		std::lock_guard<std::recursive_mutex> lock(mMPDDnldMutex);
+		if(!mReleaseCalled)
 		{
-			std::lock_guard<std::recursive_mutex> lock(mMPDDnldMutex);
 			mReleaseCalled = true;
 			mRefreshCondVar.notify_all();
-			mMPDDnldDataCondVar.notify_all();
-			mMPDNotifierCondVar.notify_all();
-
+			shouldRelease = true;
 		}
+	}
 
-		mDownloader1.Release();
-		mDownloader2.Release();
+	if(shouldRelease)
+	{
+		{
+			std::lock_guard<std::mutex> lock(mMPDDnldDataMtx);
+			mMPDDnldDataCondVar.notify_all();
+		}
+		mMPDNotifierCondVar.notify_all();
 
 		if(mDownloaderThread_t1.joinable())
 			mDownloaderThread_t1.join();
@@ -300,15 +308,19 @@ void AampMPDDownloader::Release()
 		if(mDownloaderThread_t2.joinable())
 			mDownloaderThread_t2.join();
 
-		if(mManifestUpdateCb != NULL)
-		{
-			UnRegisterCallback();
-		}
 		if(mDownloadNotifierThread.joinable())
 			mDownloadNotifierThread.join();
-		while (!mMPDBufferQ.empty())
+
+		mDownloader1.Release();
+		mDownloader2.Release();
+
 		{
-			mMPDBufferQ.pop();
+			std::lock_guard<std::mutex> lock(mMPDBufferMutex);
+			while (!mMPDBufferQ.empty())
+			{
+				mMPDBufferQ.pop();
+			}
+			mLastManifestData = nullptr;
 		}
 
 		/**< Reset LLD Data*/
@@ -328,7 +340,7 @@ void AampMPDDownloader::Start()
 {
  	std::lock_guard<std::recursive_mutex> lock(mMPDDnldMutex);
 	// Start the thread to initiate the download of manifest
-	if(mMPDDnldCfg && !mMPDDnldCfg->mTuneUrl.empty())
+	if(mMPDDnldCfg && !mMPDDnldCfg->mTuneUrl.empty() && !mStopRequested && !mReleaseCalled)
 	{
 		// start the download of tune url
 		try
@@ -345,6 +357,26 @@ void AampMPDDownloader::Start()
 	{
 		AAMPLOG_ERR("No Tune Url provided for download ");
 	}
+}
+
+/**
+*   @fn RequestStop
+*   @brief Cancel the active download and stop scheduling refreshes without joining workers
+*/
+void AampMPDDownloader::RequestStop()
+{
+	{
+		std::lock_guard<std::recursive_mutex> lock(mMPDDnldMutex);
+		mStopRequested = true;
+		mRefreshCondVar.notify_all();
+	}
+	mDownloader1.CancelDownload();
+	mDownloader2.CancelDownload();
+	{
+		std::lock_guard<std::mutex> lock(mMPDDnldDataMtx);
+		mMPDDnldDataCondVar.notify_all();
+	}
+	UnRegisterCallback();
 }
 
 /**
@@ -366,7 +398,7 @@ void AampMPDDownloader::downloadMPDThread1()
 		long long tStartTime = NOW_STEADY_TS_MS;
 		{
 			std::lock_guard<std::recursive_mutex> lock(mMPDDnldMutex);
-			if(mReleaseCalled)
+			if(mStopRequested || mReleaseCalled)
 				break;
 			if(mMPDDnldCfg->mCMCDCollector)
 			{
@@ -407,17 +439,16 @@ void AampMPDDownloader::downloadMPDThread1()
 			}
 			else
 			{
-				if(mReleaseCalled)
 				{
-					AAMPLOG_INFO("Skipping manifest download since Release was called");
-					break;
+					// Acquiring this lock reserves the request as in-flight. A concurrent
+					// RequestStop() does not wait for the transfer, but prevents later ones.
+					std::lock_guard<std::recursive_mutex> lock(mMPDDnldMutex);
+					if(mStopRequested || mReleaseCalled)
+					{
+						AAMPLOG_INFO("Skipping manifest download since stop was requested");
+						break;
+					}
 				}
-				// KNOWN LIMITATION: There is a narrow window between the mReleaseCalled check above
-				// and mDownloader1.Download() below where an external Release() call can arrive.  If
-				// Release() fires in this window, Download() proceeds regardless (mDownloader1 is
-				// re-initialised before each attempt); the progress_callback abort via
-				// mDownloadActive=false remains the fallback mechanism.  Taking mMPDDnldMutex here
-				// to close the window would deadlock Release().
 				mDownloader1.Download(tuneUrl, mMPDData->mMPDDownloadResponse);
 			}
 		}
@@ -540,7 +571,7 @@ void AampMPDDownloader::downloadMPDThread1()
 		}
 
 		// Wait for duration before refresh if the manifest is proper, live and release not called
-		if(mMPDData->mIsLiveManifest && !mReleaseCalled &&
+		if(mMPDData->mIsLiveManifest && !mStopRequested && !mReleaseCalled &&
 		   mMPDData->mMPDStatus == AAMPStatusType::eAAMPSTATUS_OK)
 		{
 			// Subtract the time already spent downloading, parsing, and
@@ -564,7 +595,7 @@ void AampMPDDownloader::downloadMPDThread1()
 		if (!firstDownload &&
 			mMPDData->mMPDStatus != AAMPStatusType::eAAMPSTATUS_OK &&
 			mMPDData->mMPDDownloadResponse->iHttpRetValue != 404 &&
-			!mReleaseCalled)
+			!mStopRequested && !mReleaseCalled)
 		{
 			const uint32_t fastRetryMs = MIN_DELAY_BETWEEN_PLAYLIST_UPDATE_MS;
 			bool isTimeoutOrConnectionFailure = IsCurlTimeoutFailure(mMPDData->mMPDDownloadResponse->iHttpRetValue)
@@ -578,7 +609,7 @@ void AampMPDDownloader::downloadMPDThread1()
 			// Note: mRefreshInterval unchanged; normal refresh cadence resumes after recovery
 		}
 
-	} while(refreshNeeded && !mReleaseCalled);
+	} while(refreshNeeded && !mStopRequested && !mReleaseCalled);
 	AAMPLOG_INFO("Out of Manifest Download loop ...");
 }
 
@@ -697,6 +728,21 @@ void AampMPDDownloader::showDownloadMetrics(DownloadResponsePtr dnldPtr, int tot
 */
 void AampMPDDownloader::pushDownloadDataToQueue()
 {
+	ManifestDownloadResponsePtr lastManifestSnapshot;
+	if(mMPDData && mMPDData->mMPDStatus == AAMPStatusType::eAAMPSTATUS_OK &&
+	   mMPDData->mMPDDownloadResponse &&
+	   !mMPDData->mMPDDownloadResponse->getString().empty())
+	{
+		ManifestDownloadResponsePtr latestManifest = mCachedMPDData != nullptr ? mCachedMPDData : mMPDData;
+		if(latestManifest && latestManifest->mMPDStatus == AAMPStatusType::eAAMPSTATUS_OK &&
+		   latestManifest->mMPDDownloadResponse &&
+		   !latestManifest->mMPDDownloadResponse->getString().empty())
+		{
+			lastManifestSnapshot = latestManifest->clone();
+		}
+	}
+
+	std::lock_guard<std::mutex> dataLock(mMPDDnldDataMtx);
 	std::lock_guard<std::mutex> lock(mMPDBufferMutex);
 	if (mMPDBufferQ.size() >= mMPDBufferSize)
 	{
@@ -709,9 +755,13 @@ void AampMPDDownloader::pushDownloadDataToQueue()
 		mMPDBufferQ.push(mCachedMPDData);
 	else
 		mMPDBufferQ.push(mMPDData);
+	if(lastManifestSnapshot)
+	{
+		mLastManifestData = std::move(lastManifestSnapshot);
+	}
 	// inform the consumers if anyone is waiting for the data
 	mMPDDnldDataCondVar.notify_all(); //signal to getmanifest
-	if(mManifestUpdateCb)
+	if(mManifestUpdateCbRegistered.load())
 	{
 		mMPDNotifyPending.store(true);
 		mMPDNotifierCondVar.notify_all(); //signal Notifier Thread
@@ -727,13 +777,25 @@ ManifestDownloadResponsePtr AampMPDDownloader::GetManifest(bool bWait, int iWait
 {
 	ManifestDownloadResponsePtr respPtr = MakeSharedManifestDownloadResponsePtr();
 	respPtr->mMPDStatus = AAMPStatusType::eAAMPSTATUS_MANIFEST_DOWNLOAD_ERROR;
+	auto getAvailableManifest = [this]()
+	{
+		std::lock_guard<std::mutex> lock(mMPDBufferMutex);
+		if(mStopRequested && mLastManifestData)
+		{
+			return mLastManifestData;
+		}
+		if(!mMPDBufferQ.empty())
+		{
+			return mMPDBufferQ.front();
+		}
+		return ManifestDownloadResponsePtr();
+	};
 	// Check if anything available in the Q to return
 	// If last downloaded manifest present , return it to the application
 	// if Q is empty (during tune) , if application asked for wait ( sync ) if so wait for download to complete and return
 	// If Q is empty (during tune) and if application asked not to wait , then return failure .
 	if(!mReleaseCalled)
 	{
-
 		if(errorSimulation != -1)
 		{
 			AAMPLOG_INFO("GetManifest Simulating Http Error:%d",errorSimulation);
@@ -741,20 +803,49 @@ ManifestDownloadResponsePtr AampMPDDownloader::GetManifest(bool bWait, int iWait
 			return respPtr;
 		}
 
+		if(auto availableManifest = getAvailableManifest())
 		{
-			std::unique_lock<std::mutex> lck1(mMPDBufferMutex);
-			if(mMPDBufferQ.size())
-			{
-				return mMPDBufferQ.front();
-			}
+			return availableManifest;
 		}
 
+		if(mStopRequested)
+		{
+			respPtr->mMPDDownloadResponse->iHttpRetValue = CURLE_ABORTED_BY_CALLBACK;
+			return respPtr;
+		}
 
-		// if Q is not available with any data ( for very first tune )
+		// If no manifest is available for the first tune, optionally wait for the worker.
 		if(bWait)
 		{
 			std::unique_lock<std::mutex> lck2(mMPDDnldDataMtx);
-			if (mMPDDnldDataCondVar.wait_for(lck2, std::chrono::milliseconds(iWaitDurationMs)) == std::cv_status::timeout)
+			bool dataReady = mMPDDnldDataCondVar.wait_for(lck2, std::chrono::milliseconds(iWaitDurationMs), [this]()
+			{
+				if(mReleaseCalled || mStopRequested)
+				{
+					return true;
+				}
+				std::lock_guard<std::mutex> bufferLock(mMPDBufferMutex);
+				return !mMPDBufferQ.empty();
+			});
+			lck2.unlock();
+
+			if(mReleaseCalled)
+			{
+				respPtr->mMPDDownloadResponse->iHttpRetValue = CURLE_ABORTED_BY_CALLBACK;
+				AAMPLOG_INFO("GetManifest timer exited after Release call ...");
+				return respPtr;
+			}
+			if(auto availableManifest = getAvailableManifest())
+			{
+				return availableManifest;
+			}
+			if(mStopRequested)
+			{
+				respPtr->mMPDDownloadResponse->iHttpRetValue = CURLE_ABORTED_BY_CALLBACK;
+				AAMPLOG_INFO("GetManifest timer exited after stop request ...");
+				return respPtr;
+			}
+			if(!dataReady)
 			{
 				// Timed out
 				respPtr->mMPDDownloadResponse->iHttpRetValue = CURLE_OPERATION_TIMEDOUT;
@@ -777,27 +868,7 @@ ManifestDownloadResponsePtr AampMPDDownloader::GetManifest(bool bWait, int iWait
 				AAMPLOG_INFO("GetManifest timer exited after timeout ...%d",iWaitDurationMs);
 				return respPtr;
 			}
-			else
-			{
-				// check if it exited the timer due to Release call
-				if(mReleaseCalled)
-				{
-					// Release called , so send error
-					respPtr->mMPDDownloadResponse->iHttpRetValue = CURLE_ABORTED_BY_CALLBACK;
-					AAMPLOG_INFO("GetManifest timer exited after Release call ...");
-					return respPtr;
-				}
-				else
-				{
-					// data received
-					AAMPLOG_INFO("GetManifest timer exited after new data received ...");
-					std::unique_lock<std::mutex> lck3(mMPDBufferMutex);
-					if(mMPDBufferQ.size())
-					{
-						return mMPDBufferQ.front();
-					}
-				}
-			}
+			AAMPLOG_INFO("GetManifest timer exited without manifest data ...");
 		}
 		else
 		{
@@ -820,8 +891,6 @@ ManifestDownloadResponsePtr AampMPDDownloader::GetManifest(bool bWait, int iWait
  */
 bool AampMPDDownloader::waitForRefreshInterval(uint32_t waitMs)
 {
-	bool refreshNeeded = false;
-
 	if (waitMs == 0)
 	{
 		// Elapsed time already consumed the entire interval; refresh immediately.
@@ -829,16 +898,13 @@ bool AampMPDDownloader::waitForRefreshInterval(uint32_t waitMs)
 	}
 
 	std::unique_lock<std::mutex> lck(mRefreshMtx);
-	if (mRefreshCondVar.wait_for(lck, std::chrono::milliseconds(waitMs)) == std::cv_status::timeout)
+	bool stopRequested = mRefreshCondVar.wait_for(lck, std::chrono::milliseconds(waitMs), [this]()
 	{
-		refreshNeeded = true;
-	}
-	else
-	{
+		return mStopRequested || mReleaseCalled;
+	});
+	if (stopRequested)
 		AAMPLOG_INFO("Manifest Refresh interval wait interrupted ...");
-	}
-
-	return refreshNeeded;
+	return !stopRequested;
 }
 
 
@@ -1142,7 +1208,7 @@ void AampMPDDownloader::RegisterCallback(ManifestUpdateCallbackFunc fnPtr, void 
 {
 	std::unique_lock<std::mutex> lck2(mMPDNotifierMtx);
 	AAMPLOG_INFO("Register for Callback ");
-	if(fnPtr !=NULL && mManifestUpdateCb == NULL)
+	if(fnPtr != NULL && mManifestUpdateCb == NULL && !mStopRequested && !mReleaseCalled)
 	{	
 		lck2.unlock(); 
 		if(mDownloadNotifierThread.joinable())
@@ -1152,11 +1218,15 @@ void AampMPDDownloader::RegisterCallback(ManifestUpdateCallbackFunc fnPtr, void 
 		}
 		lck2.lock();
 
-		mManifestUpdateCb       =		fnPtr;
-		mManifestUpdateCbArg	=		cbArg;
-		// Start thread for sending manifest updates
-		mDownloadNotifierThread = std::thread(&AampMPDDownloader::downloadNotifierThread, this);
-		AAMPLOG_INFO("Thread created for MPD Download notification [%zx]", GetPrintableThreadID(mDownloadNotifierThread));
+		if(mManifestUpdateCb == NULL && !mStopRequested && !mReleaseCalled)
+		{
+			mManifestUpdateCb       =		fnPtr;
+			mManifestUpdateCbArg	=		cbArg;
+			mManifestUpdateCbRegistered.store(true);
+			// Start thread for sending manifest updates
+			mDownloadNotifierThread = std::thread(&AampMPDDownloader::downloadNotifierThread, this);
+			AAMPLOG_INFO("Thread created for MPD Download notification [%zx]", GetPrintableThreadID(mDownloadNotifierThread));
+		}
 	}
 }
 
@@ -1175,17 +1245,15 @@ void AampMPDDownloader::UnRegisterCallback()
 {
 	std::unique_lock<std::mutex> lck2(mMPDNotifierMtx);
 	AAMPLOG_INFO("UnRegister for Callback ");
+	mManifestUpdateCbRegistered.store(false);
+	mMPDNotifyPending.store(false);
 	if(mManifestUpdateCb)
 	{
 		mManifestUpdateCb		=	NULL;
 		mManifestUpdateCbArg	=	NULL;
-		// Send notification to exit from notifier Thread
-		mMPDNotifierCondVar.notify_all();
 	}
-	else
-	{
-		AAMPLOG_WARN("Notify not sent. mManifestUpdateCb is NULL, mManifestUpdateCbArg = %p", mManifestUpdateCbArg);
-	}
+	// Wake the notifier so it can observe the cleared callback or stop request.
+	mMPDNotifierCondVar.notify_all();
 }
 
 /**
@@ -1198,14 +1266,14 @@ void AampMPDDownloader::downloadNotifierThread()
 	std::unique_lock<std::mutex> lck2(mMPDNotifierMtx);
 
 	// infinite wait for download notification
-	while (!mReleaseCalled && mManifestUpdateCb)
+	while (!mReleaseCalled && !mStopRequested && mManifestUpdateCb)
 	{
 		if(!mMPDNotifyPending.load())
 		{
 			mMPDNotifierCondVar.wait(lck2);
 		}
 
-		if(!mReleaseCalled && mManifestUpdateCb)
+		if(!mReleaseCalled && !mStopRequested && mManifestUpdateCb)
 		{
 			mMPDNotifyPending.store(false);
 			// if its not the notification from Release call

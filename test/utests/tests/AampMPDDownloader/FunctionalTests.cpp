@@ -304,6 +304,61 @@ TEST_F(FunctionalTests, AampMPDDownloader_NotifyLockup)
 	EXPECT_NO_THROW(mAampMPDDownloader->Release());
 }
 
+TEST_F(FunctionalTests, AampMPDDownloader_RequestStopPreservesLastManifest)
+{
+	static const char *kLiveMpdManifest =
+	R"(<?xml version="1.0" encoding="UTF-8"?>
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="dynamic" profiles="urn:mpeg:dash:profile:isoff-live:2011" minBufferTime="PT2.000S" maxSegmentDuration="PT0H0M1.92S" minimumUpdatePeriod="PT0H0M3.0S" availabilityStartTime="1977-05-25T18:00:00.000Z" timeShiftBufferDepth="PT0H0M30.000S" publishTime="2024-11-08T12:53:09.725Z">
+    <Period id="901591170" start="PT416006H37M27.854S">
+        <AdaptationSet id="2" contentType="video" mimeType="video/mp4" segmentAlignment="true" startWithSAP="1">
+            <Role schemeIdUri="urn:mpeg:dash:role:2011" value="main"/>
+            <SegmentTemplate initialization="init-$RepresentationID$.mp4" media="seg-$Number$.m4s" timescale="90000" startNumber="901599260" presentationTimeOffset="20213">
+                <SegmentTimeline>
+                    <S t="1377581813" d="172800" r="14"/>
+                </SegmentTimeline>
+            </SegmentTemplate>
+            <Representation id="root_video4" bandwidth="562800" codecs="hvc1.1.6.L63.90" width="640" height="360" frameRate="25000/1000"/>
+        </AdaptationSet>
+    </Period>
+</MPD>
+)";
+
+	auto inpData = std::make_shared<ManifestDownloadConfig>(-1);
+	inpData->mTuneUrl = url1;
+	inpData->mPreProcessedManifest = kLiveMpdManifest;
+	mAampMPDDownloader->Initialize(inpData, appName);
+	mAampMPDDownloader->Start();
+
+	auto firstManifest = mAampMPDDownloader->GetManifest(true, 2000);
+	ASSERT_TRUE(firstManifest != nullptr);
+	ASSERT_EQ(AAMPStatusType::eAAMPSTATUS_OK, firstManifest->mMPDStatus);
+
+	mAampMPDDownloader->RequestStop();
+	EXPECT_TRUE(mAampMPDDownloader->IsDownloaderDisabled());
+
+	auto stoppedManifest = mAampMPDDownloader->GetManifest(false, 0);
+	ASSERT_TRUE(stoppedManifest != nullptr);
+	EXPECT_EQ(AAMPStatusType::eAAMPSTATUS_OK, stoppedManifest->mMPDStatus);
+	EXPECT_EQ(std::string(kLiveMpdManifest),
+			  stoppedManifest->mMPDDownloadResponse->getString());
+
+	mAampMPDDownloader->Release();
+}
+
+TEST_F(FunctionalTests, AampMPDDownloader_RequestStopWithoutManifestAbortsWait)
+{
+	auto inpData = std::make_shared<ManifestDownloadConfig>(-1);
+	mAampMPDDownloader->Initialize(inpData, appName);
+	mAampMPDDownloader->RequestStop();
+
+	auto response = mAampMPDDownloader->GetManifest(true, 2000);
+	ASSERT_TRUE(response != nullptr);
+	EXPECT_EQ(CURLE_ABORTED_BY_CALLBACK,
+			  response->mMPDDownloadResponse->iHttpRetValue);
+
+	mAampMPDDownloader->Release();
+}
+
 TEST_F(FunctionalTests,
     AampMPDDownloader_LiveRefreshRetriesWhenFailureIsTimeoutClass)
 {
