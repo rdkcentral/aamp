@@ -36,6 +36,7 @@ public:
     MOCK_METHOD(void, CaptureSessionCreator, (bool hasCreator));
     // Captures the watermark session callback passed to the DrmSessionManager constructor.
     MOCK_METHOD(void, CaptureWatermarkSessionCallback, (MpiWatermarkSessionCallback callback));
+    MOCK_METHOD(void, clearDrmSession, (bool forceClearSession));
 };
 
 extern std::shared_ptr<MockDRMSessionManager> g_mockDRMSessionManager;
