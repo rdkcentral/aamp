@@ -28,6 +28,7 @@
 #include "MockAampMPDParseHelper.h"
 #include "MockAampConfig.h"
 #include "MockMediaStreamContext.h"
+#include "AampDRMLicManager.h"
 
 using ::testing::_;
 using ::testing::NiceMock;
@@ -55,7 +56,7 @@ public:
 	{
 		if (trackIdx >= 0 && trackIdx < AAMP_TRACK_COUNT)
 		{
-			mMediaStreamContext[trackIdx] = context;
+			mMediaStreamContext[trackIdx].reset(context);
 		}
 	}
 
@@ -72,6 +73,12 @@ public:
 	void TestCacheEncryptedHeader(int trackIdx, const std::string& headerUrl)
 	{
 		CacheEncryptedHeader(trackIdx, headerUrl);
+	}
+
+	// Expose protected IsVideoDRMLicenseRequired for testing
+	bool TestIsVideoDRMLicenseRequired()
+	{
+		return IsVideoDRMLicenseRequired();
 	}
 };
 
@@ -583,32 +590,38 @@ TEST_F(StreamAbstractionAAMP_MPD_Test,
 }
 
 /**
- * @brief When UseMp4Demux is enabled and download succeeds on an init segment,
- *        OnFragmentDownloadComplete must reset profileChanged and discontinuity.
+ * @brief Whatever the UseMp4Demux setting, a successful init segment download must go
+ *        through OnFragmentDownloadComplete, which resets profileChanged and discontinuity.
  */
 TEST_F(StreamAbstractionAAMP_MPD_Test,
-	CacheEncryptedHeader_Mp4DemuxEnabled_SuccessfulDownload_ProfileChangedAndDiscontinuityReset)
+	CacheEncryptedHeader_SuccessfulDownload_ProfileChangedAndDiscontinuityReset)
 {
 	const int trackIdx = eMEDIATYPE_VIDEO;
 	MediaStreamContext* ctx = MakeContext(trackIdx, mPrivateInstanceAAMP);
-	ctx->profileChanged = true;
-	ctx->discontinuity  = true;
 	mMpdStream->SetMediaStreamContext(trackIdx, ctx);
 
-	EXPECT_CALL(*g_mockAampConfig, IsConfigSet(eAAMPConfig_UseMp4Demux))
-		.WillRepeatedly(Return(true));
-	EXPECT_CALL(*g_mockMediaStreamContext, CacheFragment(_, _, _, _, _, _, _, _, _))
-		.WillOnce(Return(true));
+	for (const bool useMp4Demux : {true, false})
+	{
+		SCOPED_TRACE(::testing::Message() << "UseMp4Demux=" << useMp4Demux);
+		ctx->profileChanged = true;
+		ctx->discontinuity = true;
 
-	mMpdStream->TestCacheEncryptedHeader(trackIdx, "http://cdn/header.mp4");
+		EXPECT_CALL(*g_mockAampConfig, IsConfigSet(eAAMPConfig_UseMp4Demux))
+			.WillRepeatedly(Return(useMp4Demux));
+		EXPECT_CALL(*g_mockMediaStreamContext,
+			CacheFragment(_, _, _, _, _, _, _, _, _))
+			.WillOnce(Return(true));
 
-	EXPECT_FALSE(ctx->profileChanged);
-	EXPECT_FALSE(ctx->discontinuity);
+		mMpdStream->TestCacheEncryptedHeader(trackIdx, "http://cdn/header.mp4");
+
+		EXPECT_FALSE(ctx->profileChanged);
+		EXPECT_FALSE(ctx->discontinuity);
+	}
 }
 
 /**
- * @brief When UseMp4Demux is disabled, CacheFragment must be called directly
- *        with the correct headerUrl (1st arg) and isInitSegment=true (6th arg),
+ * @brief When UseMp4Demux is disabled, DownloadFragment must still be used and
+ *        called with the correct headerUrl (1st arg) and isInitSegment=true (6th arg),
  *        and mActiveDownloadInfo must be cleared after the call regardless of
  *        the download result.
  */
@@ -623,8 +636,8 @@ TEST_F(StreamAbstractionAAMP_MPD_Test,
 	EXPECT_CALL(*g_mockAampConfig, IsConfigSet(eAAMPConfig_UseMp4Demux))
 		.WillRepeatedly(Return(false));
 
-	// CacheFragment is called directly; verify the correct URL is forwarded (1st arg)
-	// and isInitSegment=true (6th arg).
+	// DownloadFragment fakes through to g_mockMediaStreamContext->CacheFragment.
+	// Verify the correct URL is forwarded (1st arg) and isInitSegment=true (6th arg).
 	EXPECT_CALL(*g_mockMediaStreamContext,
 		CacheFragment(headerUrl, _, _, _, _, /*initSegment=*/true, _, _, _))
 		.WillOnce(Return(true));
@@ -634,3 +647,58 @@ TEST_F(StreamAbstractionAAMP_MPD_Test,
 	// mActiveDownloadInfo must be released after the call regardless of download result.
 	EXPECT_EQ(ctx->mActiveDownloadInfo, nullptr);
 }
+
+/**
+ * @brief Test IsVideoDRMLicenseRequired when no DRM manager is present
+ * @details Verify that the method returns false when mDRMLicenseManager is nullptr
+ */
+TEST_F(StreamAbstractionAAMP_MPD_Test, IsVideoDRMLicenseRequired_NoDrmManager_ReturnsFalse)
+{
+	// Ensure DRM manager is not set
+	mPrivateInstanceAAMP->mDRMLicenseManager = nullptr;
+
+	// Should return false when DRM infrastructure is not available
+	bool result = mMpdStream->TestIsVideoDRMLicenseRequired();
+	EXPECT_FALSE(result);
+}
+
+/**
+ * @brief Test IsVideoDRMLicenseRequired when no MPD is available
+ * @details Verify that the method returns false when mpd is nullptr
+ */
+TEST_F(StreamAbstractionAAMP_MPD_Test, IsVideoDRMLicenseRequired_NoMPD_ReturnsFalse)
+{
+	// Setup DRM infrastructure with smart pointers for automatic cleanup
+	auto licManager = std::make_unique<AampDRMLicenseManager>(1, mPrivateInstanceAAMP);
+	mPrivateInstanceAAMP->mDRMLicenseManager = licManager.get();
+
+	// mpd is nullptr by default in test setup
+	// Should return false when MPD is not available
+	bool result = mMpdStream->TestIsVideoDRMLicenseRequired();
+	EXPECT_FALSE(result);
+
+	// Cleanup
+	mPrivateInstanceAAMP->mDRMLicenseManager = nullptr;
+}
+
+/**
+ * @brief Test IsVideoDRMLicenseRequired when MPDParseHelper is not available
+ * @details Verify that the method returns false when mMPDParseHelper is nullptr
+ */
+TEST_F(StreamAbstractionAAMP_MPD_Test, IsVideoDRMLicenseRequired_NoMPDParseHelper_ReturnsFalse)
+{
+	// Setup DRM infrastructure with smart pointers for automatic cleanup
+	auto licManager = std::make_unique<AampDRMLicenseManager>(1, mPrivateInstanceAAMP);
+	mPrivateInstanceAAMP->mDRMLicenseManager = licManager.get();
+
+	// Set MPDParseHelper to nullptr
+	mMpdStream->SetMPDParseHelper(nullptr);
+
+	// Should return false when MPDParseHelper is not available
+	bool result = mMpdStream->TestIsVideoDRMLicenseRequired();
+	EXPECT_FALSE(result);
+
+	// Cleanup
+	mPrivateInstanceAAMP->mDRMLicenseManager = nullptr;
+}
+

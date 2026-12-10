@@ -165,6 +165,7 @@ protected:
             800.0,    // audio buffered duration
             "00:00:00:00",  // sei timecode
             5.0,      // live latency
+            3.0,      // target latency
             500,   // profile bandwidth
             1000,  // network bandwidth
             2,      //currentPlayRate
@@ -191,6 +192,7 @@ TEST_F(ProgressEventTest, GetFunctionsTest) {
     EXPECT_DOUBLE_EQ(progressEvent->getAudioBufferedDuration(), 800.0);
     EXPECT_STREQ(progressEvent->getSEITimeCode(), "00:00:00:00");
     EXPECT_DOUBLE_EQ(progressEvent->getLiveLatency(), 5.0);
+    EXPECT_DOUBLE_EQ(progressEvent->getTargetLatency(), 3.0);
     EXPECT_EQ(progressEvent->getProfileBandwidth(), 500);
     EXPECT_EQ(progressEvent->getNetworkBandwidth(), 1000);
     EXPECT_EQ(progressEvent->getCurrentPlayRate(), 2);
@@ -387,7 +389,7 @@ TEST_F(MediaMetadataEventTest, AudioMetaDataMethodsTest) {
 
     EXPECT_EQ(event.getAudioCodec(), "AA3");
     EXPECT_EQ(event.getAudioMixType(), "STEREO");
-    EXPECT_FALSE(event.getAtmosInfo());
+    EXPECT_TRUE(event.getAtmosInfo());
 }
 // Test case for getMediaFormat and setMediaFormat methods
 TEST_F(MediaMetadataEventTest, MediaFormatMethodsTest) {
@@ -984,7 +986,7 @@ TEST_F(HTTPResponseHeaderEventTest, HTTPResponseHeaderEventMethodsTest) {
 class WatermarkSessionUpdateEventTest : public ::testing::Test {
 protected:
     void SetUp() override {
-        sessionHandle = 123;
+        sessionHandle = "4d1cb20e-48f0-4b81-9dd9-7d82ab9ba12f";
         status = 456;
         system = "WatermarkSession";
     }
@@ -993,7 +995,7 @@ protected:
         
     }
 
-    uint32_t sessionHandle;
+    std::string sessionHandle;
     uint32_t status;
     std::string system;
 };
