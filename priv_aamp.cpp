@@ -4708,6 +4708,19 @@ static inline bool HasDownloadTimedOutWithData(CURLcode curlCode, CurlAbortReaso
 			abortReason == eCURL_ABORT_REASON_LOW_BANDWIDTH_TIMEDOUT;
 }
 
+bool PrivateInstanceAAMP::StripBufferToByteRange(std::vector<uint8_t> &buffer, size_t start, size_t end)
+{
+	bool stripped = false;
+	if( start <= end && end < buffer.size() )
+	{
+		const size_t len = (end - start) + 1;
+		std::memmove(buffer.data(), buffer.data() + start, len);
+		buffer.resize(len);
+		stripped = true;
+	}
+	return stripped;
+}
+
 /**
  * @brief Download a file from the CDN
  */
@@ -5737,11 +5750,9 @@ bool PrivateInstanceAAMP::GetFile( std::string remoteUrl, AampMediaType mediaTyp
 			if(2 == sscanf(range, "%zu-%zu", &start, &end))
 			{
 				// #EXT-X-BYTERANGE:19301@88 from manifest is equivalent to 88-19388 in HTTP range request
-				size_t len = (end - start) + 1;
-				if( buffer.size() >= len)
+				if( !StripBufferToByteRange(buffer, start, end) )
 				{
-					std::memmove(buffer.data(), buffer.data() + start, len);
-					buffer.resize(len);
+					AAMPLOG_WARN("Range %zu-%zu is outside the %zu byte response, fragment not stripped", start, end, buffer.size());
 				}
 				// hack - repair wrong size in box
 				IsoBmffBuffer repair;
