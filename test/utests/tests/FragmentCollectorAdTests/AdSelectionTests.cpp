@@ -2305,4 +2305,155 @@ TEST_F(AdSelectionTests, PushNextFragment_DoesNotFetchWhenCurrentAdCancelled)
 	bool ret = PushNextFragment(eTRACK_VIDEO);
 	EXPECT_FALSE(ret);
 }
- 
+
+/**
+ * @brief Reservation END uses played ad durations after a base-offset reset.
+ */
+TEST_F(AdSelectionTests,
+	onAdEventTest_ReservationEndPositionIndependentOfBasePeriodOffset)
+{
+	static const char *adManifest = R"(<?xml version="1.0" encoding="UTF-8"?>
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" profiles="urn:mpeg:dash:profile:isoff-on-demand:2011" minBufferTime="PT1.5S" mediaPresentationDuration="PT0M15S">
+<Period id="ad1" start="PT0H0M0.000S">
+	<AdaptationSet contentType="video" mimeType="video/mp4" segmentAlignment="true" startWithSAP="1">
+	<SegmentTemplate timescale="90000" initialization="video_init.mp4" media="video$Number$.mp4" duration="900000">
+		<SegmentTimeline>
+		<S t="0" d="900000"/>
+		<S d="450000"/>
+		</SegmentTimeline>
+	</SegmentTemplate>
+	<Representation id="1" bandwidth="3000000" codecs="avc1.4d401f" width="1280" height="720" frameRate="30"/>
+	</AdaptationSet>
+</Period>
+</MPD>
+)";
+	InitializeAdMPDObject(adManifest);
+	ASSERT_NE(mAdMPD, nullptr);
+	const std::string fragmentUrl =
+		std::string(TEST_BASE_URL) + "video_p0_init.mp4";
+	EXPECT_CALL(*g_mockMediaStreamContext,
+		CacheFragment(fragmentUrl, _, _, _, _, true, _, _, _))
+		.WillOnce(Return(true));
+	ASSERT_EQ(InitializeMPD(mVodManifest, eTUNETYPE_NEW_NORMAL),
+		eAAMPSTATUS_OK);
+
+	auto cdaiObj = mStreamAbstractionAAMP_MPD->GetCDAIObject();
+	cdaiObj->mAdState = AdState::IN_ADBREAK_WAIT2CATCHUP;
+	const std::string adPeriodId = "p1";
+	const std::string endPeriodId = "p2";
+	const std::string adUrl = TEST_AD_MANIFEST_URL;
+
+	cdaiObj->mAdBreaks = {
+		{adPeriodId, AdBreakObject(30000,
+			std::make_shared<std::vector<AdNode>>(), endPeriodId, 0, 30000)}
+	};
+	auto ads = cdaiObj->mAdBreaks[adPeriodId].ads;
+	ads->emplace_back(false, true, true, "adId1", adUrl, 15000,
+		adPeriodId, 0, mAdMPD);
+	ads->emplace_back(false, true, true, "adId2", adUrl, 15000,
+		adPeriodId, 15000, mAdMPD);
+	cdaiObj->mPeriodMap[adPeriodId] = Period2AdData(
+		false, adPeriodId, 30000,
+		{
+			std::make_pair(0, AdOnPeriod(0, 0)),
+			std::make_pair(15000, AdOnPeriod(1, 0)),
+		});
+	cdaiObj->mCurAdIdx = 1;
+	cdaiObj->mCurAds = ads;
+	cdaiObj->mCurPlayingBreakId = adPeriodId;
+	cdaiObj->mAdBreaks[adPeriodId].mAdBreakPlaced = true;
+	cdaiObj->mAdBreaks[adPeriodId].mAbsoluteAdBreakStartTime = AampTime(100.0);
+	mStreamAbstractionAAMP_MPD->SetBasePeriodId(adPeriodId);
+	mStreamAbstractionAAMP_MPD->SetBasePeriodoffset(0.0);
+
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, GetTSBSessionManager())
+		.WillRepeatedly(Return(nullptr));
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, IsLocalAAMPTsbInjection())
+		.WillRepeatedly(Return(false));
+	constexpr uint64_t expectedEndMs = 100000 + 15000 + 15000;
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP,
+		SendAdReservationEvent(AAMP_EVENT_AD_RESERVATION_END, adPeriodId,
+			_, expectedEndMs, _, "completed"))
+		.Times(1);
+	EXPECT_TRUE(mStreamAbstractionAAMP_MPD->CallOnAdEvent(
+		AdEvent::PERIOD_CHANGE));
+	EXPECT_EQ(cdaiObj->mAdState, AdState::OUTSIDE_ADBREAK);
+}
+
+/**
+ * @brief Cancelled-break END includes the trimmed ad, not skipped trailing ads.
+ */
+TEST_F(AdSelectionTests,
+	onAdEventTest_ReservationEndPositionExcludesSkippedTrailingAds)
+{
+	static const char *adManifest = R"(<?xml version="1.0" encoding="UTF-8"?>
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" profiles="urn:mpeg:dash:profile:isoff-on-demand:2011" minBufferTime="PT1.5S" mediaPresentationDuration="PT0M15S">
+<Period id="ad1" start="PT0H0M0.000S">
+	<AdaptationSet contentType="video" mimeType="video/mp4" segmentAlignment="true" startWithSAP="1">
+	<SegmentTemplate timescale="90000" initialization="video_init.mp4" media="video$Number$.mp4" duration="900000">
+		<SegmentTimeline>
+		<S t="0" d="900000"/>
+		<S d="450000"/>
+		</SegmentTimeline>
+	</SegmentTemplate>
+	<Representation id="1" bandwidth="3000000" codecs="avc1.4d401f" width="1280" height="720" frameRate="30"/>
+	</AdaptationSet>
+</Period>
+</MPD>
+)";
+	InitializeAdMPDObject(adManifest);
+	ASSERT_NE(mAdMPD, nullptr);
+	const std::string fragmentUrl =
+		std::string(TEST_BASE_URL) + "video_p0_init.mp4";
+	EXPECT_CALL(*g_mockMediaStreamContext,
+		CacheFragment(fragmentUrl, _, _, _, _, true, _, _, _))
+		.WillOnce(Return(true));
+	ASSERT_EQ(InitializeMPD(mVodManifest, eTUNETYPE_NEW_NORMAL),
+		eAAMPSTATUS_OK);
+
+	auto cdaiObj = mStreamAbstractionAAMP_MPD->GetCDAIObject();
+	cdaiObj->mAdState = AdState::IN_ADBREAK_WAIT2CATCHUP;
+	const std::string adPeriodId = "p1";
+	const std::string endPeriodId = "p2";
+	const std::string adUrl = TEST_AD_MANIFEST_URL;
+
+	cdaiObj->mAdBreaks = {
+		{adPeriodId, AdBreakObject(90000,
+			std::make_shared<std::vector<AdNode>>(), endPeriodId, 0, 90000)}
+	};
+	auto ads = cdaiObj->mAdBreaks[adPeriodId].ads;
+	ads->emplace_back(false, true, true, "adId1", adUrl, 30000,
+		adPeriodId, 0, mAdMPD);
+	ads->emplace_back(false, true, true, "adId2", adUrl, 10000,
+		adPeriodId, 30000, mAdMPD);
+	ads->at(1).cancelled = true;
+	ads->emplace_back(true, true, true, "adId3", adUrl, 30000,
+		adPeriodId, 60000, mAdMPD);
+	cdaiObj->mPeriodMap[adPeriodId] = Period2AdData(
+		false, adPeriodId, 90000,
+		{
+			std::make_pair(0, AdOnPeriod(0, 0)),
+			std::make_pair(30000, AdOnPeriod(1, 0)),
+			std::make_pair(60000, AdOnPeriod(2, 0)),
+		});
+	cdaiObj->mCurAdIdx = 1;
+	cdaiObj->mCurAds = ads;
+	cdaiObj->mCurPlayingBreakId = adPeriodId;
+	cdaiObj->mAdBreaks[adPeriodId].mAdBreakPlaced = true;
+	cdaiObj->mAdBreaks[adPeriodId].mAbsoluteAdBreakStartTime = AampTime(100.0);
+	mStreamAbstractionAAMP_MPD->SetBasePeriodId(adPeriodId);
+	mStreamAbstractionAAMP_MPD->SetBasePeriodoffset(0.0);
+
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, GetTSBSessionManager())
+		.WillRepeatedly(Return(nullptr));
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, IsLocalAAMPTsbInjection())
+		.WillRepeatedly(Return(false));
+	constexpr uint64_t expectedEndMs = 100000 + 30000 + 10000;
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP,
+		SendAdReservationEvent(AAMP_EVENT_AD_RESERVATION_END, adPeriodId,
+			_, expectedEndMs, _, _))
+		.Times(1);
+	EXPECT_TRUE(mStreamAbstractionAAMP_MPD->CallOnAdEvent(
+		AdEvent::PERIOD_CHANGE));
+	EXPECT_EQ(cdaiObj->mAdState, AdState::OUTSIDE_ADBREAK);
+}

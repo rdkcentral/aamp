@@ -1005,6 +1005,16 @@ public:
 
 	std::queue<AAMPEventPtr> mAdEventsQ;   		/**< A Queue of Ad events */
 	std::mutex mAdEventQMtx;            		/**< Add events' queue protector */
+	uint64_t mLastQueuedAdEndTargetMs{0};		/**< Target of the last queued Ad END/ERROR event, guarded by mAdEventQMtx */
+
+	/**
+	 * @brief Move a START target that precedes the last queued END forward to it, and track END targets
+	 * @param[in] isStart - true for a START event
+	 * @param[in] isEnd - true for an END or ERROR event
+	 * @param[in,out] absolutePositionMs - event target
+	 * @note Caller must hold mAdEventQMtx
+	 */
+	void AlignAdEventTarget(bool isStart, bool isEnd, uint64_t &absolutePositionMs);
 	bool mInitSuccess;				/**< TODO: Need to replace with player state */
 	StreamOutputFormat mVideoFormat;
 	StreamOutputFormat mAudioFormat;
