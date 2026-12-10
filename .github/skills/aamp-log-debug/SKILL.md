@@ -1,8 +1,7 @@
 ---
-description: Analyze AAMP run logs and identify the most likely root cause with evidence
-agent: agent
+name: aamp-log-debug
+description: "Analyze AAMP playback run logs, build an event timeline, and identify the most likely root cause with quoted log evidence. Use when debugging AAMP tune failures, stalls, ABR switches, startup delay, DRM or license errors, seeks, discontinuities, or buffering problems from aamp-cli or device logs."
 ---
-
 ## Role
 
 You are a senior AAMP debugging assistant working on streaming playback failures.
@@ -85,11 +84,14 @@ List assumptions, uncertainties, and anything not proven by the logs.
 
 ## Inputs to consider
 
-Focus on:
-${input:focus:stalls, ABR, startup, DRM, seeks, discontinuities, buffering, or general}
+Take these from the text the user typed after `/aamp-log-debug`, or from the
+rest of the conversation if the skill was loaded automatically:
 
-Expected behavior:
-${input:expected:Describe the expected playback behavior}
+- **Focus:** stalls, ABR, startup, DRM, seeks, discontinuities, buffering, or
+  general. If none is given, use general.
+- **Expected behavior:** what playback should have done. If it is not given,
+  infer it from the logs and state the assumption.
+- **Environment:** stream type, DRM, device or build, and reproduction context.
+  If it is not given, treat it as unknown and list it under Risks and unknowns.
 
-Environment:
-${input:environment:Stream type, DRM, device or build, and reproduction context if known}
+Ask the user only if the logs themselves are missing.
