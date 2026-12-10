@@ -123,6 +123,11 @@ void AampMPDDownloader::Release()
 {
 }
 
+void AampMPDDownloader::RequestStop()
+{
+	mStopRequested = true;
+}
+
 /**
  *   @fn Start
  *   @brief Start the Manifest downloader
