@@ -79,6 +79,7 @@ using ::testing::Matcher;
 using ::testing::NiceMock;
 using ::testing::Return;
 using ::testing::ReturnRef;
+using ::testing::SaveArg;
 using ::testing::SetArgPointee;
 using ::testing::SetArgReferee;
 using ::testing::ValuesIn;
@@ -3736,6 +3737,59 @@ TEST_F(PrivAampTests, GetMediaFormatTypeTest)
 	type = p_aamp->GetMediaFormatType("abc!!!!!@@@@@@@@@@@#############$$$$$5%^^^ppppppppasadsafadxyzqwertyuippadsghjkl");
 	EXPECT_EQ(9,type);
 }
+
+struct MediaFormatSniffCase
+{
+	const char *body;	///< Downloaded start of the manifest
+	MediaFormat expected;	///< Format GetMediaFormatType() must report
+};
+
+/**
+ * @brief GetMediaFormatType() sniffs extension-less URLs using only the downloaded bytes.
+ *
+ * Each body is intentionally truncated to exercise sniffing behavior near tag boundaries.
+ * The bytes are stored contiguously, but the test does not guarantee an exact-size heap
+ * allocation after the logical end (so small over-reads may not always be caught by ASan).
+ * Bodies that stop inside a "<MPD " or "<SmoothStreamingMedia " tag must fall back to progressive.
+ */
+class GetMediaFormatTypeSniffTests : public PrivAampTests,
+									 public WithParamInterface<MediaFormatSniffCase>
+{
+};
+
+TEST_P(GetMediaFormatTypeSniffTests, ClassifiesSniffedBody)
+{
+	const std::string body = GetParam().body;
+	const void *writeData = nullptr;
+
+	p_aamp->mpStreamAbstractionAAMP = g_mockStreamAbstractionAAMP.get();
+	p_aamp->EnableDownloads();
+	p_aamp->curl[eCURLINSTANCE_MANIFEST_MAIN] = mCurlEasyHandle;
+	p_aamp->curlDLTimeout[eCURLINSTANCE_MANIFEST_MAIN] = 2000;
+
+	EXPECT_CALL(*g_mockCurl, curl_easy_setopt_ptr(mCurlEasyHandle, _, _)).WillRepeatedly(Return(CURLE_OK));
+	EXPECT_CALL(*g_mockCurl, curl_easy_setopt_ptr(mCurlEasyHandle, CURLOPT_WRITEDATA, _))
+		.WillRepeatedly(DoAll(SaveArg<2>(&writeData), Return(CURLE_OK)));
+	EXPECT_CALL(*g_mockCurl, curl_easy_perform(mCurlEasyHandle))
+		.WillOnce(Invoke([&writeData, &body](CURL *) {
+			auto *context = static_cast<CurlCallbackContext *>(const_cast<void *>(writeData));
+			context->buffer = std::vector<uint8_t>(body.begin(), body.end());
+			return CURLE_OK;
+		}));
+	EXPECT_CALL(*g_mockAampCurlStore, GetCurlResponseCode(mCurlEasyHandle)).WillOnce(Return(206));
+
+	EXPECT_EQ(p_aamp->GetMediaFormatType("https://example/stream"), GetParam().expected);
+}
+
+INSTANTIATE_TEST_SUITE_P(PrivAampTests, GetMediaFormatTypeSniffTests,
+	::testing::Values(
+		MediaFormatSniffCase{"<", eMEDIAFORMAT_PROGRESSIVE},
+		MediaFormatSniffCase{"xx<MP", eMEDIAFORMAT_PROGRESSIVE},
+		MediaFormatSniffCase{"<SmoothStreaming", eMEDIAFORMAT_PROGRESSIVE},
+		MediaFormatSniffCase{"<MPD ", eMEDIAFORMAT_DASH},
+		MediaFormatSniffCase{"<?xml?><MPD xmlns=\"urn:mpeg:dash:schema:mpd:2011\">", eMEDIAFORMAT_DASH},
+		MediaFormatSniffCase{"<SmoothStreamingMedia ", eMEDIAFORMAT_SMOOTHSTREAMINGMEDIA},
+		MediaFormatSniffCase{"#EXTM3U\n", eMEDIAFORMAT_HLS}));
 
 TEST_F(PrivAampTests, CheckForDiscontinuityStallTest)
 {

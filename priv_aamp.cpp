@@ -88,6 +88,7 @@ static constexpr double kNetTraceBurstGapThresholdS = 0.005;  // 5 milliseconds
 #include <fcntl.h>
 #include <uuid/uuid.h>
 #include <cstring>
+#include <string_view>
 #include "AampCurlDownloader.h"
 #include "AampMPDDownloader.h"
 #include <sched.h>
@@ -7603,6 +7604,8 @@ MediaFormat PrivateInstanceAAMP::GetMediaFormatType(const char *url)
 			else
 			{
 				rc = eMEDIAFORMAT_PROGRESSIVE; // default
+				constexpr std::string_view smoothStreamingTag{"SmoothStreamingMedia "};
+				constexpr std::string_view mpdTag{"MPD "};
 				const char *ptr = reinterpret_cast<const char *>(sniffedBytes.data());
 				const char *fin = ptr + sniffedBytes.size();
 				while( ptr < fin )
@@ -7610,12 +7613,13 @@ MediaFormat PrivateInstanceAAMP::GetMediaFormatType(const char *url)
 					char c = *ptr++;
 					if( c == '<' )
 					{
-						if( memcmp(ptr,"SmoothStreamingMedia ",21)==0 )
+						const std::string_view tag(ptr, static_cast<size_t>(fin - ptr));
+						if( tag.substr(0, smoothStreamingTag.size()) == smoothStreamingTag )
 						{
 							rc = eMEDIAFORMAT_SMOOTHSTREAMINGMEDIA;
 							break;
 						}
-						else if( memcmp(ptr,"MPD ",4)==0 )
+						else if( tag.substr(0, mpdTag.size()) == mpdTag )
 						{
 							rc = eMEDIAFORMAT_DASH;
 							break;
