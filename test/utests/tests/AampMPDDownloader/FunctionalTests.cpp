@@ -450,6 +450,15 @@ TEST_F(FunctionalTests, AampMPDDownloader_RequestStopDoesNotWaitForNotificationC
 	mAampMPDDownloader->Start();
 
 	auto firstManifest = mAampMPDDownloader->GetManifest(true, 2000);
+	if(!firstManifest || firstManifest->mMPDStatus != AAMPStatusType::eAAMPSTATUS_OK)
+	{
+		{
+			std::lock_guard<std::mutex> lock(callbackGate.mutex);
+			callbackGate.release = true;
+		}
+		callbackGate.condition.notify_all();
+		mAampMPDDownloader->Release();
+	}
 	ASSERT_TRUE(firstManifest != nullptr);
 	ASSERT_EQ(AAMPStatusType::eAAMPSTATUS_OK, firstManifest->mMPDStatus);
 
@@ -523,7 +532,7 @@ TEST_F(FunctionalTests, AampMPDDownloader_RequestStopCancelsActiveTransfer)
 	UseMockCurl();
 	CURL *curlHandle = reinterpret_cast<CURL *>(mAampMPDDownloader);
 	CaptureCurlProgressCallback(curlHandle);
-	EXPECT_CALL(*mCurlMock, curl_easy_setopt_str(curlHandle, CURLOPT_URL, url1.c_str()))
+	EXPECT_CALL(*mCurlMock, curl_easy_setopt_str(curlHandle, CURLOPT_URL, ::testing::StrEq(url1)))
 		.WillOnce(Return(CURLE_OK));
 	EXPECT_CALL(*mCurlMock, curl_easy_perform(curlHandle))
 		.Times(1)
@@ -565,6 +574,11 @@ TEST_F(FunctionalTests, AampMPDDownloader_RequestStopCancelsActiveTransfer)
 	}
 	if(!performEntered)
 	{
+		{
+			std::lock_guard<std::mutex> lock(mCurlMockMutex);
+			mReleaseCurlPerform = true;
+		}
+		mCurlMockCond.notify_all();
 		mAampMPDDownloader->Release();
 		ADD_FAILURE() << "The refresh transfer did not start";
 		return;
