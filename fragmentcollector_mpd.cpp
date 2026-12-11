@@ -3141,8 +3141,10 @@ void StreamAbstractionAAMP_MPD::ProcessManifestHeaderResponse(ManifestDownloadRe
 						headerString.erase(std::remove_if(headerString.begin(), headerString.end(), ::isspace),headerString.end());
 						if(headerString == header)
 						{
-							const size_t valueStart = availHeader.find_first_not_of(" \t", delim + 1);
-							aamp->httpHeaderResponses[header] = (valueStart == std::string::npos) ? std::string() : availHeader.substr(valueStart);
+							const size_t valueStart = availHeader.find_first_not_of(" \t\r\n", delim + 1);
+							const size_t valueEnd = availHeader.find_last_not_of(" \t\r\n");
+							aamp->httpHeaderResponses[header] = (valueStart == std::string::npos || valueEnd == std::string::npos || valueEnd < valueStart)
+								? std::string() : availHeader.substr(valueStart, valueEnd - valueStart + 1);
 							break;
 						}
 					}
