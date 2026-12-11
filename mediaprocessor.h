@@ -104,6 +104,14 @@ public:
 	virtual bool sendSegment(std::vector<uint8_t>&& buffer, double position, double duration, double fragmentPTSoffset, bool discontinuous,
 								bool isInit, process_fcn_t processor, bool &ptsError) = 0;
 	/**
+	 * @brief Provide the manifest frame rate of the video init segment about to be sent
+	 *
+	 * Must be called from the same thread that calls sendSegment(), immediately before it.
+	 * @param[in] frameRate - frames per second, or 0 when unknown
+	 */
+	virtual void setVideoFrameRate(double frameRate) {};
+
+	/**
 	 * @brief Set playback rate
 	 *
 	 * @param[in] rate - playback rate

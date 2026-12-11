@@ -87,6 +87,8 @@ TEST(AampDemuxDataTypesTests, ToMediaCodecInfo_Video_MapsFieldsAndMovesCodecData
 	EXPECT_TRUE(out.mNaluLengthPrefixed);
 	EXPECT_EQ(out.mInfo.video.mWidth, 1920);
 	EXPECT_EQ(out.mInfo.video.mHeight, 1080);
+	EXPECT_EQ(out.mInfo.video.mFrameRateNumerator, 0u);
+	EXPECT_EQ(out.mInfo.video.mFrameRateDenominator, 0u);
 	ASSERT_EQ(out.mCodecData.size(), 3u);
 	EXPECT_EQ(out.mCodecData.data(), codecData);
 }
