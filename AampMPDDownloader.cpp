@@ -288,6 +288,7 @@ void AampMPDDownloader::Release()
 		std::lock_guard<std::recursive_mutex> lock(mMPDDnldMutex);
 		if(!mReleaseCalled)
 		{
+			std::lock_guard<std::mutex> refreshLock(mRefreshMtx);
 			mReleaseCalled = true;
 			mRefreshCondVar.notify_all();
 			shouldRelease = true;
@@ -367,6 +368,7 @@ void AampMPDDownloader::RequestStop()
 {
 	{
 		std::lock_guard<std::recursive_mutex> lock(mMPDDnldMutex);
+		std::lock_guard<std::mutex> refreshLock(mRefreshMtx);
 		mStopRequested = true;
 		mRefreshCondVar.notify_all();
 	}
@@ -733,12 +735,18 @@ void AampMPDDownloader::pushDownloadDataToQueue()
 	   mMPDData->mMPDDownloadResponse &&
 	   !mMPDData->mMPDDownloadResponse->getString().empty())
 	{
-		ManifestDownloadResponsePtr latestManifest = mCachedMPDData != nullptr ? mCachedMPDData : mMPDData;
-		if(latestManifest && latestManifest->mMPDStatus == AAMPStatusType::eAAMPSTATUS_OK &&
-		   latestManifest->mMPDDownloadResponse &&
-		   !latestManifest->mMPDDownloadResponse->getString().empty())
+		if(mCachedMPDData != nullptr)
 		{
-			lastManifestSnapshot = latestManifest->clone();
+			if(mCachedMPDData->mMPDStatus == AAMPStatusType::eAAMPSTATUS_OK &&
+			   mCachedMPDData->mMPDDownloadResponse &&
+			   !mCachedMPDData->mMPDDownloadResponse->getString().empty())
+			{
+				lastManifestSnapshot = mCachedMPDData->clone();
+			}
+		}
+		else
+		{
+			lastManifestSnapshot = mMPDData;
 		}
 	}
 
