@@ -5110,7 +5110,8 @@ void PrivateInstanceAAMP::TeardownStream(bool newTune, bool disableDownloads)
 		else
 		{
 			AAMPLOG_INFO("before CC Release - mTuneType:%d mbPlayEnabled:%d ", mTuneType, mbPlayEnabled);
-			if (mbPlayEnabled && mTuneType != eTUNETYPE_RETUNE)
+			const bool releaseCC = (mbPlayEnabled && mTuneType != eTUNETYPE_RETUNE);
+			if (releaseCC)
 			{
 				PlayerCCManager::GetInstance()->Release(mCCId);
 				mCCId = 0;
@@ -5128,6 +5129,12 @@ void PrivateInstanceAAMP::TeardownStream(bool newTune, bool disableDownloads)
 					sink->Stop(!newTune);
 					AAMPLOG_MIL("Sink stop took %lld ms", (long long)(NOW_STEADY_TS_MS - sinkStopStartMs));
 				}
+			}
+			if (!releaseCC && mbPlayEnabled)
+			{
+				// Release was skipped during retune, but the sink that owned the cached CC handle had already been destroyed. 
+				//Therefore, the handle also needs to be cleared to avoid a crash.
+				PlayerCCManager::GetInstance()->InvalidateHandle();
 			}
 		}
 	}

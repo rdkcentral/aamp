@@ -72,6 +72,12 @@ public:
 	virtual void Release(int iID) = 0;
 
 	/**
+	 * @brief Drop the cached sink handle without clearing the CC settings.
+	 *        Called when CC Release is skipped (retune) but the sink that owns the handle is torn down.
+	 */
+	virtual void InvalidateHandle() {}
+
+	/**
 	 * @fn SetStatus
 	 *
 	 * @param[in] enable - true to enable CC rendering

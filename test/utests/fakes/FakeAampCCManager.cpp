@@ -39,7 +39,20 @@ public:
 		return result;
 	}
 
-	void Release(int iID) override {}
+	void Release(int iID) override
+	{
+		if (g_mockPlayerCCManager)
+		{
+			g_mockPlayerCCManager->Release(iID);
+		}
+	}
+	void InvalidateHandle() override
+	{
+		if (g_mockPlayerCCManager)
+		{
+			g_mockPlayerCCManager->InvalidateHandle();
+		}
+	}
 	void StartRendering() override {}
 	void StopRendering() override {}
 	int SetDigitalChannel(unsigned int id) override { return 0; }
