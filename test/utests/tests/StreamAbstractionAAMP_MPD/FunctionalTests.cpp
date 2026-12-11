@@ -2655,8 +2655,8 @@ TEST_F(StreamAbstractionAAMP_MPDTest, PrintSelectedTrackTest)
 /**
  * @brief Subscribed DASH manifest response header values are taken from after the ':'.
  *
- * A header with no value, or with no space after the ':', must not throw or
- * drop characters; a header line without ':' is not reported.
+ * Header values are taken from after the ':', with HTTP optional whitespace
+ * removed; a header line without ':' is not reported.
  */
 TEST_F(StreamAbstractionAAMP_MPDTest, ProcessManifestHeaderResponse_SubscribedHeaderValues)
 {
@@ -2664,7 +2664,7 @@ TEST_F(StreamAbstractionAAMP_MPDTest, ProcessManifestHeaderResponse_SubscribedHe
 		.WillRepeatedly(Return(true));
 	mPrivateInstanceAAMP->manifestHeadersNeeded = {"X-Empty", "X-Bare", "X-Compact", "X-Spaced"};
 	auto response = MakeSharedManifestDownloadResponsePtr();
-	response->mMPDDownloadResponse->mResponseHeader = {"X-Empty:", "X-Bare", "X-Compact:bar", "X-Spaced:  baz"};
+	response->mMPDDownloadResponse->mResponseHeader = {"X-Empty:\r", "X-Bare\r", "X-Compact:bar\r", "X-Spaced:  baz \t\r"};
 
 	mStreamAbstractionAAMP_MPD->CallProcessManifestHeaderResponse(response, true);
 
