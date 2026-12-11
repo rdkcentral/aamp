@@ -21,6 +21,13 @@
 #define AAMP_RIALTO_MEDIA_PIPELINE_CLIENT_H
 
 #include "IMediaPipeline.h"
+
+namespace firebolt::rialto
+{
+// Defined in MediaCommon.h from Rialto v1.1.0; declared here so this header
+// also builds against older Rialto releases.
+struct MetricEvent;
+}
 #include <functional>
 #include <memory>
 #include <iostream>
@@ -161,6 +168,9 @@ public:
 	void notifyPlaybackInfo(
 		const PlaybackInfo &playbackInfo) override;
 	void notifyFirstFrameReceived(int32_t sourceId) override;
+	// No 'override': IMediaPipelineClient declares notifyMetric only from
+	// Rialto v1.1.0 (with a default body) and makes it pure in RDKEMW-30001.
+	void notifyMetric(const firebolt::rialto::MetricEvent &metric);
 
 private:
 	NeedDataCallback m_needDataCallback;
