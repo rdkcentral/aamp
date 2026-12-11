@@ -155,6 +155,7 @@ useSinglePipeline		Enable/Disable using single gstreamer pipeline for main and s
 earlyProcessing			Enable/Disable processing fragments on download to extract ID3 metadata
 useRialtoSink              Enable/Disable player to use Rialto sink based video and audio pipeline
 disableTTML			Disable TTML subtitle tracks in DASH; in-band closed captions remain available. Default: false
+deferPlayStartSignalUntilProgress	Keep the pre-play download limit (preplayBuffercount) in force after PLAYING until the first progress event is sent (max 1s), so the first progress event isn't delayed by the download burst. Default: false
 
 // Integer inputs
 ptsErrorThreshold		aamp maximum number of back-to-back pts errors to be considered for triggering a retune

@@ -9747,7 +9747,7 @@ void StreamAbstractionAAMP_MPD::AdvanceTrack(int trackIdx, bool trickPlay, doubl
 		{
 			state = eSTATE_PLAYING;
 		}
-		if(state == eSTATE_PLAYING)
+		if(state == eSTATE_PLAYING && !aamp->IsPlayStartPending())
 		{
 			waitForFreeFrag = false;
 		}
