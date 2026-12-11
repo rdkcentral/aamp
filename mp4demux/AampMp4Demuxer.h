@@ -84,6 +84,12 @@ public:
 					bool isInit, process_fcn_t processor, bool &ptsError) override;
 
 	/**
+	 * @brief Provide the manifest frame rate of the video init segment about to be sent
+	 * @param[in] frameRate - frames per second, or 0 when unknown
+	 */
+	void setVideoFrameRate(double frameRate) override;
+
+	/**
 	 * @brief Set playback rate
 	 *
 	 * @param[in] rate - playback rate
@@ -182,6 +188,8 @@ private:
 	PrivateInstanceAAMP* mAamp;
 	AampMediaType mMediaType;
 	bool mEnablePtsRestamp; // Flag to enable PTS restamping
+	/// Written and read only on the injector thread (setVideoFrameRate() then sendSegment()).
+	double mVideoFrameRate {0.0};
 	// A separate flag to enable logging for PTS restamping for better control.
 	bool mEnablePtsRestampLogging {false}; // Flag to enable logging for PTS restamping
 	
