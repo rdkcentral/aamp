@@ -311,6 +311,7 @@ struct CurlCallbackContext
 	size_t chunkBoundary = 0; // Used for chunked injection to store the end offset of the last mp4 chunk in buffer
 	bool chunkInjectionUsed = false; /**< True if at least one chunk was cached for this download */
 	long long dataTransferStartTime = -1; /**< Indicate the time when data transfer starts */
+	size_t firstDataBytes = 0; /**< Size of the first body data block, received at dataTransferStartTime */
 	CurlAbortReason abortReason = eCURL_ABORT_REASON_NONE; /**< Reason for aborting the curl download  */
 	bool earlyAbortEnabled = false; /**< Flag to enable early abort logic for chunk downloads */
 	bool synthesizeIframeAbort = false;    /**< VOD iframe synthesis: abort after first I-frame bytes received */
@@ -356,6 +357,7 @@ struct CurlCallbackContext
 		chunkInjectionUsed = false;
 		abortReason = eCURL_ABORT_REASON_NONE;
 		dataTransferStartTime = -1;
+		firstDataBytes = 0;
 		chunkDurationInTicks = 0;
 		downloadIsEncoded = false;
 		contentLength = 0;
