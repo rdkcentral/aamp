@@ -62,7 +62,9 @@ Beyond `CURLOPT_TIMEOUT`, the progress callback (`aamp_progress_callback`) enfor
 |---|---|---|---|
 | First-byte timeout (`eCURL_ABORT_REASON_START_TIMEDOUT`) | `eAAMPConfig_CurlDownloadStartTimeout` | 0 (disabled) | Always disabled for playlists and manifests |
 | Stall detection (`eCURL_ABORT_REASON_STALL_TIMEDOUT`) | `eAAMPConfig_CurlStallTimeout` | 10,000 ms (`DEFAULT_STALL_DETECTION_TIMEOUT`) | No bytes received for this duration |
-| Low-bandwidth (`eCURL_ABORT_REASON_LOW_BANDWIDTH_TIMEDOUT`) | `eAAMPConfig_CurlDownloadLowBWTimeout` | `NetworkTimeout × LOW_BW_TIMEOUT_FACTOR` (floor: `DEFAULT_LOW_BW_TIMEOUT`) | Projected total download time exceeds network timeout |
+| Low-bandwidth (`eCURL_ABORT_REASON_LOW_BANDWIDTH_TIMEDOUT`) | `eAAMPConfig_CurlDownloadLowBWTimeout` | `NetworkTimeout × LOW_BW_TIMEOUT_FACTOR` (floor: `DEFAULT_LOW_BW_TIMEOUT`) | Projected total download time exceeds network timeout; for LL-DASH without content length, payload speed below `earlyAbortProfileBandwidthPercent` (default 50%) of the profile bitrate |
+
+The low-bandwidth check and the LL-DASH first chunk check (`eCURL_ABORT_REASON_FIRST_CHUNK_SLOW`) measure the payload transfer speed from the first body byte, so DNS, TCP, TLS and time to first byte do not lower it; the time already spent is added to the projection as is. On a bail out, the measured speed, reduced by the share of the fragment duration that the request setup took (the retry pays it again on a new connection), is stored in `mBailoutBandwidth`; `RampDownProfile()` then ramps down at least to the profile this bandwidth sustains.
 
 All three abort reasons interrupt the transfer. In `GetFile()`, curl typically reports the immediate result as `CURLE_ABORTED_BY_CALLBACK`; AAMP later maps the associated timeout-style `http_code` to `CURLE_OPERATION_TIMEDOUT` (and may then further sub-classify it, for example to 130-133). Note that `LOW_BANDWIDTH_TIMEDOUT` **does not trigger a retry** (see below); it drives ABR profile rampdown instead.
 

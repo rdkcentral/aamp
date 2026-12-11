@@ -107,6 +107,10 @@ double StreamAbstractionAAMP::GetLastInjectedFragmentPosition()
 
 double StreamAbstractionAAMP::GetBufferedVideoDurationSec()
 {
+	if (g_mockStreamAbstractionAAMP != nullptr)
+	{
+		return g_mockStreamAbstractionAAMP->GetBufferedVideoDurationSec();
+	}
 	return 0.0;
 }
 

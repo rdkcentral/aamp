@@ -7720,6 +7720,112 @@ TEST_F(PrivAampTests, GetFileTest_StallAfterChunkInjectionReturnsPartialSuccess)
 	EXPECT_EQ(buffer.size(), 1u);
 }
 
+/**
+ * @brief Prepare a video download context that is past its low bandwidth timeout.
+ * @param setupMs Time from request start to the first body byte (DNS, TCP, TLS, TTFB)
+ * @param transferMs Time since the first body byte
+ */
+static void SetUpLowBWContext(CurlCallbackContext &context, long long setupMs, long long transferMs)
+{
+	const long long now = NOW_STEADY_TS_MS;
+	context.mediaType = eMEDIATYPE_VIDEO;
+	context.lowBWTimeout = 4;
+	context.fragmentDurationMs = 2000;
+	context.firstDataBytes = 1000;
+	context.dataTransferStartTime = now - transferMs;
+	context.downloadStartTime = now - transferMs - setupMs;
+}
+
+/**
+ * @brief A slow request setup followed by a fast payload must not be projected as a slow download.
+ */
+TEST_F(PrivAampTests, HandleSSLProgressCallback_LowBW_SlowSetupFastPayload_DoesNotAbort)
+{
+	p_aamp->mDownloadsEnabled = true;
+	p_aamp->mNetworkTimeoutMs = 10000;
+	std::vector<uint8_t> buffer;
+	CurlCallbackContext context(p_aamp, buffer);
+	SetUpLowBWContext(context, 4900, 100);
+
+	// Including the setup time, 40% in 5s projects 12.5s > 10s; the payload alone needs ~0.15s more
+	EXPECT_EQ(p_aamp->HandleSSLProgressCallback(&context, 100000.0, 40000.0, 0.0, 0.0), 0);
+	EXPECT_EQ(context.abortReason, eCURL_ABORT_REASON_NONE);
+	EXPECT_EQ(p_aamp->mBailoutBandwidth.load(), 0);
+}
+
+/**
+ * @brief A slow payload projected past the network timeout bails out and records the bail out bandwidth.
+ */
+TEST_F(PrivAampTests, HandleSSLProgressCallback_LowBW_SlowPayload_AbortsWithBailoutBandwidth)
+{
+	p_aamp->mDownloadsEnabled = true;
+	p_aamp->mNetworkTimeoutMs = 10000;
+	std::vector<uint8_t> buffer;
+	CurlCallbackContext context(p_aamp, buffer);
+	SetUpLowBWContext(context, 500, 4000);
+
+	// payload 9000 bytes in 4s = 18kbps; remaining 90000 bytes need 40s
+	EXPECT_EQ(p_aamp->HandleSSLProgressCallback(&context, 100000.0, 10000.0, 0.0, 0.0), 1);
+	EXPECT_EQ(context.abortReason, eCURL_ABORT_REASON_LOW_BANDWIDTH_TIMEDOUT);
+	// The retry pays the setup time again: 18kbps * (2000 - 500) / 2000, whatever the video buffer level
+	EXPECT_NEAR((double)p_aamp->mBailoutBandwidth.load(), 13500.0, 500.0);
+}
+
+/**
+ * @brief Prepare LL-DASH state for the low bandwidth check of a download without content length.
+ */
+static void SetUpLowBWLLDash(TestablePrivateInstanceAAMP *aamp, MediaStreamContext *videoContext)
+{
+	AampLLDashServiceData llData;
+	llData.lowLatencyMode = true;
+	aamp->SetLLDashServiceData(llData);
+	aamp->mDownloadsEnabled = true;
+	aamp->mpStreamAbstractionAAMP = g_mockStreamAbstractionAAMP.get();
+	aamp->mMediaFormat = eMEDIAFORMAT_DASH;
+	EXPECT_CALL(*g_mockStreamAbstractionAAMP, GetMediaTrack(eTRACK_VIDEO))
+		.WillRepeatedly(Return(videoContext));
+	EXPECT_CALL(*g_mockMediaStreamContext, IsLocalTSBInjection())
+		.WillRepeatedly(Return(false));
+	EXPECT_CALL(*g_mockAampConfig, GetConfigValue(eAAMPConfig_EarlyAbortProfileBandwidthPercent))
+		.WillRepeatedly(Return(50));
+}
+
+/**
+ * @brief LL-DASH payload at 60% of the profile bitrate is not a really slow download.
+ */
+TEST_F(PrivAampTests, HandleSSLProgressCallback_LowBW_LLDashModeratePayload_DoesNotAbort)
+{
+	SetUpLowBWLLDash(p_aamp, mVideoStreamContext);
+	std::vector<uint8_t> buffer;
+	CurlCallbackContext context(p_aamp, buffer);
+	SetUpLowBWContext(context, 2000, 2000);
+	context.profileBps = 4000000;
+
+	// payload 600000 bytes in 2s = 2.4Mbps, 60% of the profile
+	EXPECT_EQ(p_aamp->HandleSSLProgressCallback(&context, 0.0, 601000.0, 0.0, 0.0), 0);
+	EXPECT_EQ(context.abortReason, eCURL_ABORT_REASON_NONE);
+	p_aamp->mpStreamAbstractionAAMP = nullptr;
+}
+
+/**
+ * @brief LL-DASH payload below earlyAbortProfileBandwidthPercent of the profile bitrate bails out.
+ */
+TEST_F(PrivAampTests, HandleSSLProgressCallback_LowBW_LLDashSlowPayload_Aborts)
+{
+	SetUpLowBWLLDash(p_aamp, mVideoStreamContext);
+	std::vector<uint8_t> buffer;
+	CurlCallbackContext context(p_aamp, buffer);
+	SetUpLowBWContext(context, 2000, 2000);
+	context.profileBps = 4000000;
+
+	// payload 250000 bytes in 2s = 1Mbps, 25% of the profile
+	EXPECT_EQ(p_aamp->HandleSSLProgressCallback(&context, 0.0, 251000.0, 0.0, 0.0), 1);
+	EXPECT_EQ(context.abortReason, eCURL_ABORT_REASON_LOW_BANDWIDTH_TIMEDOUT);
+	// setup time equals the fragment duration, so the retry needs the lowest profile
+	EXPECT_EQ(p_aamp->mBailoutBandwidth.load(), 1);
+	p_aamp->mpStreamAbstractionAAMP = nullptr;
+}
+
 #if defined(CURL_HTTP_VERSION_3ONLY) || defined(AAMP_HTTP3_SUPPORTED)
 
 /**
@@ -8007,6 +8113,80 @@ TEST_F(PrivAampPrivTests, CheckForChunkEarlyAbort_Test4)
 	context.dataTransferStartTime = NOW_STEADY_TS_MS - 10;
 	// bps = 8000bps (10bytes * 8000 / 10ms) and profileBps*coeff = 6000bps
 	EXPECT_FALSE(testp_aamp->CallCheckForChunkEarlyAbort(&context));
+}
+
+// The first body block arrives at dataTransferStartTime, so it gives no evidence of the transfer speed
+TEST_F(PrivAampPrivTests, CheckForChunkEarlyAbort_NoDataAfterFirstBlock_DoesNotAbort)
+{
+	std::vector<uint8_t> buffer(1000, 0);
+	CurlCallbackContext context(aamp, buffer);
+	context.earlyAbortEnabled = true;
+	context.profileBps = 100000000;
+	context.firstDataBytes = buffer.size();
+	context.dataTransferStartTime = NOW_STEADY_TS_MS - 100;
+	EXPECT_CALL(*g_mockAampConfig, GetConfigValue(eAAMPConfig_EarlyAbortProfileBandwidthPercent))
+			.Times(0);
+
+	EXPECT_FALSE(testp_aamp->CallCheckForChunkEarlyAbort(&context));
+	EXPECT_EQ(testp_aamp->mBailoutBandwidth.load(), 0);
+}
+
+// The request setup time before the first byte must not lower the measured speed
+TEST_F(PrivAampPrivTests, CheckForChunkEarlyAbort_SlowSetupFastPayload_DoesNotAbort)
+{
+	std::vector<uint8_t> buffer(10000, 0);
+	CurlCallbackContext context(aamp, buffer);
+	context.earlyAbortEnabled = true;
+	context.profileBps = 1000000;
+	context.firstDataBytes = 1000;
+	context.downloadStartTime = NOW_STEADY_TS_MS - 3000; // 2.9s DNS/TCP/TLS/TTFB
+	context.dataTransferStartTime = NOW_STEADY_TS_MS - 100;
+	EXPECT_CALL(*g_mockAampConfig, GetConfigValue(eAAMPConfig_EarlyAbortProfileBandwidthPercent))
+			.WillOnce(Return(50));
+
+	// payload 9000 bytes in ~100ms = ~720kbps, above 50% of 1Mbps
+	EXPECT_FALSE(testp_aamp->CallCheckForChunkEarlyAbort(&context));
+	EXPECT_EQ(testp_aamp->mBailoutBandwidth.load(), 0);
+}
+
+// On a bail out, the retry pays the setup time again; the bail out bandwidth is reduced by its share of the fragment duration
+TEST_F(PrivAampPrivTests, CheckForChunkEarlyAbort_Abort_RecordsBailoutBandwidthForRetry)
+{
+	std::vector<uint8_t> buffer(1010, 0);
+	CurlCallbackContext context(aamp, buffer);
+	context.earlyAbortEnabled = true;
+	context.profileBps = 1000000;
+	context.firstDataBytes = 10;
+	context.fragmentDurationMs = 2000;
+	const long long now = NOW_STEADY_TS_MS;
+	context.dataTransferStartTime = now - 100;
+	context.downloadStartTime = now - 600; // 500ms setup, 25% of the fragment duration
+	EXPECT_CALL(*g_mockAampConfig, GetConfigValue(eAAMPConfig_EarlyAbortProfileBandwidthPercent))
+			.WillOnce(Return(50));
+
+	// payload 1000 bytes in ~100ms = ~80kbps, below 50% of 1Mbps
+	EXPECT_TRUE(testp_aamp->CallCheckForChunkEarlyAbort(&context));
+	// 80kbps * (2000 - 500) / 2000 = 60kbps, whatever the video buffer level; tolerance for the elapsed time growing while the test runs
+	EXPECT_NEAR((double)testp_aamp->mBailoutBandwidth.load(), 60000.0, 6000.0);
+}
+
+// When the setup time alone exceeds the fragment duration, the bail out bandwidth selects the lowest profile
+TEST_F(PrivAampPrivTests, CheckForChunkEarlyAbort_SetupLongerThanFragment_BailoutBandwidthMinimal)
+{
+	std::vector<uint8_t> buffer(1010, 0);
+	CurlCallbackContext context(aamp, buffer);
+	context.earlyAbortEnabled = true;
+	context.profileBps = 1000000;
+	context.firstDataBytes = 10;
+	context.fragmentDurationMs = 2000;
+	const long long now = NOW_STEADY_TS_MS;
+	context.dataTransferStartTime = now - 100;
+	context.downloadStartTime = now - 3100;
+	EXPECT_CALL(*g_mockAampConfig, GetConfigValue(eAAMPConfig_EarlyAbortProfileBandwidthPercent))
+			.WillOnce(Return(50));
+
+	EXPECT_TRUE(testp_aamp->CallCheckForChunkEarlyAbort(&context));
+	EXPECT_EQ(testp_aamp->mBailoutBandwidth.load(), 1);
 }
 
 // Test parameters structure for GetStreamFormat tests
