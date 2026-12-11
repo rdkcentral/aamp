@@ -913,6 +913,14 @@ protected:
 	 */
 	bool CheckForInitalClearPeriod();
 	/**
+	 * @fn ShouldSkipCachedEncryptedHeaders
+	 * @brief Decides whether a clear asset must not inject the main asset's cached encrypted init
+	 *        headers (clear-to-encrypted workaround). Always skipped with direct Rialto, which does
+	 *        not need the workaround.
+	 * @return true if the cached headers must not be injected
+	 */
+	bool ShouldSkipCachedEncryptedHeaders();
+	/**
 	 * @fn PushEncryptedHeaders
 	 */
 	void PushEncryptedHeaders(std::map<int, std::string>& mappedHeaders);
