@@ -301,7 +301,11 @@ void AampMPDDownloader::Release()
 			std::lock_guard<std::mutex> lock(mMPDDnldDataMtx);
 			mMPDDnldDataCondVar.notify_all();
 		}
-		mMPDNotifierCondVar.notify_all();
+		{
+			std::lock_guard<std::mutex> lock(mMPDNotifierWaitMtx);
+			mMPDNotifierCondVar.notify_all();
+		}
+		UnRegisterCallback();
 
 		if(mDownloaderThread_t1.joinable())
 			mDownloaderThread_t1.join();
@@ -362,7 +366,7 @@ void AampMPDDownloader::Start()
 
 /**
 *   @fn RequestStop
-*   @brief Cancel the active download and stop scheduling refreshes without joining workers
+*   @brief Signal stop and cancel active work without waiting for callbacks or joining workers
 */
 void AampMPDDownloader::RequestStop()
 {
@@ -378,7 +382,10 @@ void AampMPDDownloader::RequestStop()
 		std::lock_guard<std::mutex> lock(mMPDDnldDataMtx);
 		mMPDDnldDataCondVar.notify_all();
 	}
-	UnRegisterCallback();
+	{
+		std::lock_guard<std::mutex> lock(mMPDNotifierWaitMtx);
+		mMPDNotifierCondVar.notify_all();
+	}
 }
 
 /**
@@ -741,7 +748,7 @@ void AampMPDDownloader::pushDownloadDataToQueue()
 			   mCachedMPDData->mMPDDownloadResponse &&
 			   !mCachedMPDData->mMPDDownloadResponse->getString().empty())
 			{
-				lastManifestSnapshot = mCachedMPDData->clone();
+				lastManifestSnapshot = mCachedMPDData;
 			}
 		}
 		else
@@ -772,6 +779,7 @@ void AampMPDDownloader::pushDownloadDataToQueue()
 	if(mManifestUpdateCbRegistered.load())
 	{
 		mMPDNotifyPending.store(true);
+		std::lock_guard<std::mutex> waitLock(mMPDNotifierWaitMtx);
 		mMPDNotifierCondVar.notify_all(); //signal Notifier Thread
 	}
 	AAMPLOG_INFO("Pushed new Manifest Data to Q...");
@@ -1230,6 +1238,7 @@ void AampMPDDownloader::RegisterCallback(ManifestUpdateCallbackFunc fnPtr, void 
 		{
 			mManifestUpdateCb       =		fnPtr;
 			mManifestUpdateCbArg	=		cbArg;
+			mMPDNotifyPending.store(false);
 			mManifestUpdateCbRegistered.store(true);
 			// Start thread for sending manifest updates
 			mDownloadNotifierThread = std::thread(&AampMPDDownloader::downloadNotifierThread, this);
@@ -1251,17 +1260,21 @@ ManifestRefreshStatus AampMPDDownloader::GetManifestRefreshStatus() const
 */
 void AampMPDDownloader::UnRegisterCallback()
 {
-	std::unique_lock<std::mutex> lck2(mMPDNotifierMtx);
-	AAMPLOG_INFO("UnRegister for Callback ");
-	mManifestUpdateCbRegistered.store(false);
-	mMPDNotifyPending.store(false);
-	if(mManifestUpdateCb)
 	{
-		mManifestUpdateCb		=	NULL;
-		mManifestUpdateCbArg	=	NULL;
+		std::unique_lock<std::mutex> lck2(mMPDNotifierMtx);
+		AAMPLOG_INFO("UnRegister for Callback ");
+		mManifestUpdateCbRegistered.store(false);
+		mMPDNotifyPending.store(false);
+		if(mManifestUpdateCb)
+		{
+			mManifestUpdateCb		=	NULL;
+			mManifestUpdateCbArg	=	NULL;
+		}
 	}
-	// Wake the notifier so it can observe the cleared callback or stop request.
-	mMPDNotifierCondVar.notify_all();
+	{
+		std::lock_guard<std::mutex> waitLock(mMPDNotifierWaitMtx);
+		mMPDNotifierCondVar.notify_all();
+	}
 }
 
 /**
@@ -1271,25 +1284,36 @@ void AampMPDDownloader::UnRegisterCallback()
 void AampMPDDownloader::downloadNotifierThread()
 {
 	UsingPlayerId playerId(mMPDDnldCfg->mPlayerId);
-	std::unique_lock<std::mutex> lck2(mMPDNotifierMtx);
-
-	// infinite wait for download notification
-	while (!mReleaseCalled && !mStopRequested && mManifestUpdateCb)
+	while (true)
 	{
-		if(!mMPDNotifyPending.load())
 		{
-			mMPDNotifierCondVar.wait(lck2);
+			std::unique_lock<std::mutex> waitLock(mMPDNotifierWaitMtx);
+			mMPDNotifierCondVar.wait(waitLock, [this]()
+			{
+				return mReleaseCalled || mStopRequested ||
+					   !mManifestUpdateCbRegistered.load() || mMPDNotifyPending.load();
+			});
 		}
 
-		if(!mReleaseCalled && !mStopRequested && mManifestUpdateCb)
+		if(mReleaseCalled || mStopRequested || !mManifestUpdateCbRegistered.load())
 		{
-			mMPDNotifyPending.store(false);
-			// if its not the notification from Release call
-			long long tStartTime = NOW_STEADY_TS_MS;
-			mManifestUpdateCb(mManifestUpdateCbArg);
-			long long tEndTime = NOW_STEADY_TS_MS;
-			AAMPLOG_INFO("Time taken for MPD Download notification %u", (unsigned int)(tEndTime-tStartTime));
+			break;
 		}
+
+		std::unique_lock<std::mutex> callbackLock(mMPDNotifierMtx);
+		if(mReleaseCalled || mStopRequested || !mManifestUpdateCbRegistered.load() || !mManifestUpdateCb)
+		{
+			break;
+		}
+		if(!mMPDNotifyPending.exchange(false))
+		{
+			continue;
+		}
+
+		long long tStartTime = NOW_STEADY_TS_MS;
+		mManifestUpdateCb(mManifestUpdateCbArg);
+		long long tEndTime = NOW_STEADY_TS_MS;
+		AAMPLOG_INFO("Time taken for MPD Download notification %u", (unsigned int)(tEndTime-tStartTime));
 	}
 	AAMPLOG_INFO("Exited Download Notifier Thread");
 }

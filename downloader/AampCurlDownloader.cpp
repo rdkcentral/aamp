@@ -236,7 +236,11 @@ int AampCurlDownloader::Download(const std::string &urlStr, std::shared_ptr<Down
 					{
 						AAMPLOG_WARN("Download failed due to Server error http-%d numDownloadAttempts %d numRetriesAllowed %d",mDownloadResponse->iHttpRetValue,numDownloadAttempts,numRetriesAllowed);
 						int retryDelayMs = (mDownloadResponse->iHttpRetValue == 502) ? MIN_DELAY_BETWEEN_MANIFEST_UPDATE_FOR_502_MS : mDnldCfg->iDownloadRetryWaitMs;
-						std::this_thread::sleep_for(std::chrono::milliseconds(retryDelayMs));
+						std::unique_lock<std::mutex> retryLock(mCurlMutex);
+						mDownloadCancelCondVar.wait_for(retryLock, std::chrono::milliseconds(retryDelayMs), [this]()
+						{
+							return mDownloadCancelRequested.load();
+						});
 						loopAgain = true; //retry on manifest download failure
 						// In the unlikely event that we get http failure status and also a http body then the
 						// body will have got downloaded. We are not interested in it so clear the data.
@@ -391,9 +395,8 @@ void AampCurlDownloader::Initialize(std::shared_ptr<DownloadConfig> dnldCfg)
 
 void AampCurlDownloader::Release()
 {
+	CancelDownload();
 	std::lock_guard<std::mutex> lock(mCurlMutex);
-	mDownloadActive = false;
-	mDownloadCancelRequested = true;
 	mDownloadUpdatedTime = 0 ;
 	mDownloadStartTime =  0;
 	mWriteCallbackBufferSize = 0;
@@ -409,6 +412,7 @@ void AampCurlDownloader::CancelDownload()
 	std::lock_guard<std::mutex> lock(mCurlMutex);
 	mDownloadCancelRequested = true;
 	mDownloadActive = false;
+	mDownloadCancelCondVar.notify_all();
 }
 
 

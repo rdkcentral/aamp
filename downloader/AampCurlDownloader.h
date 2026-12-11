@@ -34,6 +34,7 @@
 #include <map>
 #include <string>
 #include <atomic>
+#include <condition_variable>
 #include <mutex>
 #include <sys/time.h>
 #include <iostream>
@@ -283,6 +284,7 @@ private:
 	std::atomic<bool> mDownloadActive;
 	std::atomic<bool> mDownloadCancelRequested{false};
 	bool mDownloadInProgress{false};
+	std::condition_variable mDownloadCancelCondVar;
 	bool mCreatedNewFd;
 	std::shared_ptr<DownloadConfig> mDnldCfg;
 	std::shared_ptr<DownloadResponse> mDownloadResponse;

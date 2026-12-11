@@ -240,7 +240,7 @@ public:
 
 	/**
 	*	@fn RequestStop
-	*	@brief Cancel active work, stop refreshes, and preserve the last manifest without joining.
+	*	@brief Signal stop, cancel active work, and preserve the last manifest without waiting.
 	*/
 	void RequestStop();
 
@@ -454,6 +454,7 @@ private:
 	std::condition_variable mMPDDnldDataCondVar;
 
 	std::mutex mMPDNotifierMtx;
+	std::mutex mMPDNotifierWaitMtx;
 	std::condition_variable mMPDNotifierCondVar;
 
 	std::atomic<bool> mReleaseCalled;
