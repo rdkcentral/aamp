@@ -1348,6 +1348,30 @@ TEST_F(FunctionalTests, Init_DirectRialto_ClearPeriod_SkipsCachedEncryptedHeader
 }
 
 /**
+ * @brief With direct Rialto, the workaround must be skipped even when the main asset's encrypted
+ * headers are not (yet) cached - e.g. a clear asset initializing before/concurrently with the main
+ * asset caching its own headers. Gating the skip on IsEncryptedHeadersCached() would fall through to
+ * the cross-player workaround here (since it finds nothing to inject) and, were it to find something
+ * on a later retry, force the tracks encrypted; direct Rialto must never take that path at all.
+ */
+TEST_F(FunctionalTests, Init_DirectRialto_ClearPeriod_SkipsWorkaroundEvenWithoutCachedHeaders)
+{
+	mBoolConfigSettings[eAAMPConfig_useDirectRialto] = true;
+	mBoolConfigSettings[eAAMPConfig_UseMp4Demux] = true;
+
+	EXPECT_CALL(*g_mockMediaStreamContext, CacheFragment(_, _, _, _, _, true, _, _, _))
+		.Times(AnyNumber())
+		.WillRepeatedly(Return(true));
+	EXPECT_CALL(*g_mockAampStreamSinkManager, IsEncryptedHeadersCached())
+		.WillRepeatedly(Return(false));
+	EXPECT_CALL(*g_mockAampStreamSinkManager, GetEncryptedHeaders(_)).Times(0);
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, SetTrackEncrypted(_, true)).Times(0);
+
+	EXPECT_EQ(InitializeMPD(gClearAvcAacManifest), eAAMPSTATUS_OK);
+	EXPECT_TRUE(mPrivateInstanceAAMP->mCachedEncryptedHeadersSkipped);
+}
+
+/**
  * @brief With the Rialto GStreamer sink (not direct Rialto), the clear-to-encrypted workaround
  * is unaffected: cached encrypted headers are still injected and the tracks forced encrypted.
  */
