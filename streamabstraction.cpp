@@ -2948,6 +2948,15 @@ BitsPerSecond StreamAbstractionAAMP::GetVideoBitrate(void)
 }
 
 /**
+ * @brief Get frame rate for the currently selected video profile.
+ */
+double StreamAbstractionAAMP::GetCurrentVideoFrameRate(void)
+{
+	StreamInfo *streamInfo = GetStreamInfo(currentProfileIndex);
+	return streamInfo ? streamInfo->resolution.framerate : 0.0;
+}
+
+/**
  *  @brief Get the bitrate of current audio profile selected.
  */
 BitsPerSecond StreamAbstractionAAMP::GetAudioBitrate(void)

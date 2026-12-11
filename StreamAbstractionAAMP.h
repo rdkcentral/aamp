@@ -1535,6 +1535,12 @@ public:
 	BitsPerSecond GetVideoBitrate(void);
 
 	/**
+	 * @brief Get frame rate for the currently selected video profile.
+	 * @return Frame rate in frames per second, or 0 when unavailable.
+	 */
+	double GetCurrentVideoFrameRate(void);
+
+	/**
 	 *   @fn GetAudioBitrate
 	 *
 	 *   @return bitrate of current audio profile.

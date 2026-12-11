@@ -15682,6 +15682,29 @@ void PrivateInstanceAAMP::GetStreamFormat(StreamOutputFormat &primaryOutputForma
  */
 void PrivateInstanceAAMP::SetStreamCaps(AampMediaType type, MediaCodecInfo&& codecInfo)
 {
+	if (type == eMEDIATYPE_VIDEO)
+	{
+		std::lock_guard<std::recursive_mutex> lock(mStreamLock);
+		if (mpStreamAbstractionAAMP)
+		{
+			const double frameRate =
+				mpStreamAbstractionAAMP->GetCurrentVideoFrameRate();
+			if (frameRate > 0.0 && frameRate <= 1000.0)
+			{
+				constexpr uint32_t frameRateDenominator = 1000;
+				codecInfo.mInfo.video.mFrameRateNumerator =
+					static_cast<uint32_t>(
+						frameRate * frameRateDenominator + 0.5);
+				codecInfo.mInfo.video.mFrameRateDenominator =
+					frameRateDenominator;
+				AAMPLOG_INFO(
+					"SetStreamCaps: frameRate=%f numerator=%u denominator=%u",
+					frameRate,
+					codecInfo.mInfo.video.mFrameRateNumerator,
+					codecInfo.mInfo.video.mFrameRateDenominator);
+			}
+		}
+	}
 	StreamSink *sink = AampStreamSinkManager::GetInstance().GetStreamSink(this);
 	if (ISCONFIGSET_PRIV(eAAMPConfig_UseMp4Demux) &&
 		!codecInfo.mIsEncrypted &&
