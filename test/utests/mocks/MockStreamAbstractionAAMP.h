@@ -50,6 +50,8 @@ public:
 
 	MOCK_METHOD(double, GetBufferedDuration, (), (override));
 
+	MOCK_METHOD(double, GetBufferedVideoDurationSec, ());
+
 	MOCK_METHOD(int, GetBWIndex, (long bandwidth), (override));
 
 	MOCK_METHOD(std::vector<long>, GetVideoBitrates, (), (override));
