@@ -4552,6 +4552,10 @@ AAMPStatusType StreamAbstractionAAMP_MPD::Init(TuneType tuneType)
 	if (ret == eAAMPSTATUS_OK)
 	{
 		//CheckForInitalClearPeriod() check if the current period is clear or encrypted
+		if (pushEncInitFragment)
+		{
+			aamp->mCachedEncryptedHeadersSkipped = false;
+		}
 		if (pushEncInitFragment && CheckForInitalClearPeriod())
 		{
 			AAMPLOG_MIL("StreamAbstractionAAMP_MPD: Pushing EncryptedHeaders");
@@ -4565,6 +4569,11 @@ AAMPStatusType StreamAbstractionAAMP_MPD::Init(TuneType tuneType)
 				PushEncryptedHeaders(headers);
 				aamp->mPipelineIsClear = false;
 				aamp->mEncryptedPeriodFound = false;
+			}
+			else if (ShouldSkipCachedEncryptedHeaders())
+			{
+				// Must be checked before AampStreamSinkManager::GetEncryptedHeaders(), which consumes the headers
+				aamp->mCachedEncryptedHeadersSkipped = true;
 			}
 			else
 			{
@@ -9466,6 +9475,30 @@ bool StreamAbstractionAAMP_MPD::CheckForInitalClearPeriod()
 		AAMPLOG_WARN("Initial period is clear period, trying work around");
 	}
 	return ret;
+}
+
+/**
+ * @brief Checks whether the clear-to-encrypted workaround (injecting the main asset's cached
+ * encrypted init headers into a clear asset) must be skipped
+ * @retval true if the cached headers must not be injected
+ */
+bool StreamAbstractionAAMP_MPD::ShouldSkipCachedEncryptedHeaders()
+{
+	// Direct Rialto sources are always attached DRM capable, and DRM sessions are created per
+	// source when protection data arrives, so the clear-to-encrypted workaround is never needed -
+	// regardless of whether the main asset's encrypted headers happen to be cached yet. Gating this
+	// additionally on AampStreamSinkManager::IsEncryptedHeadersCached() is fragile: it depends on the
+	// main asset having already cached its headers by the time this clear asset is initialized, which
+	// is not guaranteed (e.g. a midroll ad initializing while the main asset is still active, or any
+	// other ordering/timing variation), and a miss here falls through to the cross-player workaround
+	// below, forcing this clear asset's tracks encrypted and injecting the main asset's cached init
+	// headers into it - exactly what this function exists to prevent.
+	if (ISCONFIGSET(eAAMPConfig_useDirectRialto))
+	{
+		AAMPLOG_WARN("Skipping cached encrypted headers of main asset, not required with direct Rialto");
+		return true;
+	}
+	return false;
 }
 
 /**
