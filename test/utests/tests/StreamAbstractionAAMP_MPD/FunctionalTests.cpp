@@ -843,6 +843,11 @@ protected:
 		{
 			return ResolveAdaptationSetForTrack(pMediaStreamContext, period);
 		}
+
+		void CallProcessManifestHeaderResponse(ManifestDownloadResponsePtr mpdDnldResp, bool init)
+		{
+			ProcessManifestHeaderResponse(mpdDnldResp, init);
+		}
 	};
 
 	PrivateInstanceAAMP *mPrivateInstanceAAMP;
@@ -2645,6 +2650,30 @@ TEST_F(FunctionalTests_1, UseIframeTrack_iframeextract)
 TEST_F(StreamAbstractionAAMP_MPDTest, PrintSelectedTrackTest)
 {
 	mStreamAbstractionAAMP_MPD->CallPrintSelectedTrack("2", AampMediaType::eMEDIATYPE_SUBTITLE);
+}
+
+/**
+ * @brief Subscribed DASH manifest response header values are taken from after the ':'.
+ *
+ * Header values are taken from after the ':', with HTTP optional whitespace
+ * removed; a header line without ':' is not reported.
+ */
+TEST_F(StreamAbstractionAAMP_MPDTest, ProcessManifestHeaderResponse_SubscribedHeaderValues)
+{
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, IsEventListenerAvailable(AAMP_EVENT_HTTP_RESPONSE_HEADER))
+		.WillRepeatedly(Return(true));
+	mPrivateInstanceAAMP->manifestHeadersNeeded = {"X-Empty", "X-Bare", "X-Compact", "X-Spaced"};
+	auto response = MakeSharedManifestDownloadResponsePtr();
+	response->mMPDDownloadResponse->mResponseHeader = {"X-Empty:\r", "X-Bare\r", "X-Compact:bar\r", "X-Spaced:  baz \t\r"};
+
+	mStreamAbstractionAAMP_MPD->CallProcessManifestHeaderResponse(response, true);
+
+	auto &values = mPrivateInstanceAAMP->httpHeaderResponses;
+	ASSERT_EQ(values.count("X-Empty"), 1u);
+	EXPECT_EQ(values["X-Empty"], "");
+	EXPECT_EQ(values.count("X-Bare"), 0u);
+	EXPECT_EQ(values["X-Compact"], "bar");
+	EXPECT_EQ(values["X-Spaced"], "baz");
 }
 
 TEST_F(StreamAbstractionAAMP_MPDTest, FetcherLoopTest)

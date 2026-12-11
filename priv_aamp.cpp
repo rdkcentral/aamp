@@ -1425,12 +1425,18 @@ size_t PrivateInstanceAAMP::HandleSSLHeaderCallback ( const char *ptr, size_t si
 			{
 				for (int header=0; header < responseHeaders.size(); header++) {
 					std::string headerType = responseHeaders[header].c_str();
+					const size_t nameLen = headerType.length();
 					// check if subscribed header is available
-					if (0 == strncasecmp(ptr, headerType.c_str() , headerType.length()))
+					if (nameLen < endPos && ptr[nameLen] == ':' && 0 == strncasecmp(ptr, headerType.c_str(), nameLen))
 					{
-						startPos = headerType.length();
+						startPos = nameLen;
+						size_t valueStart = nameLen + 1;
+						while (valueStart < endPos && (ptr[valueStart] == ' ' || ptr[valueStart] == '\t'))
+						{
+							valueStart++;
+						}
 						// strip only the header value from the response
-						context->aamp->httpHeaderResponses[headerType] = std::string( ptr + startPos + 2, endPos - startPos - 2).c_str();
+						context->aamp->httpHeaderResponses[headerType] = std::string(ptr + valueStart, endPos - valueStart);
 						AAMPLOG_INFO("httpHeaderResponses");
 						for (auto const& pair: context->aamp->httpHeaderResponses) {
 							AAMPLOG_INFO("{ %s, %s }", pair.first.c_str(), pair.second.c_str());
