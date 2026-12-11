@@ -31,6 +31,7 @@
 #include <unistd.h>
 
 using ::testing::DoAll;
+using ::testing::Invoke;
 using ::testing::InvokeWithoutArgs;
 using ::testing::NotNull;
 using ::testing::SetArgPointee;
@@ -48,6 +49,7 @@ protected:
 	AampCurlDownloader *mAampCurlDownloader = nullptr;
 	CURL *mCurlEasyHandle = nullptr;
 	curl_progress_callback_t mCurlProgressCallback = nullptr;
+	const void *mCurlProgressData = nullptr;
 	curl_write_func_t mCurlWriteFunc = nullptr;
 	std::string mUrl = "https://some.server/manifest.mpd";
 
@@ -68,6 +70,32 @@ protected:
 
 		delete g_mockCurl;
 		g_mockCurl = nullptr;
+	}
+
+	void ExpectCurlInitialization(DownloadConfigPtr inpData, bool expectNewHandle)
+	{
+		if(expectNewHandle)
+		{
+			EXPECT_CALL(*g_mockCurl, curl_easy_init()).WillOnce(Return(mCurlEasyHandle));
+			EXPECT_CALL(*g_mockCurl, curl_easy_cleanup(mCurlEasyHandle));
+		}
+		EXPECT_CALL(*g_mockCurl, curl_easy_setopt_ptr(mCurlEasyHandle, CURLOPT_PROGRESSDATA, mAampCurlDownloader))
+			.WillOnce(Invoke([this](CURL *, CURLoption, const void *progressData)
+			{
+				mCurlProgressData = progressData;
+				return CURLE_OK;
+			}));
+		EXPECT_CALL(*g_mockCurl, curl_easy_setopt_func_xferinfo(mCurlEasyHandle, CURLOPT_XFERINFOFUNCTION, NotNull()))
+			.WillOnce(Invoke([this](CURL *, CURLoption, curl_progress_callback_t callback)
+			{
+				mCurlProgressCallback = callback;
+				return CURLE_OK;
+			}));
+		EXPECT_CALL(*g_mockCurl, curl_easy_setopt_ptr(mCurlEasyHandle, CURLOPT_WRITEDATA, mAampCurlDownloader))
+			.WillOnce(Return(CURLE_OK));
+		EXPECT_CALL(*g_mockCurl, curl_easy_setopt_func_write(mCurlEasyHandle, CURLOPT_WRITEFUNCTION, NotNull()))
+			.WillOnce(Return(CURLE_OK));
+		mAampCurlDownloader->Initialize(inpData);
 	}
 
 public:
@@ -393,6 +421,161 @@ TEST_F(FunctionalTests, AampCurlDownloader_DownloadTest_Stall)
 	EXPECT_EQ(eCURL_ABORT_REASON_STALL_TIMEDOUT ,respData->mAbortReason);
 	free(write_buffer);
 
+	EXPECT_FALSE(mAampCurlDownloader->IsDownloadActive());
+}
+
+TEST_F(FunctionalTests, AampCurlDownloader_CancelBeforeDownloadAndReuseAfterInitialize)
+{
+	DownloadConfigPtr inpData = std::make_shared<DownloadConfig>();
+	DownloadResponsePtr cancelledResponse = std::make_shared<DownloadResponse>();
+	DownloadResponsePtr reusedResponse = std::make_shared<DownloadResponse>();
+
+	ExpectCurlInitialization(inpData, true);
+	mAampCurlDownloader->CancelDownload();
+	EXPECT_CALL(*g_mockCurl, curl_easy_perform(mCurlEasyHandle)).Times(0);
+	EXPECT_EQ(CURLE_ABORTED_BY_CALLBACK,
+			  mAampCurlDownloader->Download(mUrl, cancelledResponse));
+	EXPECT_EQ(CURLE_ABORTED_BY_CALLBACK, cancelledResponse->iHttpRetValue);
+
+	ExpectCurlInitialization(inpData, false);
+	EXPECT_CALL(*g_mockCurl, curl_easy_setopt_str(mCurlEasyHandle, CURLOPT_URL, mUrl.c_str()))
+		.WillOnce(Return(CURLE_OK));
+	EXPECT_CALL(*g_mockCurl, curl_easy_perform(mCurlEasyHandle)).WillOnce(Return(CURLE_OK));
+	EXPECT_CALL(*g_mockCurl, curl_easy_getinfo_int(mCurlEasyHandle, CURLINFO_RESPONSE_CODE, NotNull()))
+		.WillOnce(DoAll(SetArgPointee<2>(200), Return(CURLE_OK)));
+
+	EXPECT_EQ(200, mAampCurlDownloader->Download(mUrl, reusedResponse));
+	EXPECT_EQ(200, reusedResponse->iHttpRetValue);
+	EXPECT_FALSE(mAampCurlDownloader->IsDownloadActive());
+}
+
+TEST_F(FunctionalTests, AampCurlDownloader_CancelDuringDownloadAbortsProgressCallback)
+{
+	DownloadConfigPtr inpData = std::make_shared<DownloadConfig>();
+	inpData->iDownloadRetryCount = 3;
+	DownloadResponsePtr response = std::make_shared<DownloadResponse>();
+	ExpectCurlInitialization(inpData, true);
+	ASSERT_NE(mCurlProgressCallback, nullptr);
+
+	EXPECT_CALL(*g_mockCurl, curl_easy_setopt_str(mCurlEasyHandle, CURLOPT_URL, mUrl.c_str()))
+		.WillOnce(Return(CURLE_OK));
+
+	std::mutex performMutex;
+	std::condition_variable performCond;
+	bool performEntered = false;
+	bool allowPerformReturn = false;
+	int progressResult = -1;
+	int downloadResult = CURLE_FAILED_INIT;
+	EXPECT_CALL(*g_mockCurl, curl_easy_perform(mCurlEasyHandle))
+		.Times(1)
+		.WillOnce(Invoke([&](CURL *)
+		{
+			std::unique_lock<std::mutex> lock(performMutex);
+			performEntered = true;
+			performCond.notify_all();
+			performCond.wait(lock, [&]() { return allowPerformReturn; });
+			lock.unlock();
+
+			progressResult = mCurlProgressCallback(
+				const_cast<void *>(mCurlProgressData), 0, 0, 0, 0);
+			return progressResult == 1
+				? CURLE_ABORTED_BY_CALLBACK
+				: CURLE_RECV_ERROR;
+		}));
+
+	std::thread downloadThread([&]()
+	{
+		downloadResult = mAampCurlDownloader->Download(mUrl, response);
+	});
+	bool entered;
+	{
+		std::unique_lock<std::mutex> lock(performMutex);
+		entered = performCond.wait_for(
+			lock, std::chrono::seconds(1), [&]() { return performEntered; });
+	}
+	mAampCurlDownloader->CancelDownload();
+	{
+		std::lock_guard<std::mutex> lock(performMutex);
+		allowPerformReturn = true;
+	}
+	performCond.notify_all();
+	downloadThread.join();
+
+	EXPECT_TRUE(entered);
+	EXPECT_EQ(1, progressResult);
+	EXPECT_EQ(CURLE_ABORTED_BY_CALLBACK, downloadResult);
+	EXPECT_EQ(CURLE_ABORTED_BY_CALLBACK, response->iHttpRetValue);
+	EXPECT_FALSE(mAampCurlDownloader->IsDownloadActive());
+}
+
+TEST_F(FunctionalTests, AampCurlDownloader_CancelDuringRetryBackoffStopsRetries)
+{
+	DownloadConfigPtr inpData = std::make_shared<DownloadConfig>();
+	inpData->iDownloadRetryCount = 1;
+	inpData->iDownloadRetryWaitMs = 2000;
+	DownloadResponsePtr response = std::make_shared<DownloadResponse>();
+	ExpectCurlInitialization(inpData, true);
+	EXPECT_CALL(*g_mockCurl, curl_easy_setopt_str(mCurlEasyHandle, CURLOPT_URL, mUrl.c_str()))
+		.WillOnce(Return(CURLE_OK));
+
+	std::mutex syncMutex;
+	std::condition_variable syncCond;
+	bool responseCodeRead = false;
+	bool downloadFinished = false;
+	int downloadResult = CURLE_FAILED_INIT;
+	EXPECT_CALL(*g_mockCurl, curl_easy_perform(mCurlEasyHandle))
+		.Times(1)
+		.WillOnce(Return(CURLE_OK));
+	EXPECT_CALL(*g_mockCurl, curl_easy_getinfo_int(mCurlEasyHandle, CURLINFO_RESPONSE_CODE, NotNull()))
+		.WillOnce(Invoke([&](CURL *, CURLINFO, int *responseCode)
+		{
+			*responseCode = 500;
+			{
+				std::lock_guard<std::mutex> lock(syncMutex);
+				responseCodeRead = true;
+			}
+			syncCond.notify_all();
+			return CURLE_OK;
+		}));
+
+	std::thread downloadThread([&]()
+	{
+		downloadResult = mAampCurlDownloader->Download(mUrl, response);
+		{
+			std::lock_guard<std::mutex> lock(syncMutex);
+			downloadFinished = true;
+		}
+		syncCond.notify_all();
+	});
+
+	bool gotRetryableResponse;
+	{
+		std::unique_lock<std::mutex> lock(syncMutex);
+		gotRetryableResponse = syncCond.wait_for(
+			lock, std::chrono::seconds(1), [&]() { return responseCodeRead; });
+	}
+	if(gotRetryableResponse)
+	{
+		std::this_thread::sleep_for(std::chrono::milliseconds(25));
+	}
+	mAampCurlDownloader->CancelDownload();
+	bool stoppedPromptly;
+	{
+		std::unique_lock<std::mutex> lock(syncMutex);
+		stoppedPromptly = syncCond.wait_for(
+			lock, std::chrono::milliseconds(500), [&]() { return downloadFinished; });
+		if(!stoppedPromptly)
+		{
+			syncCond.wait_for(lock, std::chrono::seconds(3),
+							  [&]() { return downloadFinished; });
+		}
+	}
+	downloadThread.join();
+
+	EXPECT_TRUE(gotRetryableResponse);
+	EXPECT_TRUE(stoppedPromptly);
+	EXPECT_EQ(500, downloadResult);
+	EXPECT_EQ(500, response->iHttpRetValue);
 	EXPECT_FALSE(mAampCurlDownloader->IsDownloadActive());
 }
 
