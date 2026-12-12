@@ -715,16 +715,6 @@ void AampMPDDownloader::downloadMPDThread1()
 			uint32_t waitMs = (elapsed < (long long)mRefreshInterval)
 							  ? (uint32_t)((long long)mRefreshInterval - elapsed)
 							  : 0;
-			const uint64_t stallThresholdMs = getManifestStallThresholdMs();
-			if (!mManifestStallReported && stallThresholdMs > 0 && mStallPublishSeenAtMs >= 0)
-			{
-				const long long timeUntilStallMs = static_cast<long long>(stallThresholdMs) - (NOW_STEADY_TS_MS - mStallPublishSeenAtMs);
-				if (timeUntilStallMs > 0 && timeUntilStallMs < static_cast<long long>(waitMs))
-				{
-					// Refresh right at the threshold so the response can confirm whether the MPD is still stale
-					waitMs = static_cast<uint32_t>(timeUntilStallMs);
-				}
-			}
 			AAMPLOG_DEBUG("Manifest refresh: interval=%u elapsed=%lldms waitMs=%u",
 						 mRefreshInterval, elapsed, waitMs);
 			refreshNeeded = waitForRefreshInterval(waitMs);
@@ -1224,7 +1214,7 @@ void AampMPDDownloader::checkManifestUpdateStall()
 	}
 
 	const long long stalledForMs = NOW_STEADY_TS_MS - mStallPublishSeenAtMs;
-	if (stalledForMs < static_cast<long long>(thresholdMs)) // 7 < 6
+	if (stalledForMs < static_cast<long long>(thresholdMs))
 	{
 		AAMPLOG_DEBUG("Manifest stall check not reached: elapsed=%lldms threshold=%" PRIu64 "ms",
 					  stalledForMs, thresholdMs);
