@@ -534,7 +534,7 @@ private:
 	std::atomic<long long> mManifestRefreshFailureStartMs{-1}; /**< Steady-clock start of the current refresh outage; -1 when refreshes are succeeding */
 	double mLastLiveFirstPeriodStart{0.0};
 	double mLastLiveFirstSegmentStart{-1.0};
-	uint64_t mStallPublishTimeMs{0};          /**< Last non-zero publishTime seen on a live manifest */
+	uint64_t mStallPublishTimeMs{0};          /**< Last non-zero publishTime seen on a live DASH manifest */
 	long long mStallPublishSeenAtMs{-1};      /**< Steady-clock time at which mStallPublishTimeMs was first observed; -1 if untracked */
 	double mStallSegmentDurationSec{0.0};     /**< Segment duration used for the stall threshold; 0 if unknown */
 	bool mManifestStallReported{false};       /**< Stall already reported for the current stale period */
