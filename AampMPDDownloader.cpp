@@ -29,7 +29,8 @@
 #include "AampUtils.h"
 #include "AampLogManager.h"
 #include <inttypes.h>
-
+#include <cmath>
+#include <limits>
 
 
 #define DEFAULT_INTERVAL_BETWEEN_MPD_UPDATES_MS 3000
@@ -349,6 +350,7 @@ void AampMPDDownloader::Release()
 		mManifestRefreshErrorType.store(AAMPStatusType::eAAMPSTATUS_OK);
 		mManifestRefreshErrorCode.store(0);
 		mManifestRefreshFailureStartMs.store(-1);
+		resetManifestStallTracking();
 		AAMPLOG_INFO("Release Called in MPD Downloader - Exit %ld %ld", mMPDData.use_count(),mMPDDnldCfg.use_count());
 	}
 }
@@ -636,6 +638,9 @@ void AampMPDDownloader::downloadMPDThread1()
 			mManifestRefreshErrorType.store(mMPDData->mMPDStatus);
 			mManifestRefreshErrorCode.store(errorCode);
 		}
+
+		// Check on every completed refresh, including responses with unchanged publishTime.
+		checkManifestUpdateStall();
 
 		if(doPush)
 		{
@@ -983,6 +988,21 @@ bool AampMPDDownloader::readMPDData(ManifestDownloadResponsePtr dnldManifest)
 	}
 	AAMPLOG_TRACE("Publish Time of Updated manifest %" PRIu64 ", Previous manifest update time %" PRIu64, publishTimeMSec, mPublishTime);
 
+	if (!dnldManifest->mIsLiveManifest)
+	{
+		// Static manifests are not refreshed, so they can never stall
+		resetManifestStallTracking();
+	}
+	else if (publishTimeMSec != 0 && publishTimeMSec != mStallPublishTimeMs)
+	{
+		// A late publishTime advance must still report the stale interval that preceded it
+		checkManifestUpdateStall();
+		mStallSegmentDurationSec = getManifestSegmentDurationSec(dnldManifest);
+		mStallPublishTimeMs = publishTimeMSec;
+		mStallPublishSeenAtMs = NOW_STEADY_TS_MS;
+		mManifestStallReported = false;
+	}
+
 	/* If there is no update in the manifest and publish time is not zero, Set the refresh interval to a minimal value (500ms). This is done for a maximum of two times to avoid frequent manifest refresh.*/
 	if (publishTimeMSec == mPublishTime && publishTimeMSec != 0)
 	{
@@ -1006,6 +1026,148 @@ bool AampMPDDownloader::readMPDData(ManifestDownloadResponsePtr dnldManifest)
 		mMinimalRefreshRetryCount = 0;  // Reset the retry count on detecting a new publish time
 	}
 	return retVal;
+}
+
+/**
+* @fn getManifestSegmentDurationSec
+* @brief Segment duration of a live manifest: LL-DASH value when available, otherwise the first
+*        SegmentTemplate duration (timeline or fixed), falling back to MPD@maxSegmentDuration. 0 if unknown.
+*/
+double AampMPDDownloader::getManifestSegmentDurationSec(const ManifestDownloadResponsePtr& dnldManifest) const
+{
+	if (mIsLowLatency && std::isfinite(mLLDashData.fragmentDuration) && mLLDashData.fragmentDuration > 0.0)
+	{
+		AAMPLOG_INFO("Manifest segment duration %.3fs from LL-DASH", mLLDashData.fragmentDuration);
+		return mLLDashData.fragmentDuration;
+	}
+
+	dash::mpd::IMPD *mpd = dnldManifest->mMPDInstance.get();
+	if (mpd == nullptr)
+	{
+		AAMPLOG_DEBUG("Cannot determine manifest segment duration: parsed MPD is null");
+		return 0.0;
+	}
+
+	for (IPeriod *period : mpd->GetPeriods())
+	{
+		if (period == nullptr)
+		{
+			continue;
+		}
+		for (IAdaptationSet *adaptationSet : period->GetAdaptationSets())
+		{
+			if (adaptationSet == nullptr)
+			{
+				continue;
+			}
+			const ISegmentTemplate *segmentTemplate = adaptationSet->GetSegmentTemplate();
+			if (segmentTemplate == nullptr && !adaptationSet->GetRepresentation().empty())
+			{
+				segmentTemplate = adaptationSet->GetRepresentation().at(0)->GetSegmentTemplate();
+			}
+			if (segmentTemplate == nullptr)
+			{
+				continue;
+			}
+			uint32_t duration = segmentTemplate->GetDuration();
+			const ISegmentTimeline *segmentTimeline = segmentTemplate->GetSegmentTimeline();
+			if (segmentTimeline != nullptr && !segmentTimeline->GetTimelines().empty())
+			{
+				duration = segmentTimeline->GetTimelines().at(0)->GetDuration();
+			}
+			const uint32_t timeScale = segmentTemplate->GetTimescale();
+			if (duration > 0 && timeScale > 0)
+			{
+				AAMPLOG_INFO("Manifest segment duration %.3fs from ComputeFragmentDuration", ComputeFragmentDuration(duration, timeScale));
+				return ComputeFragmentDuration(duration, timeScale);
+			}
+		}
+	}
+
+	const std::string maxSegmentDuration = mpd->GetMaxSegmentDuration();
+	if (!maxSegmentDuration.empty())
+	{
+		const double durationSec = ParseISO8601Duration(maxSegmentDuration.c_str()) / 1000.0;
+		AAMPLOG_INFO("Manifest segment duration %.3fs from MPD@maxSegmentDuration", durationSec);
+		AAMPLOG_DEBUG("MPD@maxSegmentDuration=%s", maxSegmentDuration.c_str());
+		return durationSec;
+	}
+	AAMPLOG_INFO("Manifest segment duration ended..! No valid segment duration found in MPD");
+	return 0.0;
+}
+
+/**
+* @fn getManifestStallThresholdMs
+* @brief Stall threshold of 3 x segment duration; 0 when stall detection does not apply
+*/
+uint64_t AampMPDDownloader::getManifestStallThresholdMs() const
+{
+	if (!std::isfinite(mStallSegmentDurationSec) || mStallSegmentDurationSec <= 0.0)
+	{
+		AAMPLOG_DEBUG("Manifest stall threshold unavailable: segment duration=%.3fs", mStallSegmentDurationSec);
+		return 0;
+	}
+	const double thresholdMs = mStallSegmentDurationSec * 3000.0;
+	if (!std::isfinite(thresholdMs) || thresholdMs >= static_cast<double>(std::numeric_limits<long long>::max()))
+	{
+		AAMPLOG_DEBUG("Manifest stall threshold out of range: segment duration=%.3fs", mStallSegmentDurationSec);
+		return 0;
+	}
+	const uint64_t threshold = static_cast<uint64_t>(std::ceil(thresholdMs));
+	AAMPLOG_DEBUG("Manifest stall threshold=%" PRIu64 "ms from segment duration=%.3fs", threshold, mStallSegmentDurationSec);
+	return threshold;
+}
+
+/**
+* @fn resetManifestStallTracking
+* @brief Clear the stall baseline and the reported latch
+*/
+void AampMPDDownloader::resetManifestStallTracking()
+{
+	AAMPLOG_DEBUG("Resetting manifest stall tracking");
+	mStallPublishTimeMs = 0;
+	mStallPublishSeenAtMs = -1;
+	mStallSegmentDurationSec = 0.0;
+	mManifestStallReported = false;
+}
+
+/**
+* @fn checkManifestUpdateStall
+* @brief Report once per stale period when publishTime has not advanced for >= 3 segment durations
+*/
+void AampMPDDownloader::checkManifestUpdateStall()
+{
+	const uint64_t thresholdMs = getManifestStallThresholdMs();
+	if (thresholdMs == 0 || mManifestStallReported || mStallPublishTimeMs == 0 || mStallPublishSeenAtMs < 0)
+	{
+		AAMPLOG_DEBUG("Skipping manifest stall check: threshold=%" PRIu64 "ms reported=%d publishTime=%" PRIu64 " baseline=%lld",
+					  thresholdMs, mManifestStallReported, mStallPublishTimeMs, mStallPublishSeenAtMs);
+		return;
+	}
+
+	const long long stalledForMs = NOW_STEADY_TS_MS - mStallPublishSeenAtMs;
+	if (stalledForMs < static_cast<long long>(thresholdMs))
+	{
+		AAMPLOG_DEBUG("Manifest stall check not reached: elapsed=%lldms threshold=%" PRIu64 "ms",
+					  stalledForMs, thresholdMs);
+		return;
+	}
+
+	mManifestStallReported = true;
+	const uint64_t segmentDurationMs = static_cast<uint64_t>(std::ceil(mStallSegmentDurationSec * 1000.0));
+	AAMPLOG_WARN("Manifest not updated for %lldms (segment=%" PRIu64 "ms threshold=%" PRIu64 "ms publishTime=%" PRIu64 ")",
+				 stalledForMs, segmentDurationMs, thresholdMs, mStallPublishTimeMs);
+
+	if (mMPDDnldCfg && mMPDDnldCfg->mManifestStallCallback)
+	{
+		AAMPLOG_DEBUG("Dispatching manifest stall callback: elapsed=%lldms segment=%" PRIu64 "ms threshold=%" PRIu64 "ms publishTime=%" PRIu64,
+					  stalledForMs, segmentDurationMs, thresholdMs, mStallPublishTimeMs);
+		mMPDDnldCfg->mManifestStallCallback(stalledForMs, segmentDurationMs, thresholdMs, mStallPublishTimeMs);
+	}
+	else
+	{
+		AAMPLOG_DEBUG("Manifest stall detected but no callback is configured");
+	}
 }
 
 /**
