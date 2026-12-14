@@ -70,14 +70,29 @@ class TailDropTracker;
 typedef void (*ManifestUpdateCallbackFunc)(void *);
 
 /**
- * @brief Invoked once per stale period when a live manifest has not advanced
- *        for at least three segment durations.
- * @param stalledForMs Time since the manifest publishTime last advanced
- * @param segmentDurationMs Low-latency segment duration
- * @param thresholdMs Stall threshold (3 x segment duration)
- * @param publishTimeMs Last observed manifest publishTime
+ * @brief Kinds of event the manifest downloader reports through ManifestEventCallbackFunc.
  */
-typedef std::function<void(long long stalledForMs, uint64_t segmentDurationMs, uint64_t thresholdMs, uint64_t publishTimeMs)> ManifestStallCallbackFunc;
+enum class ManifestEventType
+{
+	Stall	///< A live manifest has not advanced for at least three segment durations; sent once per stale period
+};
+
+/**
+ * @brief Manifest downloader event. The fields that apply depend on @ref type.
+ */
+struct ManifestEvent
+{
+	ManifestEventType type{ManifestEventType::Stall};	///< Which event this is
+	long long stalledForMs{0};		///< Stall: time since the manifest publishTime last advanced (ms)
+	uint64_t segmentDurationMs{0};	///< Stall: segment duration the threshold is based on (ms)
+	uint64_t thresholdMs{0};		///< Stall: stall threshold, 3 x segment duration (ms)
+	uint64_t publishTimeMs{0};		///< Stall: last observed manifest publishTime (ms since epoch)
+};
+
+/**
+ * @brief Callback for manifest downloader events. Invoked on the downloader thread.
+ */
+typedef std::function<void(const ManifestEvent &)> ManifestEventCallbackFunc;
 
 /**
  * @brief Manifest-refresh status shared between downloader and player private instance.
@@ -119,8 +134,6 @@ typedef struct _manifestDownloadConfig
 	AampCMCDCollector* mCMCDCollector; // new variable for cmcd header collector
 	std::string mPreProcessedManifest; // provided pre-processed manifest file
 	int mPlayerId;
-	ManifestStallCallbackFunc mManifestStallCallback; // notified when a live manifest stops updating
-
 
 	_manifestDownloadConfig( int playerId ) :mDnldConfig(std::make_shared<DownloadConfig> ()),mTuneUrl(),mStichUrl(),
 									mIsLLDConfigEnabled(false),	mCullManifestAtTuneStart(false),mTrimPeriodTailSegments(false),mTSBDuration(-1),
@@ -132,8 +145,7 @@ typedef struct _manifestDownloadConfig
 								mCullManifestAtTuneStart(other.mCullManifestAtTuneStart), mTrimPeriodTailSegments(other.mTrimPeriodTailSegments), mTSBDuration(other.mTSBDuration),
 								mStartPosnToTSB(other.mStartPosnToTSB),mCMCDCollector(other.mCMCDCollector),
 								mMPDStichOption(other.mMPDStichOption),mHarvestCountLimit(other.mHarvestCountLimit),
-								mHarvestConfig(other.mHarvestConfig),mHarvestPathConfigured(other.mHarvestPathConfigured),mPreProcessedManifest(other.mPreProcessedManifest),mPlayerId(other.mPlayerId),
-								mManifestStallCallback(other.mManifestStallCallback) {}
+								mHarvestConfig(other.mHarvestConfig),mHarvestPathConfigured(other.mHarvestPathConfigured),mPreProcessedManifest(other.mPreProcessedManifest),mPlayerId(other.mPlayerId) {}
 
 
 	_manifestDownloadConfig& operator=(const _manifestDownloadConfig& other)
@@ -332,6 +344,21 @@ public:
 	 */
 	void UnRegisterCallback();
 	/**
+	 * @fn RegisterEventCallback
+	 * @brief Registers the callback notified of manifest events, e.g. a stalled live manifest.
+	 *        Replaces any previously registered callback. The callback runs on the downloader
+	 *        thread and stays registered across Initialize()/Release() until replaced or
+	 *        UnRegisterEventCallback() is called. Release() joins the downloader thread, so no
+	 *        call is made after it returns.
+	 * @param[in] callback Function to invoke for each event
+	 */
+	void RegisterEventCallback(ManifestEventCallbackFunc callback);
+	/**
+	 * @fn UnRegisterEventCallback
+	 * @brief Removes the manifest event callback; later events are dropped.
+	 */
+	void UnRegisterEventCallback();
+	/**
 	 * @fn IsMPDLowLatency
 	 * @brief Checks if the MPD has low latency mode enabled.
 	 */
@@ -476,6 +503,11 @@ private:
 	*/
 	void checkManifestUpdateStall();
 	/**
+	*	@fn dispatchManifestEvent
+	*	@brief Hands an event to the registered callback; dropped if none is registered
+	*/
+	void dispatchManifestEvent(const ManifestEvent &event);
+	/**
 	*	@fn resetManifestStallTracking
 	*	@brief Clears the stall baseline and the reported latch
 	*/
@@ -538,6 +570,8 @@ private:
 	long long mStallPublishSeenAtMs{-1};      /**< Steady-clock time at which mStallPublishTimeMs was first observed; -1 if untracked */
 	double mStallSegmentDurationSec{0.0};     /**< Segment duration used for the stall threshold; 0 if unknown */
 	bool mManifestStallReported{false};       /**< Stall already reported for the current stale period */
+	std::mutex mEventCallbackMutex;           /**< Guards mEventCallback; never held while the callback runs */
+	ManifestEventCallbackFunc mEventCallback; /**< Registered manifest event callback; empty if none */
 };
 
 #endif /* __AAMP_MPD_DOWNLOADER_H__ */

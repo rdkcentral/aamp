@@ -280,6 +280,29 @@ static constexpr const char *BITRATECHANGE_STR[] =
 
 #define BITRATEREASON2STRING(id) BITRATECHANGE_STR[id]
 
+/**
+ * @brief Surface manifest downloader events as anomaly reports so the application can raise telemetry (e.g. xuaError)
+ *
+ * @param[in] aamp Player instance that reports the anomaly; must outlive the downloader's running thread
+ * @param[in] downloader MPD downloader to register with
+ */
+static void RegisterManifestEventCallback(PrivateInstanceAAMP *aamp, AampMPDDownloader *downloader)
+{
+	AAMPLOG_DEBUG("Registering manifest event callback for anomaly reporting");
+	downloader->RegisterEventCallback([aamp](const ManifestEvent &event)
+	{
+		switch (event.type)
+		{
+		case ManifestEventType::Stall:
+			AAMPLOG_DEBUG("Manifest stall callback invoked: stalled=%lldms segment=%" PRIu64 "ms threshold=%" PRIu64 "ms publishTime=%" PRIu64,
+						  event.stalledForMs, event.segmentDurationMs, event.thresholdMs, event.publishTimeMs);
+			aamp->SendAnomalyEvent(ANOMALY_WARNING, "MANIFEST_UPDATE_STALL: stalledMs=%lld segmentMs=%" PRIu64 " thresholdMs=%" PRIu64 " publishTimeMs=%" PRIu64,
+								   event.stalledForMs, event.segmentDurationMs, event.thresholdMs, event.publishTimeMs);
+			break;
+		}
+	});
+}
+
 static constexpr const char *ADEVENT_STR[] =
 {
 	(const char *)"AAMP_EVENT_AD_RESERVATION_START",
@@ -6413,6 +6436,7 @@ void PrivateInstanceAAMP::TuneHelper(TuneType tuneType, bool seekWhilePaused)
 			{
 				mMPDDownloaderInstance->Initialize(std::move(inpData), mAppName, nullptr);
 			}
+			RegisterManifestEventCallback(this, mMPDDownloaderInstance);
 			mMPDDownloaderInstance->Start();
 		}
 	}
@@ -6929,6 +6953,7 @@ void PrivateInstanceAAMP::ReloadTSB()
 		// Restart MPD downloader thread with new session
 		std::shared_ptr<ManifestDownloadConfig> inpData = prepareManifestDownloadConfig();
 		mMPDDownloaderInstance->Initialize(std::move(inpData),mAppName);
+		RegisterManifestEventCallback(this, mMPDDownloaderInstance);
 		mMPDDownloaderInstance->Start();
 	}
 	if(configPassCode == 200 || configPassCode == 204 || configPassCode == 206)
@@ -15218,15 +15243,6 @@ std::shared_ptr<ManifestDownloadConfig> PrivateInstanceAAMP::prepareManifestDown
 	inpData->mIsLLDConfigEnabled	=	ISCONFIGSET_PRIV(eAAMPConfig_EnableLowLatencyDash);
 	// The overhang only matters when PTS restamping derives the next Period's PTS from the timeline
 	inpData->mTrimPeriodTailSegments	=	ISCONFIGSET_PRIV(eAAMPConfig_EnablePTSReStamp);
-	// Surface live manifest stalls (>= 3 segment durations without a publishTime change) as an anomaly report so the application can raise telemetry (e.g. xuaError)
-	AAMPLOG_DEBUG("Registering manifest stall callback for anomaly reporting");
-	inpData->mManifestStallCallback = [this](long long stalledForMs, uint64_t segmentDurationMs, uint64_t thresholdMs, uint64_t publishTimeMs)
-	{
-		AAMPLOG_DEBUG("Manifest stall callback invoked: stalled=%lldms segment=%" PRIu64 "ms threshold=%" PRIu64 "ms publishTime=%" PRIu64,
-					  stalledForMs, segmentDurationMs, thresholdMs, publishTimeMs);
-		SendAnomalyEvent(ANOMALY_WARNING, "MANIFEST_UPDATE_STALL: stalledMs=%lld segmentMs=%" PRIu64 " thresholdMs=%" PRIu64 " publishTimeMs=%" PRIu64,
-						 stalledForMs, segmentDurationMs, thresholdMs, publishTimeMs);
-	};
 	if(!mProvidedManifestFile.empty())
 	{
 		inpData->mPreProcessedManifest = std::move(mProvidedManifestFile);

@@ -1158,16 +1158,62 @@ void AampMPDDownloader::checkManifestUpdateStall()
 	AAMPLOG_WARN("Manifest not updated for %lldms (segment=%" PRIu64 "ms threshold=%" PRIu64 "ms publishTime=%" PRIu64 ")",
 				 stalledForMs, segmentDurationMs, thresholdMs, mStallPublishTimeMs);
 
-	if (mMPDDnldCfg && mMPDDnldCfg->mManifestStallCallback)
+	ManifestEvent event;
+	event.type = ManifestEventType::Stall;
+	event.stalledForMs = stalledForMs;
+	event.segmentDurationMs = segmentDurationMs;
+	event.thresholdMs = thresholdMs;
+	event.publishTimeMs = mStallPublishTimeMs;
+	dispatchManifestEvent(event);
+}
+
+/**
+* @fn dispatchManifestEvent
+* @brief Hands an event to the registered callback; dropped if none is registered
+*/
+void AampMPDDownloader::dispatchManifestEvent(const ManifestEvent &event)
+{
+	// Copy under the lock and call outside it, so a callback may itself register or unregister
+	ManifestEventCallbackFunc callback;
 	{
-		AAMPLOG_DEBUG("Dispatching manifest stall callback: elapsed=%lldms segment=%" PRIu64 "ms threshold=%" PRIu64 "ms publishTime=%" PRIu64,
-					  stalledForMs, segmentDurationMs, thresholdMs, mStallPublishTimeMs);
-		mMPDDnldCfg->mManifestStallCallback(stalledForMs, segmentDurationMs, thresholdMs, mStallPublishTimeMs);
+		std::lock_guard<std::mutex> lock(mEventCallbackMutex);
+		callback = mEventCallback;
+	}
+
+	if (callback)
+	{
+		AAMPLOG_DEBUG("Dispatching manifest event type=%d elapsed=%lldms segment=%" PRIu64 "ms threshold=%" PRIu64 "ms publishTime=%" PRIu64,
+					  static_cast<int>(event.type), event.stalledForMs, event.segmentDurationMs, event.thresholdMs, event.publishTimeMs);
+		callback(event);
 	}
 	else
 	{
-		AAMPLOG_DEBUG("Manifest stall detected but no callback is configured");
+		AAMPLOG_DEBUG("Manifest event type=%d dropped: no callback registered", static_cast<int>(event.type));
 	}
+}
+
+/**
+* @fn RegisterEventCallback
+* @brief Registers the callback notified of manifest events
+*/
+void AampMPDDownloader::RegisterEventCallback(ManifestEventCallbackFunc callback)
+{
+	std::lock_guard<std::mutex> lock(mEventCallbackMutex);
+	AAMPLOG_DEBUG("RegisterEventCallback: replacing existing callback=%d with new callback=%d",
+				  static_cast<bool>(mEventCallback), static_cast<bool>(callback));
+	mEventCallback = std::move(callback);
+}
+
+/**
+* @fn UnRegisterEventCallback
+* @brief Removes the manifest event callback
+*/
+void AampMPDDownloader::UnRegisterEventCallback()
+{
+	std::lock_guard<std::mutex> lock(mEventCallbackMutex);
+		AAMPLOG_DEBUG("UnRegisterEventCallback: replacing existing callback=%d with new callback=%d",
+				  static_cast<bool>(mEventCallback), static_cast<bool>(nullptr));
+	mEventCallback = nullptr;
 }
 
 /**
