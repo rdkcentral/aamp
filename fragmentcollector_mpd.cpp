@@ -152,6 +152,7 @@ StreamAbstractionAAMP_MPD::StreamAbstractionAAMP_MPD(class PrivateInstanceAAMP *
 	,mHasServerUtcTime(false)
 	,prevLatencyStatus(LATENCY_STATUS_UNKNOWN),latencyStatus(LATENCY_STATUS_UNKNOWN),latencyMonitorThreadID()
 	,mStreamLock()
+	,mManifestUpdateMutex()
 	,mProfileCount(0)
 	,mIterPeriodIndex(0), mNumberOfPeriods(0)
 	,mSubtitleParser()
@@ -10931,6 +10932,7 @@ void StreamAbstractionAAMP_MPD::GetAvailableVSSPeriods(std::vector<IPeriod*>& Pe
  */
 AAMPStatusType StreamAbstractionAAMP_MPD::UpdateMPD(bool init)
 {
+	std::lock_guard<std::mutex> lock(mManifestUpdateMutex);
 	AAMPStatusType ret = AAMPStatusType::eAAMPSTATUS_MANIFEST_DOWNLOAD_ERROR;
 
 	if(mIsLiveManifest)
@@ -11504,6 +11506,7 @@ static bool IsUsableCachedMediaHeader(const std::shared_ptr<AampStreamSinkManage
  */
 void StreamAbstractionAAMP_MPD::GetStreamFormat(StreamOutputFormat &primaryOutputFormat, StreamOutputFormat &audioOutputFormat, StreamOutputFormat &auxOutputFormat, StreamOutputFormat &subtitleOutputFormat)
 {
+	std::lock_guard<std::mutex> lock(mManifestUpdateMutex);
 	auto subtitleContext = mMediaStreamContext[eMEDIATYPE_SUBTITLE];
 	AAMPLOG_INFO("vk::GetStreamFormat enter this=%p aamp=%p playRate=%f tracks=%d mpd=%p parseHelper=%p currentPeriod=%p periodIndex=%d slots=%p/%p/%p/%p",
 		this, aamp, mPlayRate, mNumberOfTracks, mpd, mMPDParseHelper.get(),
