@@ -20,7 +20,11 @@
 #include <gtest/gtest.h>
 #include <gmock/gmock.h>
 #include <chrono>
+#include <atomic>
+#include <functional>
 #include <iterator>
+#include <utility>
+#include <vector>
 #include "priv_aamp.h"
 #include "AampConfig.h"
 #include "AampScheduler.h"
@@ -762,7 +766,7 @@ public:
 		EXPECT_CALL(*g_mockMediaStreamContext, CacheFragment(_, _, _, _, _, _, _, _, _)).Times(0);
 
 		bool ret = true;
-		/* Before ES1-3464 fix: std::out_of_range thrown here when expectedBaseUrlCount == 0. */
+		/* No BaseURL (expectedBaseUrlCount == 0): must not throw. */
 		EXPECT_NO_THROW(ret = mTestableStreamAbstractionAAMP_MPD->PushNextFragment(ctx, curlInstance));
 		EXPECT_FALSE(ret);
 		bool eosAfterFirstCall = ctx->eos;
@@ -3790,10 +3794,9 @@ TEST_F(FetcherLoopTests, CDAI_LiveForwardPlayPeriodComplete_WaitsForWorkers)
 }
 
 /*
- * ES1-3464: PushNextFragment() crashed with an uncaught std::out_of_range when a
- * Representation had no SegmentTemplate/SegmentBase/SegmentList and no
- * Representation-level <BaseURL>, because GetBaseURLs().at(0) was evaluated
- * unconditionally (for every media type) in the final fallback branch.
+ * PushNextFragment() must not throw when a Representation has no
+ * SegmentTemplate/SegmentBase/SegmentList and no Representation-level <BaseURL>,
+ * for any media type.
  *
  * Each test initializes a normal SegmentTemplate stream (kNoSegmentInfoBaseManifest),
  * then uses PushNextFragmentWithoutSegmentInfo() to point one track at a
@@ -3863,7 +3866,7 @@ R"(<?xml version="1.0" encoding="utf-8"?>
 } // namespace
 
 /**
- * @brief ES1-3464: subtitle Representation without segment info and without a
+ * @brief Subtitle Representation without segment info and without a
  * Representation-level BaseURL must not throw; track is not marked EOS.
  */
 TEST_F(FetcherLoopTests, PushNextFragment_NoSegmentInfo_SubtitleWithoutRepresentationBaseUrl_NoThrow)
@@ -3878,8 +3881,8 @@ TEST_F(FetcherLoopTests, PushNextFragment_NoSegmentInfo_SubtitleWithoutRepresent
 }
 
 /**
- * @brief ES1-3464: the old code evaluated GetBaseURLs().at(0) before checking the
- * media type, so a video Representation without segment info or BaseURL also threw.
+ * @brief Video Representation without segment info and without a
+ * Representation-level BaseURL must not throw.
  */
 TEST_F(FetcherLoopTests, PushNextFragment_NoSegmentInfo_VideoWithoutRepresentationBaseUrl_NoThrow)
 {
@@ -3920,4 +3923,319 @@ TEST_F(FetcherLoopTests, PushNextFragment_NoSegmentInfo_VideoWithRepresentationB
 	mBoolConfigSettings[eAAMPConfig_GstSubtecEnabled] = false;
 	ASSERT_EQ(InitializeMPD(kNoSegmentInfoBaseManifest), eAAMPSTATUS_OK);
 	EXPECT_FALSE(PushNextFragmentWithoutSegmentInfo(kNoSegmentInfoAltManifest, eTRACK_VIDEO, eMEDIATYPE_VIDEO, 3, 1, eCURLINSTANCE_VIDEO));
+}
+
+// ===========================================================================
+// End of period: which tracks gate the exit and how EOS is marked
+// ===========================================================================
+
+// Declared in FakeAampTrackWorkerManager.cpp - called with the media type of every
+// job submitted to a track worker, after the job has run.
+extern std::function<void(AampMediaType)> g_submitJobObserver;
+
+namespace
+{
+/* Number of DownloadsAreEnabled() calls the bounded FetcherLoop tests allow before
+ * the mock reports downloads disabled, so a regression ends the loop instead of hanging it. */
+constexpr int kFetcherLoopDownloadsBudget = 400;
+
+/* Two-period VOD with audio and subtitle adaptation sets and no video adaptation set.
+ * Period durations are explicit because AAMP derives them from the video adaptation set otherwise. */
+const char *kAudioSubtitleVodManifest =
+R"(<?xml version="1.0" encoding="utf-8"?>
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" profiles="urn:mpeg:dash:profile:isoff-live:2011" type="static" minBufferTime="PT4.0S" maxSegmentDuration="PT2S">
+	<Period id="p0" start="PT0S" duration="PT30S">
+		<AdaptationSet id="1" contentType="audio" lang="eng">
+			<Representation id="0" mimeType="audio/mp4" codecs="mp4a.40.2" bandwidth="96000">
+				<SegmentTemplate timescale="2500" initialization="audio_p0_init.mp4" media="audio_p0_$Number$.m4s" startNumber="1">
+					<SegmentTimeline>
+						<S t="0" d="5000" r="14"/>
+					</SegmentTimeline>
+				</SegmentTemplate>
+			</Representation>
+		</AdaptationSet>
+		<AdaptationSet id="2" contentType="text" lang="eng">
+			<Representation id="0" mimeType="application/mp4" codecs="stpp" bandwidth="400">
+				<SegmentTemplate timescale="2500" initialization="sub_p0_init.mp4" media="sub_p0_$Number$.m4s" startNumber="1">
+					<SegmentTimeline>
+						<S t="0" d="5000" r="14"/>
+					</SegmentTimeline>
+				</SegmentTemplate>
+			</Representation>
+		</AdaptationSet>
+	</Period>
+	<Period id="p1" start="PT30S" duration="PT30S">
+		<AdaptationSet id="1" contentType="audio" lang="eng">
+			<Representation id="0" mimeType="audio/mp4" codecs="mp4a.40.2" bandwidth="96000">
+				<SegmentTemplate timescale="2500" initialization="audio_p1_init.mp4" media="audio_p1_$Number$.m4s" startNumber="1">
+					<SegmentTimeline>
+						<S t="0" d="5000" r="14"/>
+					</SegmentTimeline>
+				</SegmentTemplate>
+			</Representation>
+		</AdaptationSet>
+		<AdaptationSet id="2" contentType="text" lang="eng">
+			<Representation id="0" mimeType="application/mp4" codecs="stpp" bandwidth="400">
+				<SegmentTemplate timescale="2500" initialization="sub_p1_init.mp4" media="sub_p1_$Number$.m4s" startNumber="1">
+					<SegmentTimeline>
+						<S t="0" d="5000" r="14"/>
+					</SegmentTimeline>
+				</SegmentTemplate>
+			</Representation>
+		</AdaptationSet>
+	</Period>
+</MPD>
+)";
+
+/* Same two-period A/V shape as mAVVodManifest, but period 0 audio has far more segments
+ * than period 0 video, so audio is still downloading when video has reached EOS. */
+const char *kAudioLagsVideoVodManifest =
+R"(<?xml version="1.0" encoding="utf-8"?>
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" profiles="urn:mpeg:dash:profile:isoff-live:2011" type="static" minBufferTime="PT4.0S" maxSegmentDuration="PT2S">
+	<Period id="p0" start="PT0S">
+		<AdaptationSet id="0" contentType="video">
+			<Representation id="0" mimeType="video/mp4" codecs="avc1.640028" bandwidth="800000" width="640" height="360" frameRate="25">
+				<SegmentTemplate timescale="2500" initialization="video_p0_init.mp4" media="video_p0_$Number$.m4s" startNumber="1">
+					<SegmentTimeline>
+						<S t="0" d="5000" r="14"/>
+					</SegmentTimeline>
+				</SegmentTemplate>
+			</Representation>
+		</AdaptationSet>
+		<AdaptationSet id="1" contentType="audio" lang="eng">
+			<Representation id="0" mimeType="audio/mp4" codecs="mp4a.40.2" bandwidth="96000">
+				<SegmentTemplate timescale="2500" initialization="audio_p0_init.mp4" media="audio_p0_$Number$.m4s" startNumber="1">
+					<SegmentTimeline>
+						<S t="0" d="5000" r="999"/>
+					</SegmentTimeline>
+				</SegmentTemplate>
+			</Representation>
+		</AdaptationSet>
+	</Period>
+	<Period id="p1" start="PT30S">
+		<AdaptationSet id="0" contentType="video">
+			<Representation id="0" mimeType="video/mp4" codecs="avc1.640028" bandwidth="800000" width="640" height="360" frameRate="25">
+				<SegmentTemplate timescale="2500" initialization="video_p1_init.mp4" media="video_p1_$Number$.m4s" startNumber="1">
+					<SegmentTimeline>
+						<S t="0" d="5000" r="14"/>
+					</SegmentTimeline>
+				</SegmentTemplate>
+			</Representation>
+		</AdaptationSet>
+		<AdaptationSet id="1" contentType="audio" lang="eng">
+			<Representation id="0" mimeType="audio/mp4" codecs="mp4a.40.2" bandwidth="96000">
+				<SegmentTemplate timescale="2500" initialization="audio_p1_init.mp4" media="audio_p1_$Number$.m4s" startNumber="1">
+					<SegmentTimeline>
+						<S t="0" d="5000" r="14"/>
+					</SegmentTimeline>
+				</SegmentTemplate>
+			</Representation>
+		</AdaptationSet>
+	</Period>
+</MPD>
+)";
+
+/* Counts DownloadsAreEnabled() calls and reports downloads disabled once the budget is spent.
+ * Atomic because the subtitle injector and buffer monitor threads may also call it. */
+struct DownloadsBudget
+{
+	std::atomic<int> calls{0};
+
+	bool Allow()
+	{
+		return ++calls <= kFetcherLoopDownloadsBudget;
+	}
+
+	bool Exhausted() const
+	{
+		return calls > kFetcherLoopDownloadsBudget;
+	}
+};
+
+/* Clears the SubmitJob observer when a test ends, including on an early ASSERT return,
+ * so the observer never outlives the locals it captures. */
+struct SubmitJobObserverGuard
+{
+	~SubmitJobObserverGuard()
+	{
+		g_submitJobObserver = nullptr;
+	}
+};
+} // namespace
+
+/**
+ * @brief FetcherLoop leaves the last period when the active tracks are at EOS, with audio and subtitle active and no video.
+ *
+ * Oracle: the loop completes and audio gets its EOS mark. Subtitle never gates the exit.
+ */
+TEST_F(FetcherLoopTests, FetcherLoop_VodAudioAndSubtitleWithoutVideo_LeavesLastPeriodAndMarksAudioEos)
+{
+	/* Read during subtitle track selection; not in this fixture's defaults. */
+	mBoolConfigSettings[eAAMPConfig_GstSubtecEnabled] = false;
+	EXPECT_CALL(*g_mockMediaStreamContext, CacheFragment(_, _, _, _, _, _, _, _, _))
+		.WillRepeatedly(Return(true));
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, IsLocalAAMPTsbInjection()).WillRepeatedly(Return(false));
+
+	ASSERT_EQ(InitializeMPD(kAudioSubtitleVodManifest), eAAMPSTATUS_OK);
+
+	// The shape under test: audio and subtitle active, video not
+	ASSERT_NE(mTestableStreamAbstractionAAMP_MPD->GetMediaStreamContextAt(eMEDIATYPE_AUDIO), nullptr);
+	MediaStreamContext *subtitleContext = mTestableStreamAbstractionAAMP_MPD->GetMediaStreamContextAt(eMEDIATYPE_SUBTITLE);
+	ASSERT_NE(subtitleContext, nullptr);
+	ASSERT_EQ(mTestableStreamAbstractionAAMP_MPD->GetMediaStreamContextAt(eMEDIATYPE_VIDEO), nullptr);
+	// Entering period 1 starts the subtitle injector; keep its buffer monitor thread out of the test
+	subtitleContext->SetMonitorBufferDisabled(true);
+
+	DownloadsBudget downloads;
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, DownloadsAreEnabled())
+		.Times(AnyNumber())
+		.WillRepeatedly([&downloads]()
+						{ return downloads.Allow(); });
+
+	mTestableStreamAbstractionAAMP_MPD->InvokeInitializeWorkers();
+	mTestableStreamAbstractionAAMP_MPD->InvokeFetcherLoop();
+
+	const bool budgetExhausted = downloads.Exhausted();
+	const int currentPeriodIdx = mTestableStreamAbstractionAAMP_MPD->GetCurrentPeriodIdx();
+	const int iteratorPeriodIdx = mTestableStreamAbstractionAAMP_MPD->GetIteratorPeriodIdx();
+	MediaTrack *audioTrack = mTestableStreamAbstractionAAMP_MPD->GetMediaTrack(eTRACK_AUDIO);
+	const bool audioEosReached = audioTrack && audioTrack->eosReached;
+	// Joins the subtitle injector thread started by the period change
+	mTestableStreamAbstractionAAMP_MPD->Stop(false);
+
+	EXPECT_FALSE(budgetExhausted) << "FetcherLoop did not complete by itself";
+	EXPECT_EQ(currentPeriodIdx, 1);
+	EXPECT_EQ(iteratorPeriodIdx, 2);
+	EXPECT_TRUE(audioEosReached);
+}
+
+/**
+ * @brief FetcherLoop stays in a period while only one of the two active tracks has EOS.
+ *
+ * Oracle: the loop leaves a period only when every active audio/video track is at EOS.
+ * Period 0 audio has more segments than the download budget can fetch, so video reaches
+ * EOS first and the loop stays in period 0 until the budget ends it.
+ */
+TEST_F(FetcherLoopTests, FetcherLoop_VodOnlyVideoAtEos_StaysInPeriod)
+{
+	EXPECT_CALL(*g_mockMediaStreamContext, CacheFragment(_, _, _, _, _, _, _, _, _))
+		.WillRepeatedly(Return(true));
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, IsLocalAAMPTsbInjection()).WillRepeatedly(Return(false));
+
+	ASSERT_EQ(InitializeMPD(kAudioLagsVideoVodManifest), eAAMPSTATUS_OK);
+
+	DownloadsBudget downloads;
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, DownloadsAreEnabled())
+		.Times(AnyNumber())
+		.WillRepeatedly([&downloads]()
+						{ return downloads.Allow(); });
+
+	mTestableStreamAbstractionAAMP_MPD->InvokeInitializeWorkers();
+	mTestableStreamAbstractionAAMP_MPD->InvokeFetcherLoop();
+
+	// The loop ran until the budget ended it, not because the period was finished
+	EXPECT_TRUE(downloads.Exhausted());
+	MediaStreamContext *videoContext = mTestableStreamAbstractionAAMP_MPD->GetMediaStreamContextAt(eMEDIATYPE_VIDEO);
+	MediaStreamContext *audioContext = mTestableStreamAbstractionAAMP_MPD->GetMediaStreamContextAt(eMEDIATYPE_AUDIO);
+	ASSERT_NE(videoContext, nullptr);
+	ASSERT_NE(audioContext, nullptr);
+	// Precondition: video is done and audio is not, otherwise the test proves nothing
+	EXPECT_TRUE(videoContext->eos);
+	EXPECT_FALSE(audioContext->eos);
+	EXPECT_EQ(mTestableStreamAbstractionAAMP_MPD->GetCurrentPeriodIdx(), 0);
+}
+
+/**
+ * @brief Each track's EOS job is keyed on that track's own media type.
+ *
+ * Oracle: at the end of an A/V VOD period with parallel download enabled, audio's EOS job
+ * is submitted with eMEDIATYPE_AUDIO and video's with eMEDIATYPE_VIDEO, once each.
+ */
+TEST_F(FetcherLoopTests, FetcherLoop_VodParallelDownload_EosJobKeyedOnTrackMediaType)
+{
+	EXPECT_CALL(*g_mockMediaStreamContext, CacheFragment(_, _, _, _, _, _, _, _, _))
+		.WillRepeatedly(Return(true));
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, IsLocalAAMPTsbInjection()).WillRepeatedly(Return(false));
+	mBoolConfigSettings[eAAMPConfig_DashParallelFragDownload] = true;
+
+	ASSERT_EQ(InitializeMPD(mAVVodManifest), eAAMPSTATUS_OK);
+
+	MediaTrack *videoTrack = mTestableStreamAbstractionAAMP_MPD->GetMediaTrack(eTRACK_VIDEO);
+	MediaTrack *audioTrack = mTestableStreamAbstractionAAMP_MPD->GetMediaTrack(eTRACK_AUDIO);
+	ASSERT_NE(videoTrack, nullptr);
+	ASSERT_NE(audioTrack, nullptr);
+
+	// Each entry: media type the job was submitted with, track whose eosReached it set
+	std::vector<std::pair<AampMediaType, AampMediaType>> eosJobs;
+	bool videoWasEos = false;
+	bool audioWasEos = false;
+	SubmitJobObserverGuard observerGuard;
+	g_submitJobObserver = [&](AampMediaType submittedType)
+	{
+		if (videoTrack->eosReached && !videoWasEos)
+		{
+			eosJobs.emplace_back(submittedType, eMEDIATYPE_VIDEO);
+		}
+		if (audioTrack->eosReached && !audioWasEos)
+		{
+			eosJobs.emplace_back(submittedType, eMEDIATYPE_AUDIO);
+		}
+		videoWasEos = videoTrack->eosReached;
+		audioWasEos = audioTrack->eosReached;
+	};
+
+	DownloadsBudget downloads;
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, DownloadsAreEnabled())
+		.Times(AnyNumber())
+		.WillRepeatedly([&downloads]()
+						{ return downloads.Allow(); });
+
+	mTestableStreamAbstractionAAMP_MPD->InvokeInitializeWorkers();
+	mTestableStreamAbstractionAAMP_MPD->InvokeFetcherLoop();
+
+	EXPECT_FALSE(downloads.Exhausted()) << "FetcherLoop did not complete by itself";
+	EXPECT_THAT(eosJobs, ::testing::UnorderedElementsAre(
+							 std::make_pair(eMEDIATYPE_VIDEO, eMEDIATYPE_VIDEO),
+							 std::make_pair(eMEDIATYPE_AUDIO, eMEDIATYPE_AUDIO)));
+}
+
+/**
+ * @brief Without parallel download the EOS marks are applied inline, not via a worker.
+ *
+ * Oracle: at the end of an A/V VOD period with parallel download disabled, both tracks get
+ * eosReached and no job is submitted to a track worker.
+ */
+TEST_F(FetcherLoopTests, FetcherLoop_VodSequentialDownload_EosMarkedWithoutWorker)
+{
+	EXPECT_CALL(*g_mockMediaStreamContext, CacheFragment(_, _, _, _, _, _, _, _, _))
+		.WillRepeatedly(Return(true));
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, IsLocalAAMPTsbInjection()).WillRepeatedly(Return(false));
+	mBoolConfigSettings[eAAMPConfig_DashParallelFragDownload] = false;
+
+	ASSERT_EQ(InitializeMPD(mAVVodManifest), eAAMPSTATUS_OK);
+
+	SubmitJobObserverGuard observerGuard;
+	int submittedJobs = 0;
+	g_submitJobObserver = [&submittedJobs](AampMediaType)
+	{
+		submittedJobs++;
+	};
+
+	DownloadsBudget downloads;
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, DownloadsAreEnabled())
+		.Times(AnyNumber())
+		.WillRepeatedly([&downloads]()
+						{ return downloads.Allow(); });
+
+	mTestableStreamAbstractionAAMP_MPD->InvokeInitializeWorkers();
+	mTestableStreamAbstractionAAMP_MPD->InvokeFetcherLoop();
+
+	EXPECT_FALSE(downloads.Exhausted()) << "FetcherLoop did not complete by itself";
+	EXPECT_EQ(submittedJobs, 0);
+	MediaTrack *videoTrack = mTestableStreamAbstractionAAMP_MPD->GetMediaTrack(eTRACK_VIDEO);
+	MediaTrack *audioTrack = mTestableStreamAbstractionAAMP_MPD->GetMediaTrack(eTRACK_AUDIO);
+	ASSERT_NE(videoTrack, nullptr);
+	ASSERT_NE(audioTrack, nullptr);
+	EXPECT_TRUE(videoTrack->eosReached);
+	EXPECT_TRUE(audioTrack->eosReached);
 }
