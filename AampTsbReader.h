@@ -28,6 +28,7 @@
 #include "AampTsbDataManager.h"
 #include "AampMediaType.h"
 #include "AampTime.h"
+#include <atomic>
 
 /**
  * @class AampTsbReader
@@ -104,6 +105,17 @@ public:
 	 * @fn Reset EOS
 	 */
 	void ResetEos() { mEosReached = false; }
+
+	/**
+	 * @fn IsEnabledByInit
+	 * @brief Whether Init() enabled this reader, regardless of EOS.
+	 *        Init() enables a reader only when its track has TSB content, and at
+	 *        a trick rate only the video reader. Caller must hold the TSB
+	 *        session manager read mutex.
+	 *
+	 * @return bool - true if the reader was enabled by Init()
+	 */
+	bool IsEnabledByInit() const { return mTrackEnabled; }
 
 	/**
 	 * @fn Set Unprocessed init header flag
@@ -221,7 +233,7 @@ protected:
 
 public:
 	PrivateInstanceAAMP *mAamp;
-	bool mEosReached;
+	std::atomic<bool> mEosReached;	///< Reader reached the end of the TSB; written by the TSB writer and reader threads
 	bool mTrackEnabled;
 	std::shared_ptr<AampTsbDataManager> mDataMgr;
 	double mCurrentBandwidth;
