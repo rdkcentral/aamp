@@ -679,6 +679,65 @@ TEST_F(IsoBmffProcessorTests, ptsTests_3)
 	EXPECT_EQ(mAudIsoBmffProcessor->getBasePTS(), restampedPTS);
 }
 
+//Before disc, audio extends ~2s past video. After disc, the new period must start after the audio end
+//(not the video end, which would overlap audio) and keep the source A/V offset of the new period.
+TEST_F(IsoBmffProcessorTests, ptsTests_AudioLongerThanVideoBeforeDiscontinuity)
+{
+	std::vector<uint8_t> buffer;
+	Box *box = (Box*)(0xdeadbeef);
+	bool ptsError = false;
+	const uint64_t vTS = 24000, aTS = 48000, vDuration = 48048, aDuration = 96256;
+	const uint64_t vSourcePts = 240240, aSourcePts = 481280; // new period source PTS: 10.010s and 10.0267s
+
+	EXPECT_CALL(*g_mockIsoBmffBuffer, isInitSegment()).WillRepeatedly(Return(true));
+	EXPECT_CALL(*g_mockIsoBmffBuffer, getTimeScale(_)).WillRepeatedly(DoAll(SetArgReferee<0>(aTS), Return(true)));
+	mAudIsoBmffProcessor->sendSegment(std::vector<uint8_t>(buffer), 0, 0, 0.0, false, true, mProcessorFn, ptsError);
+	EXPECT_CALL(*g_mockIsoBmffBuffer, getTimeScale(_)).WillRepeatedly(DoAll(SetArgReferee<0>(vTS), Return(true)));
+	mIsoBmffProcessor->sendSegment(std::vector<uint8_t>(buffer), 0, 0, 0.0, false, true, mProcessorFn, ptsError);
+
+	// Content: one video fragment (ends 2.002s), two audio fragments (end 4.0107s)
+	EXPECT_CALL(*g_mockIsoBmffBuffer, isInitSegment()).WillRepeatedly(Return(false));
+	EXPECT_CALL(*g_mockIsoBmffBuffer, getBox(_, TypedEq<size_t&>(0))).WillRepeatedly(DoAll(SetArgReferee<1>(0), Return(box)));
+	EXPECT_CALL(*g_mockIsoBmffBuffer, getFirstPTS(_)).WillRepeatedly(DoAll(SetArgReferee<0>(0), Return(true)));
+	EXPECT_CALL(*g_mockIsoBmffBuffer, getSampleDuration(_,_)).WillOnce(SetArgReferee<1>(vDuration));
+	mIsoBmffProcessor->sendSegment(std::vector<uint8_t>(buffer), 0, 2.002, 0.0, false, false, mProcessorFn, ptsError);
+	for (uint64_t aPts : {(uint64_t)0, aDuration})
+	{
+		EXPECT_CALL(*g_mockIsoBmffBuffer, getFirstPTS(_)).WillRepeatedly(DoAll(SetArgReferee<0>(aPts), Return(true)));
+		EXPECT_CALL(*g_mockIsoBmffBuffer, getSampleDuration(_,_)).WillOnce(SetArgReferee<1>(aDuration));
+		mAudIsoBmffProcessor->sendSegment(std::vector<uint8_t>(buffer), (double)aPts / aTS, 2.0053, 0.0, false, false, mProcessorFn, ptsError);
+	}
+	const uint64_t audioEnd = 2 * aDuration;
+	EXPECT_DOUBLE_EQ(mAudIsoBmffProcessor->getRestampedEndSecs(), (double)audioEnd / aTS);
+
+	// Discontinuity (content -> ad)
+	EXPECT_CALL(*g_mockIsoBmffBuffer, isInitSegment()).WillRepeatedly(Return(true));
+	EXPECT_CALL(*g_mockIsoBmffBuffer, getTimeScale(_)).WillRepeatedly(DoAll(SetArgReferee<0>(vTS), Return(true)));
+	mIsoBmffProcessor->sendSegment(std::vector<uint8_t>(buffer), 2.002, 0, 0.0, true, true, mProcessorFn, ptsError);
+	EXPECT_CALL(*g_mockIsoBmffBuffer, getTimeScale(_)).WillRepeatedly(DoAll(SetArgReferee<0>(aTS), Return(true)));
+	mAudIsoBmffProcessor->sendSegment(std::vector<uint8_t>(buffer), 4.0107, 0, 0.0, true, true, mProcessorFn, ptsError);
+
+	EXPECT_CALL(*g_mockIsoBmffBuffer, isInitSegment()).WillRepeatedly(Return(false));
+	EXPECT_CALL(*g_mockIsoBmffBuffer, getFirstPTS(_)).WillRepeatedly(DoAll(SetArgReferee<0>(vSourcePts), Return(true)));
+	EXPECT_CALL(*g_mockIsoBmffBuffer, getSampleDuration(_,_)).WillOnce(SetArgReferee<1>(vDuration));
+	mIsoBmffProcessor->sendSegment(std::vector<uint8_t>(buffer), 2.002, 2.002, 0.0, false, false, mProcessorFn, ptsError);
+
+	const uint64_t vRestamped = mIsoBmffProcessor->getSumPTS() - vDuration;
+	EXPECT_EQ(vRestamped, audioEnd * vTS / aTS); // video starts at audio end, not its own end (vDuration)
+	EXPECT_EQ(mIsoBmffProcessor->getBasePTS(), vRestamped);
+
+	EXPECT_CALL(*g_mockIsoBmffBuffer, getFirstPTS(_)).WillRepeatedly(DoAll(SetArgReferee<0>(aSourcePts), Return(true)));
+	EXPECT_CALL(*g_mockIsoBmffBuffer, getSampleDuration(_,_)).WillOnce(SetArgReferee<1>(aDuration));
+	mAudIsoBmffProcessor->sendSegment(std::vector<uint8_t>(buffer), 4.0107, 2.0053, 0.0, false, false, mProcessorFn, ptsError);
+
+	const uint64_t aRestamped = mAudIsoBmffProcessor->getSumPTS() - aDuration;
+	EXPECT_GE(aRestamped, audioEnd); // no overlap with audio already injected
+	// Same offset applied to both tracks: restamped A/V delta equals source A/V delta
+	const double sourceDelta = (double)aSourcePts / aTS - (double)vSourcePts / vTS;
+	const double restampedDelta = (double)aRestamped / aTS - (double)vRestamped / vTS;
+	EXPECT_NEAR(restampedDelta, sourceDelta, 1.0 / aTS);
+}
+
 
 //Dup video fragments
 TEST_F(IsoBmffProcessorTests, ptsTests_4)
