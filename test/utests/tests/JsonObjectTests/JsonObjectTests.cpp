@@ -345,6 +345,25 @@ TEST(_JsonObject, AddNumericTypes)
 }
 
 
+// A default-constructed object that adopts a child via get() must free the
+// empty object it allocated itself, while leaving the parent tree intact.
+// The leak itself is only detected when the test is built with ASan/LSan.
+TEST(_JsonObject, GetChildObjectKeepsParentIntact)
+{
+	AampJsonObject parent("{\"child\":{\"A\":1},\"name\":\"x\"}");
+	{
+		AampJsonObject child;
+		int ival = 0;
+		EXPECT_TRUE(parent.get("child", child));
+		EXPECT_TRUE(child.get("A", ival));
+		EXPECT_EQ(ival, 1);
+	}
+	std::string name;
+	EXPECT_TRUE(parent.isObject("child"));
+	EXPECT_TRUE(parent.get("name", name));
+	EXPECT_EQ(name, "x");
+}
+
 TEST(_JsonObject, TestFailure)
 {
 	AampJsonObject obj;

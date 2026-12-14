@@ -395,6 +395,11 @@ bool AampJsonObject::add(const std::string& name, long value)
  */
 bool AampJsonObject::set(AampJsonObject *parent, cJSON *object)
 {
+	// Free the object this instance owns before adopting the borrowed one
+	if (!mParent && mJsonObj && mJsonObj != object)
+	{
+		cJSON_Delete(mJsonObj);
+	}
 	this->mParent = parent;
 	this->mJsonObj = object;
 	/**< return true always to match the template */
