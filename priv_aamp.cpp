@@ -12514,10 +12514,11 @@ void PrivateInstanceAAMP::SetTextTrack(int trackId, char *data)
 					{
 						if(mMediaFormat == eMEDIAFORMAT_DASH)
 						{
-							const char* jsonData = createJsonData(track);
+							char* jsonData = createJsonData(track);
 							if(NULL != jsonData)
 							{
 								SetPreferredTextLanguages(jsonData);
+								cJSON_free(jsonData);
 							}
 						}
 						else
