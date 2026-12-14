@@ -627,6 +627,11 @@ protected:
 			SeekInPeriod(seekPositionSeconds, skipToEnd);
 		}
 
+		AAMPStatusType CallUpdateMPD()
+		{
+			return UpdateMPD(false);
+		}
+
 		void CallApplyLiveOffsetWorkaroundForSAP(double seekPositionSeconds)
 		{
 			//TestableStreamAbstractionAAMP_MPD::FetchAndInjectInitFragments(false);
@@ -1169,6 +1174,116 @@ TEST_F(FunctionalTests, DynamicToStatic_RebasedPeriodPreservesAbsoluteEnd)
 	EXPECT_DOUBLE_EQ(mPrivateInstanceAAMP->culledSeconds, liveAst + 120.0);
 	EXPECT_DOUBLE_EQ(mPrivateInstanceAAMP->mAbsoluteEndPosition,
 		liveAst + 150.0);
+}
+
+TEST_F(FunctionalTests, StreamFormatWaitsForManifestRefresh)
+{
+	static const char *manifest =
+R"(<?xml version="1.0" encoding="utf-8"?>
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="dynamic" availabilityStartTime="2023-01-01T00:00:00Z" publishTime="2023-01-01T00:01:00Z" minimumUpdatePeriod="PT2S" timeShiftBufferDepth="PT1M" minBufferTime="PT2S">
+	<Period id="p0" start="PT0S">
+		<AdaptationSet id="0" contentType="video">
+			<Representation id="v0" mimeType="video/mp4" codecs="avc1.640028" bandwidth="800000" width="640" height="360" frameRate="25">
+				<SegmentTemplate timescale="1" initialization="video_init.mp4" media="video_$Number$.m4s">
+					<SegmentTimeline><S t="0" d="2" r="29"/></SegmentTimeline>
+				</SegmentTemplate>
+			</Representation>
+		</AdaptationSet>
+		<AdaptationSet id="1" contentType="audio" lang="eng">
+			<Representation id="a0" mimeType="audio/mp4" codecs="mp4a.40.2" bandwidth="128000" audioSamplingRate="48000">
+				<SegmentTemplate timescale="1" initialization="audio_init.mp4" media="audio_$Number$.m4s">
+					<SegmentTimeline><S t="0" d="2" r="29"/></SegmentTimeline>
+				</SegmentTemplate>
+			</Representation>
+		</AdaptationSet>
+		<AdaptationSet id="2" contentType="text" lang="eng">
+			<Representation id="s0" mimeType="application/mp4" codecs="stpp" bandwidth="400">
+				<SegmentTemplate timescale="1" initialization="text_init.mp4" media="text_$Number$.m4s">
+					<SegmentTimeline><S t="0" d="2" r="29"/></SegmentTimeline>
+				</SegmentTemplate>
+			</Representation>
+		</AdaptationSet>
+	</Period>
+</MPD>
+)";
+	mBoolConfigSettings[eAAMPConfig_GstSubtecEnabled] = true;
+	g_mockAampUtils = new StrictMock<MockAampUtils>();
+	EXPECT_CALL(*g_mockAampUtils, aamp_GetCurrentTimeMS())
+		.WillRepeatedly(Return(1672531260000LL));
+	EXPECT_CALL(*g_mockMediaStreamContext, CacheFragment(_, _, _, _, _, true, _, _, _, _, _))
+		.WillRepeatedly(Return(true));
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, SetLLDashChunkMode(_));
+	ASSERT_EQ(InitializeMPD(manifest), eAAMPSTATUS_OK);
+
+	auto *stream = static_cast<TestableFunctionalStreamAbstractionAAMP_MPD *>(mStreamAbstractionAAMP_MPD);
+	auto *subtitle = static_cast<MediaStreamContext *>(stream->GetMediaTrack(eTRACK_SUBTITLE));
+	ASSERT_NE(subtitle, nullptr);
+	ASSERT_TRUE(subtitle->enabled);
+	std::weak_ptr<dash::mpd::IMPD> oldMpd = mResponse->mMPDInstance;
+	StreamOutputFormat video, audio, aux, text;
+	stream->GetStreamFormat(video, audio, aux, text);
+	ASSERT_EQ(text, FORMAT_SUBTITLE_MP4);
+
+	std::string refreshedManifest = manifest;
+	const auto mimePosition = refreshedManifest.find("application/mp4");
+	ASSERT_NE(mimePosition, std::string::npos);
+	refreshedManifest.replace(mimePosition, strlen("application/mp4"), "application/ttml+xml");
+	mManifest = refreshedManifest.c_str();
+	auto refreshedResponse = GetManifestForMPDDownloader();
+	ASSERT_NE(refreshedResponse->mMPDInstance, nullptr);
+
+	EXPECT_CALL(*g_mockAampMPDDownloader, GetManifest(_, _, _))
+		.WillOnce(Return(refreshedResponse));
+	std::promise<void> refreshPaused;
+	auto refreshPausedFuture = refreshPaused.get_future();
+	std::promise<void> resumeRefresh;
+	auto resumeRefreshFuture = resumeRefresh.get_future();
+	// This callback runs after the old manifest is released, before track re-indexing.
+	EXPECT_CALL(*g_mockAampConfig, IsConfigSet(eAAMPConfig_EnableClientDai))
+		.WillOnce(Invoke([&]()
+		{
+			refreshPaused.set_value();
+			resumeRefreshFuture.wait();
+			return false;
+		}))
+		.RetiresOnSaturation();
+
+	auto refresh = std::async(std::launch::async, [&]() { return stream->CallUpdateMPD(); });
+	const auto pausedStatus = refreshPausedFuture.wait_for(std::chrono::seconds(5));
+	EXPECT_EQ(pausedStatus, std::future_status::ready);
+	if (pausedStatus != std::future_status::ready)
+	{
+		resumeRefresh.set_value();
+		refresh.get();
+		return;
+	}
+	EXPECT_TRUE(oldMpd.expired());
+
+	std::promise<void> queryStarted;
+	auto queryStartedFuture = queryStarted.get_future();
+	auto query = std::async(std::launch::async, [&]()
+	{
+		StreamOutputFormat queryVideo, queryAudio, queryAux, queryText;
+		queryStarted.set_value();
+		stream->GetStreamFormat(queryVideo, queryAudio, queryAux, queryText);
+		return queryText;
+	});
+	queryStartedFuture.wait();
+	EXPECT_EQ(query.wait_for(std::chrono::milliseconds(100)), std::future_status::timeout);
+	resumeRefresh.set_value();
+	EXPECT_EQ(refresh.get(), eAAMPSTATUS_OK);
+	EXPECT_EQ(query.get(), FORMAT_SUBTITLE_TTML);
+	ASSERT_NE(subtitle->representation, nullptr);
+	EXPECT_EQ(subtitle->representation->GetMimeType(), "application/ttml+xml");
+
+	// A later download failure must release the mutex and preserve the usable format.
+	auto failedResponse = MakeSharedManifestDownloadResponsePtr();
+	failedResponse->mMPDStatus = eAAMPSTATUS_MANIFEST_DOWNLOAD_ERROR;
+	EXPECT_CALL(*g_mockAampMPDDownloader, GetManifest(_, _, _))
+		.WillOnce(Return(failedResponse));
+	EXPECT_EQ(stream->CallUpdateMPD(), eAAMPSTATUS_MANIFEST_DOWNLOAD_ERROR);
+	stream->GetStreamFormat(video, audio, aux, text);
+	EXPECT_EQ(text, FORMAT_SUBTITLE_TTML);
 }
 
 /**

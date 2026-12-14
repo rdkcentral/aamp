@@ -1241,6 +1241,7 @@ protected:
 	void SendMediaHeaders(void);
 
 	std::mutex mStreamLock;
+	std::mutex mManifestUpdateMutex;                 // Serializes manifest replacement/re-indexing with stream format queries.
 	std::atomic<bool> abortTsbReader;
 	std::mutex mTsbReaderAbortMutex;				/**< Protects the abortTsbReader update for TsbReaderSleep() */
 	std::condition_variable mTsbReaderAbortCond;	/**< Signaled by AbortTsbReader() */

@@ -152,6 +152,7 @@ StreamAbstractionAAMP_MPD::StreamAbstractionAAMP_MPD(class PrivateInstanceAAMP *
 	,mCommonKeyDuration(0), mEarlyAvailablePeriodIds(), thumbnailtrack(), indexedTileInfo()
 	,mMaxTracks(0)
 	,mStreamLock()
+	,mManifestUpdateMutex()
 	,mProfileCount(0)
 	,mIterPeriodIndex(0), mNumberOfPeriods(0)
 	,mSubtitleParser()
@@ -11475,6 +11476,7 @@ void StreamAbstractionAAMP_MPD::GetEarlyAvailablePeriods(std::vector<IPeriod*>& 
  */
 AAMPStatusType StreamAbstractionAAMP_MPD::UpdateMPD(bool init)
 {
+	std::lock_guard<std::mutex> lock(mManifestUpdateMutex);
 	AAMPStatusType ret = AAMPStatusType::eAAMPSTATUS_MANIFEST_DOWNLOAD_ERROR;
 
 	if(mIsLiveManifest)
@@ -12047,6 +12049,7 @@ void StreamAbstractionAAMP_MPD::GetStreamFormat(StreamOutputFormat &primaryOutpu
 			}
 		}
 	}
+	std::lock_guard<std::mutex> lock(mManifestUpdateMutex);
 	// primaryOutputFormat configures the video sink, so it follows the video slot
 	if(mMediaStreamContext[eMEDIATYPE_VIDEO] && mMediaStreamContext[eMEDIATYPE_VIDEO]->enabled )
 	{
