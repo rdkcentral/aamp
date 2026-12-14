@@ -28,6 +28,18 @@
 #include "AampUtils.h"
 #include "_base64.h"
 
+/**
+ * @brief Check whether a node is the root or any descendant of a cJSON tree
+ */
+static bool IsNodeInTree(const cJSON *root, const cJSON *node)
+{
+	bool found = false;
+	for (const cJSON *item = root; item && !found; item = item->next)
+	{
+		found = (item == node) || IsNodeInTree(item->child, node);
+	}
+	return found;
+}
 
 
 AampJsonObject::AampJsonObject() : mParent(NULL), mJsonObj()
@@ -395,15 +407,23 @@ bool AampJsonObject::add(const std::string& name, long value)
  */
 bool AampJsonObject::set(AampJsonObject *parent, cJSON *object)
 {
-	// Free the object this instance owns before adopting the borrowed one
-	if (!mParent && mJsonObj && mJsonObj != object)
+	bool res = true;
+	/**< object may belong to the tree owned here (e.g. obj.get("child", obj)); freeing it would leave a dangling pointer */
+	if (!mParent && mJsonObj && IsNodeInTree(mJsonObj, object))
 	{
-		cJSON_Delete(mJsonObj);
+		res = false;
 	}
-	this->mParent = parent;
-	this->mJsonObj = object;
-	/**< return true always to match the template */
-	return true;
+	else
+	{
+		// Free the object this instance owns before adopting the borrowed one
+		if (!mParent && mJsonObj)
+		{
+			cJSON_Delete(mJsonObj);
+		}
+		this->mParent = parent;
+		this->mJsonObj = object;
+	}
+	return res;
 }
 
 /**
