@@ -803,6 +803,7 @@ bool AAMPGstPlayer::SendHelper(AampMediaType mediaType, MediaSample&& sample, bo
 	}
 	if(firstBufferPushed)
 	{
+		AAMPLOG_INFO("First buffer pushed for media type: %d", mediaType);
 		this->aamp->profiler.ProfilePerformed(PROFILE_BUCKET_FIRST_BUFFER);
 	}
 	if(bPushBuffer)
