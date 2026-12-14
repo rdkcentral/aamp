@@ -363,6 +363,42 @@ TEST(_JsonObject, TestFailure)
 	EXPECT_EQ(obj.isObject(name), false);
 }
 
+// Reading a child into a separate object succeeds and leaves the parent intact
+TEST(_JsonObject, GetChildIntoSeparateObject)
+{
+	const std::string json = R"({"child":{"A":1},"name":"x"})";
+	AampJsonObject parent(json);
+	{
+		AampJsonObject child;
+		int ival = 0;
+		EXPECT_TRUE(parent.get("child", child));
+		EXPECT_TRUE(child.get("A", ival));
+		EXPECT_EQ(ival, 1);
+	}
+	EXPECT_STREQ(parent.print_UnFormatted().c_str(), json.c_str());
+}
+
+// An object cannot adopt a node from the tree it owns, as freeing that tree
+// would leave it pointing at freed memory. get() must fail and leave it unchanged.
+TEST(_JsonObject, GetChildIntoSelfFails)
+{
+	const std::string json = R"({"child":{"A":1}})";
+	AampJsonObject obj(json);
+	EXPECT_FALSE(obj.get("child", obj));
+	EXPECT_STREQ(obj.print_UnFormatted().c_str(), json.c_str());
+}
+
+// Same as above, where the node is reached through a borrowed child of the owner
+TEST(_JsonObject, GetNestedChildIntoOwnerFails)
+{
+	const std::string json = R"({"c":{"d":{"e":1}}})";
+	AampJsonObject root(json);
+	AampJsonObject c;
+	ASSERT_TRUE(root.get("c", c));
+	EXPECT_FALSE(c.get("d", root));
+	EXPECT_STREQ(root.print_UnFormatted().c_str(), json.c_str());
+}
+
 
 
 
