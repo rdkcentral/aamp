@@ -705,6 +705,28 @@ protected:
 	bool CheckEndOfStream(bool waitForAdBreakCatchup);
 
 	/**
+	 * @fn EosTracks
+	 * @brief Tracks whose end gates the end of a period: the active audio and video
+	 *        tracks. Subtitles never gate it.
+	 * @note  Callers on the collector thread only; the set is rebuilt there by StreamSelection()
+	 *
+	 * @return Snapshot of the tracks
+	 */
+	AampTrackSet EosTracks() const;
+
+	/**
+	 * @fn MarkTrackEos
+	 * @brief Mark a track at end of stream and wake its injector.
+	 *        The worker job is keyed on the track's own type so that it runs after
+	 *        that track's queued downloads.
+	 *
+	 * @param[in] mediaType - Track to mark; its context must exist
+	 * @param[in] viaWorker - true to run on the track's worker, false to run inline
+	 * @param[in] origin - Caller name, for the log
+	 */
+	void MarkTrackEos(AampMediaType mediaType, bool viaWorker, const char *origin);
+
+	/**
 	 * @fn DetectDiscontinuityAndFetchInit
 	 *
 	 * @param[in] periodChanged flag
