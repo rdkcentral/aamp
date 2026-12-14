@@ -28,6 +28,7 @@
 #include "MockGstUtils.h"
 #include <gst/gstplugin.h>
 #include <gst/gstpluginfeature.h>
+#include <future>
 
 
 using ::testing::NiceMock;
@@ -391,6 +392,22 @@ TEST_F(InterfacePlayerTests, GstStopTestTrue)
 	mPlayerContext->firstFrameCallbackIdleTaskPending = true;
 
 	mPlayerConfigParams->eosInjectionMode = GstEOS_INJECTION_MODE_STOP_ONLY;
+
+	mInterfaceGstPlayer->TearDownCallback([this](bool starting, int) {
+		if (starting)
+		{
+			EXPECT_TRUE(mInterfaceGstPlayer->mPauseInjector);
+			auto setupMutexAvailable = std::async(std::launch::async, [this]() {
+				if (!mInterfaceGstPlayer->mSourceSetupMutex.try_lock())
+				{
+					return false;
+				}
+				mInterfaceGstPlayer->mSourceSetupMutex.unlock();
+				return true;
+			});
+			EXPECT_TRUE(setupMutexAvailable.get());
+		}
+	});
 
 	//Expect_Calls
 	EXPECT_CALL(*g_mockGStreamer, gst_bus_remove_watch(mPlayerContext->bus)).Times(2);
@@ -821,8 +838,15 @@ TEST_F(InterfacePlayerTests, InitializeSourceForPlayer_Audio_CapsNull)
 
 	EXPECT_CALL(*g_mockGstUtils, GetCaps(_)).WillOnce(Return(nullptr));
 
+	auto waiter = std::async(std::launch::async, [&]() {
+		return mInterfaceGstPlayer->WaitForSourceSetup(mediaType);
+	});
+	EXPECT_EQ(waiter.wait_for(std::chrono::milliseconds(20)), std::future_status::timeout);
+
 	mInterfaceGstPlayer->InitializeSourceForPlayer(playerInstance, source, mediaType);
 
+	EXPECT_EQ(waiter.wait_for(std::chrono::milliseconds(80)), std::future_status::ready);
+	EXPECT_TRUE(waiter.get());
 	EXPECT_TRUE(stream->sourceConfigured);
 
 	delete g_mockGstUtils;
@@ -1325,21 +1349,34 @@ TEST_F(InterfacePlayerTests, WaitForSourceSetup_Success)
 	gst_media_stream* stream = &mPlayerContext->stream[mediaType];
 	stream->sourceConfigured = false;
 
+	std::chrono::steady_clock::time_point published;
 	std::thread setupThread([&]() {
-		std::this_thread::sleep_for(std::chrono::milliseconds(200));
+		std::this_thread::sleep_for(std::chrono::milliseconds(20));
 		{
 			std::lock_guard<std::mutex> lock(mInterfaceGstPlayer->mSourceSetupMutex);
+			published = std::chrono::steady_clock::now();
 			stream->sourceConfigured = true;
 		}
 		mInterfaceGstPlayer->mSourceSetupCV.notify_all();
 	});
 
 	bool result = mInterfaceGstPlayer->WaitForSourceSetup(mediaType);
+	auto returned = std::chrono::steady_clock::now();
+	setupThread.join();
 
 	EXPECT_TRUE(result);
 	EXPECT_TRUE(stream->sourceConfigured);
+	EXPECT_LT(returned - published, std::chrono::milliseconds(80));
+}
 
-	setupThread.join();
+TEST_F(InterfacePlayerTests, WaitForSourceSetup_AlreadyConfigured)
+{
+	mPlayerContext->stream[eGST_MEDIATYPE_VIDEO].sourceConfigured = true;
+	auto start = std::chrono::steady_clock::now();
+
+	EXPECT_TRUE(mInterfaceGstPlayer->WaitForSourceSetup(eGST_MEDIATYPE_VIDEO));
+
+	EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::milliseconds(80));
 }
 
 TEST_F(InterfacePlayerTests, WaitForSourceSetup_Timeout)
@@ -1348,10 +1385,25 @@ TEST_F(InterfacePlayerTests, WaitForSourceSetup_Timeout)
 	gst_media_stream* stream = &mPlayerContext->stream[mediaType];
 	stream->sourceConfigured = false;
 
+	std::atomic<bool> finished(false);
+	std::thread notifier([&]() {
+		while (!finished)
+		{
+			mInterfaceGstPlayer->mSourceSetupCV.notify_all();
+			std::this_thread::sleep_for(std::chrono::milliseconds(5));
+		}
+	});
+
+	auto start = std::chrono::steady_clock::now();
 	bool result = mInterfaceGstPlayer->WaitForSourceSetup(mediaType);
+	auto elapsed = std::chrono::steady_clock::now() - start;
+	finished = true;
+	notifier.join();
 
 	EXPECT_FALSE(result);
 	EXPECT_FALSE(stream->sourceConfigured);
+	EXPECT_GE(elapsed, std::chrono::milliseconds(1000));
+	EXPECT_LT(elapsed, std::chrono::milliseconds(1500));
 }
 
 TEST_F(InterfacePlayerTests, WaitForSourceSetup_PauseInjector)
@@ -1367,6 +1419,65 @@ TEST_F(InterfacePlayerTests, WaitForSourceSetup_PauseInjector)
 	EXPECT_FALSE(stream->sourceConfigured);
 }
 
+TEST_F(InterfacePlayerTests, WaitForSourceSetup_CancellationTakesPrecedence)
+{
+	mPlayerContext->stream[eGST_MEDIATYPE_VIDEO].sourceConfigured = true;
+	mInterfaceGstPlayer->PauseInjector();
+
+	EXPECT_FALSE(mInterfaceGstPlayer->WaitForSourceSetup(eGST_MEDIATYPE_VIDEO));
+}
+
+TEST_F(InterfacePlayerTests, WaitForSourceSetup_PauseWakesAllStreams)
+{
+	auto video = std::async(std::launch::async, [&]() {
+		return mInterfaceGstPlayer->WaitForSourceSetup(eGST_MEDIATYPE_VIDEO);
+	});
+	auto audio = std::async(std::launch::async, [&]() {
+		return mInterfaceGstPlayer->WaitForSourceSetup(eGST_MEDIATYPE_AUDIO);
+	});
+	std::this_thread::sleep_for(std::chrono::milliseconds(20));
+	EXPECT_EQ(video.wait_for(std::chrono::milliseconds(0)), std::future_status::timeout);
+	EXPECT_EQ(audio.wait_for(std::chrono::milliseconds(0)), std::future_status::timeout);
+
+	mInterfaceGstPlayer->PauseInjector();
+
+	EXPECT_EQ(video.wait_for(std::chrono::milliseconds(80)), std::future_status::ready);
+	EXPECT_EQ(audio.wait_for(std::chrono::milliseconds(80)), std::future_status::ready);
+	EXPECT_FALSE(video.get());
+	EXPECT_FALSE(audio.get());
+}
+
+TEST_F(InterfacePlayerTests, WaitForSourceSetup_OtherStreamNotificationDoesNotReleaseWaiter)
+{
+	auto video = std::async(std::launch::async, [&]() {
+		return mInterfaceGstPlayer->WaitForSourceSetup(eGST_MEDIATYPE_VIDEO);
+	});
+	{
+		std::lock_guard<std::mutex> lock(mInterfaceGstPlayer->mSourceSetupMutex);
+		mPlayerContext->stream[eGST_MEDIATYPE_AUDIO].sourceConfigured = true;
+	}
+	mInterfaceGstPlayer->mSourceSetupCV.notify_all();
+	EXPECT_EQ(video.wait_for(std::chrono::milliseconds(20)), std::future_status::timeout);
+
+	mInterfaceGstPlayer->PauseInjector();
+	EXPECT_FALSE(video.get());
+}
+
+TEST_F(InterfacePlayerTests, WaitForSourceSetup_ResumeAllowsNextSetup)
+{
+	mInterfaceGstPlayer->PauseInjector();
+	EXPECT_FALSE(mInterfaceGstPlayer->WaitForSourceSetup(eGST_MEDIATYPE_VIDEO));
+
+	mInterfaceGstPlayer->ResumeInjector();
+	{
+		std::lock_guard<std::mutex> lock(mInterfaceGstPlayer->mSourceSetupMutex);
+		mPlayerContext->stream[eGST_MEDIATYPE_VIDEO].sourceConfigured = true;
+	}
+	mInterfaceGstPlayer->mSourceSetupCV.notify_all();
+
+	EXPECT_TRUE(mInterfaceGstPlayer->WaitForSourceSetup(eGST_MEDIATYPE_VIDEO));
+}
+
 TEST_F(InterfacePlayerTests, ForwardBuffersToAuxPipeline_WaitForSourceSetupFailed)
 {
 	GstBuffer buffer = {};
@@ -1379,6 +1490,19 @@ TEST_F(InterfacePlayerTests, ForwardBuffersToAuxPipeline_WaitForSourceSetupFaile
 
     // Run the method
     mInterfacePrivatePlayer->ForwardBuffersToAuxPipeline(&buffer, true, mInterfaceGstPlayer);
+}
+
+TEST_F(InterfacePlayerTests, ForwardBuffersToAuxPipeline_CancelledAfterPauseSnapshot)
+{
+	GstBuffer buffer = {};
+	gst_media_stream* stream = &mPlayerContext->stream[eGST_MEDIATYPE_AUX_AUDIO];
+	stream->format = GST_FORMAT_ISO_BMFF;
+	mInterfaceGstPlayer->PauseInjector();
+
+	EXPECT_CALL(*g_mockGStreamer, gst_buffer_copy_into(_, _, _, _, _)).Times(0);
+	EXPECT_CALL(*g_mockGStreamer, gst_app_src_push_buffer(_, _)).Times(0);
+
+	mInterfacePrivatePlayer->ForwardBuffersToAuxPipeline(&buffer, false, mInterfaceGstPlayer);
 }
 
 TEST_F(InterfacePlayerTests, ForwardBuffersToAuxPipeline_PushBufferFailed)

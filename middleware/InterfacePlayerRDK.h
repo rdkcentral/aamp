@@ -301,10 +301,10 @@ class InterfacePlayerRDK
         	std::function<void(const unsigned char *, int, int, int)> gstCbExportYUVFrame;
         	pthread_mutex_t mProtectionLock;
         	bool mFirstFrameRequired;
-        	bool mPauseInjector;
+		std::atomic<bool> mPauseInjector;
         	bool mResumeInjector;
         	bool PipelineSetToReady;				/**< To indicate the pipeline is set to ready forcefully */
-        	std::mutex mSourceSetupMutex;			/**< Protects the source setup state>*/
+		std::mutex mSourceSetupMutex;			/**< Coordinates readiness/cancellation updates with the setup wait predicate */
         	std::condition_variable mSourceSetupCV; /**< Conditional Variable to notify changes in the source setup status>*/
         	/**
         	 * @brief Creates a GStreamer pipeline.
