@@ -69,6 +69,23 @@ void RialtoMediaKeySystem::MediaKeysClient::onLicenseRequest(
 
 void RialtoMediaKeySystem::MediaKeysClient::onLicenseRenewal(
 	int32_t keySessionId,
+	const std::vector<unsigned char>& licenseRenewalMessage,
+	const std::string& /*url*/)
+{
+	onLicenseRenewal(keySessionId, licenseRenewalMessage);
+}
+
+void RialtoMediaKeySystem::MediaKeysClient::onLicenseRelease(
+	int32_t keySessionId,
+	const std::vector<unsigned char>& licenseReleaseMessage,
+	const std::string& /*url*/)
+{
+	AAMPLOG_INFO("RialtoMediaKeySystem::MediaKeysClient: onLicenseRelease session=%d size=%zu (not used)",
+	            keySessionId, licenseReleaseMessage.size());
+}
+
+void RialtoMediaKeySystem::MediaKeysClient::onLicenseRenewal(
+	int32_t keySessionId,
 	const std::vector<unsigned char>& licenseRenewalMessage)
 {
 	AAMPLOG_INFO("RialtoMediaKeySystem::MediaKeysClient: onLicenseRenewal session=%d size=%zu",
