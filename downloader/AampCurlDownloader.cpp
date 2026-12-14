@@ -152,7 +152,7 @@ AampCurlDownloader::~AampCurlDownloader()
 
 bool AampCurlDownloader::IsDownloadActive()
 {
-	return mDownloadActive;
+	return mDownloadActive.load();
 }
 
 int AampCurlDownloader::Download(const std::string &urlStr, std::shared_ptr<DownloadResponse> dnldData )
@@ -166,112 +166,133 @@ int AampCurlDownloader::Download(const std::string &urlStr, std::shared_ptr<Down
 	}
 	else if(mCurl)
 	{
-		if(!mDownloadActive)
 		{
+			std::lock_guard<std::mutex> lock(mCurlMutex);
+			if(mDownloadInProgress)
 			{
-				std::lock_guard<std::mutex> lock(mCurlMutex);
-				mDownloadActive = true;
-				mDownloadResponse = dnldData;
-				mDownloadResponse->sEffectiveUrl = urlStr;
-				CURL_EASY_SETOPT_STRING(mCurl, CURLOPT_URL, urlStr.c_str());
+				AAMPLOG_ERR("Already download in progress.Ignore new request for download %s",urlStr.c_str());
+				return httpRetVal;
 			}
-			bool loopAgain = false;
-			do{
-				mDownloadStartTime = mDownloadUpdatedTime = NOW_STEADY_TS_MS;
-				if( mDnldCfg && mDnldCfg->bCurlThroughput )
-				{
-					AAMPLOG_MIL( "curl-begin type=%d", eMEDIATYPE_MANIFEST);
-				}
-				httpRetVal = curl_easy_perform(mCurl);
-				loopAgain = false;
-				numDownloadAttempts++;
-				if(httpRetVal == CURLE_OK)
-				{
-					if( memcmp(urlStr.c_str(), "file:", 5) == 0 )
-					{ // file uri scheme
-						// libCurl does not provide CURLINFO_RESPONSE_CODE for 'file:' protocol.
-						// Handle CURL_OK to http_code mapping here, other values handled below (see http_code = res).
-						httpRetVal = mDownloadResponse->iHttpRetValue = 200;
-					}
-					else
-					{
-						httpRetVal = mDownloadResponse->iHttpRetValue = (int)aamp_CurlEasyGetinfoLong( mCurl, CURLINFO_RESPONSE_CODE );
-					}
+			if(mDownloadCancelRequested)
+			{
+				mDownloadCancelRequested = false;
+				dnldData->iHttpRetValue = CURLE_ABORTED_BY_CALLBACK;
+				return CURLE_ABORTED_BY_CALLBACK;
+			}
+			mDownloadInProgress = true;
+			mDownloadActive = true;
+			mDownloadResponse = dnldData;
+			mDownloadResponse->sEffectiveUrl = urlStr;
+			CURL_EASY_SETOPT_STRING(mCurl, CURLOPT_URL, urlStr.c_str());
+		}
 
-					numRetriesAllowed = mDnldCfg?mDnldCfg->iDownloadRetryCount:0;
-					if(mDownloadResponse->iHttpRetValue == 408 && numRetriesAllowed == 0)
-					{
-						numRetriesAllowed++;
-					}
-					else if (mDownloadResponse->iHttpRetValue == 502 &&  mDnldCfg && mDnldCfg->iDownload502RetryCount)
-					{
-						numRetriesAllowed = mDnldCfg->iDownload502RetryCount;
-					}
-					AAMPLOG_INFO("Download Status Ret:%d %s", mDownloadResponse->iHttpRetValue, urlStr.c_str());
-					if ( numDownloadAttempts <= numRetriesAllowed )
-					{
-						//make http 408 retry-worthy as well
-						if(mDownloadResponse->iHttpRetValue == 408 ||
-								(mDownloadResponse->iHttpRetValue != 200 &&
-								mDownloadResponse->iHttpRetValue != 204 &&
-								mDownloadResponse->iHttpRetValue != 206 &&
-								mDownloadResponse->iHttpRetValue >= 500 ))
-						{
-							AAMPLOG_WARN("Download failed due to Server error http-%d numDownloadAttempts %d numRetriesAllowed %d",mDownloadResponse->iHttpRetValue,numDownloadAttempts,numRetriesAllowed);
-							int retryDelayMs = (mDownloadResponse->iHttpRetValue == 502) ? MIN_DELAY_BETWEEN_MANIFEST_UPDATE_FOR_502_MS : mDnldCfg->iDownloadRetryWaitMs;
-							std::this_thread::sleep_for(std::chrono::milliseconds(retryDelayMs));
-							loopAgain = true; //retry on manifest download failure
-							// In the unlikely event that we get http failure status and also a http body then the
-							// body will have got downloaded. We are not interested in it so clear the data.
-							this->mDownloadResponse->mDownloadData.clear();
-							mWriteCallbackBufferSize = 0;
-						}
-					}
+		bool loopAgain = false;
+		do
+		{
+			if(!mDownloadActive || mDownloadCancelRequested)
+			{
+				httpRetVal = CURLE_ABORTED_BY_CALLBACK;
+				break;
+			}
+			mDownloadStartTime = mDownloadUpdatedTime = NOW_STEADY_TS_MS;
+			if( mDnldCfg && mDnldCfg->bCurlThroughput )
+			{
+				AAMPLOG_MIL( "curl-begin type=%d", eMEDIATYPE_MANIFEST);
+			}
+			httpRetVal = curl_easy_perform(mCurl);
+			loopAgain = false;
+			numDownloadAttempts++;
+			if(httpRetVal == CURLE_OK)
+			{
+				if( memcmp(urlStr.c_str(), "file:", 5) == 0 )
+				{ // file uri scheme
+					// libCurl does not provide CURLINFO_RESPONSE_CODE for 'file:' protocol.
+					// Handle CURL_OK to http_code mapping here, other values handled below (see http_code = res).
+					httpRetVal = mDownloadResponse->iHttpRetValue = 200;
 				}
 				else
 				{
-					if(numDownloadAttempts <= numRetriesAllowed)
-					{ //Attempt retry for partial downloads, which have a higher chance to succeed
-						if (httpRetVal == CURLE_COULDNT_CONNECT || IsCurlTimeoutFailure (httpRetVal) || httpRetVal == CURLE_SEND_ERROR || httpRetVal == CURLE_COULDNT_RESOLVE_HOST || httpRetVal == CURLE_RECV_ERROR)
+					httpRetVal = mDownloadResponse->iHttpRetValue = (int)aamp_CurlEasyGetinfoLong( mCurl, CURLINFO_RESPONSE_CODE );
+				}
+
+				numRetriesAllowed = mDnldCfg?mDnldCfg->iDownloadRetryCount:0;
+				if(mDownloadResponse->iHttpRetValue == 408 && numRetriesAllowed == 0)
+				{
+					numRetriesAllowed++;
+				}
+				else if (mDownloadResponse->iHttpRetValue == 502 &&  mDnldCfg && mDnldCfg->iDownload502RetryCount)
+				{
+					numRetriesAllowed = mDnldCfg->iDownload502RetryCount;
+				}
+				AAMPLOG_INFO("Download Status Ret:%d %s", mDownloadResponse->iHttpRetValue, urlStr.c_str());
+				if ( numDownloadAttempts <= numRetriesAllowed )
+				{
+					//make http 408 retry-worthy as well
+					if(mDownloadResponse->iHttpRetValue == 408 ||
+							(mDownloadResponse->iHttpRetValue != 200 &&
+							mDownloadResponse->iHttpRetValue != 204 &&
+							mDownloadResponse->iHttpRetValue != 206 &&
+							mDownloadResponse->iHttpRetValue >= 500 ))
+					{
+						AAMPLOG_WARN("Download failed due to Server error http-%d numDownloadAttempts %d numRetriesAllowed %d",mDownloadResponse->iHttpRetValue,numDownloadAttempts,numRetriesAllowed);
+						int retryDelayMs = (mDownloadResponse->iHttpRetValue == 502) ? MIN_DELAY_BETWEEN_MANIFEST_UPDATE_FOR_502_MS : mDnldCfg->iDownloadRetryWaitMs;
+						std::unique_lock<std::mutex> retryLock(mCurlMutex);
+						mDownloadCancelCondVar.wait_for(retryLock, std::chrono::milliseconds(retryDelayMs), [this]()
 						{
-							AAMPLOG_WARN("Download failed due to curl error %d numDownloadAttempts %d numRetriesAllowed %d", httpRetVal, numDownloadAttempts, numRetriesAllowed);
-							loopAgain = true;
-						}
+							return mDownloadCancelRequested.load();
+						});
+						loopAgain = true; //retry on manifest download failure
+						// In the unlikely event that we get http failure status and also a http body then the
+						// body will have got downloaded. We are not interested in it so clear the data.
+						this->mDownloadResponse->mDownloadData.clear();
+						mWriteCallbackBufferSize = 0;
 					}
 				}
-			}while(loopAgain);
+			}
+			else
+			{
+				if(numDownloadAttempts <= numRetriesAllowed)
+				{ //Attempt retry for partial downloads, which have a higher chance to succeed
+					if (httpRetVal == CURLE_COULDNT_CONNECT || IsCurlTimeoutFailure (httpRetVal) || httpRetVal == CURLE_SEND_ERROR || httpRetVal == CURLE_COULDNT_RESOLVE_HOST || httpRetVal == CURLE_RECV_ERROR)
+					{
+						AAMPLOG_WARN("Download failed due to curl error %d numDownloadAttempts %d numRetriesAllowed %d", httpRetVal, numDownloadAttempts, numRetriesAllowed);
+						loopAgain = true;
+					}
+				}
+			}
+		} while(loopAgain && mDownloadActive && !mDownloadCancelRequested);
 
-			/*
-			 * Assigning curl error to http_code, for sending the error code as
-			 * part of error event if required
-			 * We can distinguish curl error and http error based on value
-			 * curl errors are below 100 and http error starts from 100
-			 */
-			if( httpRetVal == CURLE_FILE_COULDNT_READ_FILE )
-			{
-				mDownloadResponse->iHttpRetValue = httpRetVal = 404; // translate file not found to URL not found
-			}
-			else if(mDownloadResponse->mAbortReason == eCURL_ABORT_REASON_LOW_BANDWIDTH_TIMEDOUT)
-			{ // Timed out wrt configured low bandwidth timeout.
-				mDownloadResponse->iHttpRetValue = httpRetVal = CURLE_OPERATION_TIMEDOUT;
-			}
-			// update the download response metrics for success and failure case 
-			// and for last attempt only (if retries enabled)
-			updateResponseParams();
-			mDownloadActive = false;
-			mDownloadResponse->iHttpRetValue = httpRetVal;		
-			if( mDnldCfg && mDnldCfg->bCurlThroughput )
-			{
-				AAMPLOG_MIL( "curl-end type=%d appConnect=%f redirect=%f error=%d",
-					   eMEDIATYPE_MANIFEST,
-					   mDownloadResponse->downloadCompleteMetrics.appConnect,
-					   mDownloadResponse->downloadCompleteMetrics.redirect,
-					   mDownloadResponse->iHttpRetValue );
-			}
-		}
-		else
+		/*
+		 * Assigning curl error to http_code, for sending the error code as
+		 * part of error event if required
+		 * We can distinguish curl error and http error based on value
+		 * curl errors are below 100 and http error starts from 100
+		 */
+		if( httpRetVal == CURLE_FILE_COULDNT_READ_FILE )
 		{
-			AAMPLOG_ERR("Already download in progress.Ignore new request for download %s",urlStr.c_str());
+			mDownloadResponse->iHttpRetValue = httpRetVal = 404; // translate file not found to URL not found
+		}
+		else if(mDownloadResponse->mAbortReason == eCURL_ABORT_REASON_LOW_BANDWIDTH_TIMEDOUT)
+		{ // Timed out wrt configured low bandwidth timeout.
+			mDownloadResponse->iHttpRetValue = httpRetVal = CURLE_OPERATION_TIMEDOUT;
+		}
+		// update the download response metrics for success and failure case
+		// and for last attempt only (if retries enabled)
+		updateResponseParams();
+		mDownloadResponse->iHttpRetValue = httpRetVal;
+		if( mDnldCfg && mDnldCfg->bCurlThroughput )
+		{
+			AAMPLOG_MIL( "curl-end type=%d appConnect=%f redirect=%f error=%d",
+				   eMEDIATYPE_MANIFEST,
+				   mDownloadResponse->downloadCompleteMetrics.appConnect,
+				   mDownloadResponse->downloadCompleteMetrics.redirect,
+				   mDownloadResponse->iHttpRetValue );
+		}
+		{
+			std::lock_guard<std::mutex> lock(mCurlMutex);
+			mDownloadActive = false;
+			mDownloadInProgress = false;
+			mDownloadCancelRequested = false;
 		}
 	}
 	else
@@ -365,14 +386,17 @@ void AampCurlDownloader::Initialize(std::shared_ptr<DownloadConfig> dnldCfg)
 		mCurl =	mDnldCfg->pCurl;
 	}
 	updateCurlParams();
+	mDownloadActive = false;
+	mDownloadCancelRequested = false;
+	mDownloadInProgress = false;
 
 }
 
 
 void AampCurlDownloader::Release()
 {
+	CancelDownload();
 	std::lock_guard<std::mutex> lock(mCurlMutex);
-	mDownloadActive = false;
 	mDownloadUpdatedTime = 0 ;
 	mDownloadStartTime =  0;
 	mWriteCallbackBufferSize = 0;
@@ -381,6 +405,14 @@ void AampCurlDownloader::Release()
 		curl_slist_free_all(mHeaders);
 		mHeaders = NULL;
 	}
+}
+
+void AampCurlDownloader::CancelDownload()
+{
+	std::lock_guard<std::mutex> lock(mCurlMutex);
+	mDownloadCancelRequested = true;
+	mDownloadActive = false;
+	mDownloadCancelCondVar.notify_all();
 }
 
 
@@ -585,7 +617,7 @@ int AampCurlDownloader::progress_callback(
 	if (!mDownloadActive)
 	{
 		rc = 1; // trigger curl to abort early and return CURLE_ABORTED_BY_CALLBACK
-		AAMPLOG_WARN("Abort download... Release called");
+		AAMPLOG_WARN("Abort download... cancellation requested");
 	}
 	else
 	{

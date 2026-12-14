@@ -98,6 +98,12 @@ void AampCurlDownloader::Release()
 {
 }
 
+void AampCurlDownloader::CancelDownload()
+{
+	mDownloadActive = false;
+	mDownloadCancelRequested = true;
+}
+
 
 void AampCurlDownloader::Clear()
 {
