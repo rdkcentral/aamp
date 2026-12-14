@@ -35,7 +35,7 @@ AampConfig *gpGlobalConfig=NULL;
 TEST(_JsonObject, AampJsonObject_Test)
 {
 	const char *json = R"({"strarray":["de","en","es"],"string":"apple","int":123,"obj":{"A":65,"B":66},"raw":"chunky","double":4.2,"objarray":[{"idx":0},{"idx":1},{"idx":2}]})";
-
+	
 	AampJsonObject *obj = new AampJsonObject(json);
 	bool rc;
 	std::vector<std::string> list;
@@ -122,7 +122,7 @@ static void CustomArrayRead(cJSON *customArray)
 
 TEST(_JsonObject, CustomTest)
 {
-const std::string custom =
+const std::string custom = 
 R"(
 {
   "info":100,
@@ -224,12 +224,12 @@ TEST(_JsonObject, AddString)
 	EXPECT_EQ(obj.get(name, results, AampJsonObject::ENCODING_BASE64_URL), true);
 	std::string printStr = obj.print_UnFormatted();
 	EXPECT_STREQ(printStr.c_str(), expectedResult.c_str());
-
+	
 	//Test failures
 	EXPECT_EQ(obj.get(name, results, AampJsonObject::ENCODING(-1)), false);
 	EXPECT_EQ(obj.isArray(name), false);
 	EXPECT_EQ(obj.isNumber(name), false);
-	EXPECT_EQ(obj.isObject(name), false);
+	EXPECT_EQ(obj.isObject(name), false);	
 }
 
 
@@ -240,7 +240,7 @@ TEST(_JsonObject, AddJsonVector)
 	std::string expectedResult =  R"({"name":"value","objects":[{"name0":"value0"},{"name1":"value1"},{"name2":"value2"},{"name3":"value3"},{"name4":"value4"}]})";
 	AampJsonObject obj(nameString);
 	std::vector<AampJsonObject*> valueJsonObjects;
-
+	
 	for(int i=0; i< 5; i++)
 	{
 		std::string nameString = R"({"nameX": "valueY"})";
@@ -324,7 +324,7 @@ TEST(_JsonObject, AddFloat)
 TEST(_JsonObject, AddNumericTypes)
 {
 	AampJsonObject obj;
-
+	
 	obj.add("nameBool", true);
 	obj.add("nameInt", 100);
 
@@ -333,10 +333,10 @@ TEST(_JsonObject, AddNumericTypes)
 	EXPECT_EQ( ival, 100);
 	std::string printStr = obj.print_UnFormatted();
 	printf("%s\n", printStr.c_str());
-
+	
 	double testDouble = std::numeric_limits<double>::max();
 	obj.add("nameDouble", testDouble);
-
+	
 	long testLong = std::numeric_limits<long>::max();
 	obj.add("nameLong", testLong);
 
@@ -353,7 +353,7 @@ TEST(_JsonObject, TestFailure)
 	EXPECT_EQ(obj.get(name, results, AampJsonObject::ENCODING_BASE64), false);
 	EXPECT_EQ(obj.get(name, results, AampJsonObject::ENCODING_BASE64_URL), false);
 	EXPECT_EQ(obj.get(name, results, AampJsonObject::ENCODING(-1)), false);
-
+	
 	obj.print();
 	std::vector<uint8_t> data;
 	obj.print(data);
