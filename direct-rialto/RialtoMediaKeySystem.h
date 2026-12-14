@@ -139,7 +139,12 @@ private:
 		// which of them IMediaKeysClient declares depends on the Rialto version
 		// (2-argument renewal up to v1.2.0, 3-argument renewal and release from
 		// v1.1.0/v1.2.0, 2-argument renewal removed by RDKEMW-30001). Without
-		// 'override' this class builds against all of them.
+		// 'override' this class builds against all of them, so clang's
+		// -Winconsistent-missing-override is silenced for these declarations.
+#if defined(__clang__)
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Winconsistent-missing-override"
+#endif
 		void onLicenseRenewal(int32_t keySessionId,
 		                      const std::vector<unsigned char>& licenseRenewalMessage,
 		                      const std::string& url);
@@ -150,6 +155,9 @@ private:
 		void onLicenseRelease(int32_t keySessionId,
 		                      const std::vector<unsigned char>& licenseReleaseMessage,
 		                      const std::string& url);
+#if defined(__clang__)
+#pragma clang diagnostic pop
+#endif
 
 		void onKeyStatusesChanged(int32_t keySessionId,
 		                          const firebolt::rialto::KeyStatusVector& keyStatuses) override;

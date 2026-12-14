@@ -21,7 +21,6 @@
 
 include_directories(${AAMP_ROOT} 
                     ${AAMP_ROOT}/direct-rialto
-                    ${AAMP_ROOT}/.libs/include/rialto
                     ${AAMP_ROOT}/drm 
                     ${AAMP_ROOT}/drm/helper 
                     ${AAMP_ROOT}/downloader 
@@ -40,6 +39,9 @@ include_directories(${LIBDASH_INCLUDE_DIRS})
 include_directories(${LIBCJSON_INCLUDE_DIRS})
 include_directories(${LibXml2_INCLUDE_DIRS})
 include_directories(SYSTEM ${UTESTS_ROOT}/mocks)
+# Third-party Rialto headers (copied verbatim by scripts/install_rialto.sh) are
+# SYSTEM so their warnings (e.g. -Winconsistent-missing-override) are suppressed.
+include_directories(SYSTEM ${AAMP_ROOT}/.libs/include/rialto)
 
 # Middleware headers - use external middleware-player-interface via pkg-config
 # These variables are set in parent test/utests/CMakeLists.txt
