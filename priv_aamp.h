@@ -1184,6 +1184,7 @@ public:
 	VideoZoomMode zoom_mode;
 	std::atomic<bool> video_muted; /**< true if video plane is logically muted */
 	std::atomic<bool> subtitles_muted; /**< true if subtitle plane is logically muted */
+	std::atomic<bool> mSubtitlesMutedForAd{false}; /**< true while the playhead is in a stitched VOD ad, so content subtitles are hidden */
 	int audio_volume;
 	std::vector<std::string> subscribedTags;
 	std::vector<TimedMetadata> timedMetadata;
@@ -4515,6 +4516,17 @@ private:
 	 *   @return void
 	 */
 	void SetSubtitleMuteInternal(bool muted);
+
+	/**
+	 *   @fn UpdateSubtitleMuteForAd
+	 *   @brief Hide subtitles while a stitched VOD ad plays, restoring the app's mute state afterwards.
+	 *          Ad periods carry no subtitles, but cues of a content text segment that straddles the
+	 *          ad splice would otherwise display against the ad.
+	 *
+	 *   @param[in] inAd - true if the playhead is inside a stitched ad
+	 *   @return void
+	 */
+	void UpdateSubtitleMuteForAd(bool inAd);
 
 	/**
 	 *   @fn SetCCStatusInternal
