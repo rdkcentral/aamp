@@ -82,6 +82,7 @@ class CurlStoreTests : public ::testing::Test
 {
 protected:
     PrivateInstanceAAMP *mAamp{nullptr};
+    bool mCurlSlotsInit{false};
 
     // Stable fake addresses — non-null sentinels, never dereferenced by mock
     CURLSH *const kFakeShHandle   = reinterpret_cast<CURLSH *>(0x5001);
@@ -135,8 +136,30 @@ protected:
             .WillByDefault(Return(false));
     }
 
+    // The fake PrivateInstanceAAMP does not initialise curl[]/curlhost[];
+    // required by tests that drive CurlStore::CurlInit / CurlTerm directly.
+    void InitCurlSlots(const std::string &hostname)
+    {
+        mAamp->mOrigManifestUrl.hostname = hostname;
+        mAamp->mOrigManifestUrl.isRemotehost = true;
+        for (int i = 0; i < eCURLINSTANCE_MAX; i++)
+        {
+            mAamp->curl[i] = nullptr;
+            mAamp->curlhost[i] = new eCurlHostMapStruct();
+        }
+        mCurlSlotsInit = true;
+    }
+
     void TearDown() override
     {
+        if (mCurlSlotsInit)
+        {
+            for (int i = 0; i < eCURLINSTANCE_MAX; i++)
+            {
+                delete mAamp->curlhost[i];
+                mAamp->curlhost[i] = nullptr;
+            }
+        }
         delete mAamp;
         mAamp = nullptr;
         g_mockAampConfig.reset();
@@ -579,4 +602,51 @@ TEST_F(CurlStoreTests, RecycledHandle_CurlOptShareReapplied)
 
     // Restore balance.
     ReturnHandleForHost(hostname, recycled);
+}
+
+// ---------------------------------------------------------------------------
+// T9: CurlInit called again without an intervening CurlTerm (audio-track
+// retune keeps the stream abstraction alive and calls CurlInit again) must
+// keep the handles the instance already holds.
+//
+// Regression: GetFromCurlStoreBulk overwrote aamp->curl[i] with the (empty)
+// store slot, i.e. nullptr, so CurlInit created replacement handles and the
+// originals were never cleaned up or returned to the store (leak).
+// ---------------------------------------------------------------------------
+TEST_F(CurlStoreTests, CurlInit_ReinitWithoutTerm_KeepsExistingHandles)
+{
+    const std::string hostname = "t9-host.example.com";
+    const unsigned int kCount = 4;
+    CURL *const kHandles[kCount] = {
+        reinterpret_cast<CURL *>(0xE001), reinterpret_cast<CURL *>(0xE002),
+        reinterpret_cast<CURL *>(0xE003), reinterpret_cast<CURL *>(0xE004)};
+
+    InitCurlSlots(hostname);
+
+    // Exactly one easy handle per slot: a second round of creation is the leak.
+    EXPECT_CALL(*g_mockCurl, curl_easy_init())
+        .WillOnce(Return(kHandles[0]))
+        .WillOnce(Return(kHandles[1]))
+        .WillOnce(Return(kHandles[2]))
+        .WillOnce(Return(kHandles[3]));
+
+    CurlStore &store = CurlStore::GetCurlStoreInstance(mAamp);
+    store.CurlInit(mAamp, eCURLINSTANCE_VIDEO, kCount, "");
+    for (unsigned int i = 0; i < kCount; i++)
+    {
+        ASSERT_EQ(mAamp->curl[i], kHandles[i]);
+    }
+
+    // Retune path: CurlInit again, no CurlTerm in between.
+    store.CurlInit(mAamp, eCURLINSTANCE_VIDEO, kCount, "");
+    for (unsigned int i = 0; i < kCount; i++)
+    {
+        EXPECT_EQ(mAamp->curl[i], kHandles[i]);
+    }
+
+    // Both CurlInit calls took a user reference but the handles are returned
+    // once; a second CurlTerm (no handles left to store) balances the count so
+    // the process-lifetime singleton is left evictable for other tests.
+    store.CurlTerm(mAamp, eCURLINSTANCE_VIDEO, kCount, false);
+    store.CurlTerm(mAamp, eCURLINSTANCE_VIDEO, kCount, false);
 }
