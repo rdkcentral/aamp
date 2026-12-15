@@ -866,7 +866,7 @@ void IsoBmffProcessor::checkForPTSAfterDiscontinuity(uint64_t vpts,uint64_t apts
 	else
 	{
 		uint64_t diff = (vpts >= apts) ? (vpts - apts) : (apts - vpts);
-		if ((diff > 0) && (std::llabs(static_cast<int64_t>(diff)) > (0.1 * currTimeScale)))
+		if ((diff > 0) && (std::llabs(static_cast<int64_t>(diff)) > (MAX_PERIOD_START_AV_DELTA_SECS  * currTimeScale)))
 		{
 			// Some adjustment needed
     		if (vpts > apts)
