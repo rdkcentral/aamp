@@ -30,7 +30,7 @@
 #define FLOATING_POINT_EPSILON 0.1 // workaround for floating point math precision issues
 #define DEFAULT_DURATION 0.0f
 // Largest source PTS offset between video and a peer track at a period start that is treated as genuine A/V offset
-static constexpr double MAX_PERIOD_START_AV_DELTA_SECS = 1.0;
+static constexpr double MAX_PERIOD_START_AV_DELTA_SECS = 0.1;
 
 static const char *IsoBmffProcessorTypeName[] =
 {
@@ -49,7 +49,8 @@ IsoBmffProcessor::IsoBmffProcessor(class PrivateInstanceAAMP *aamp, id3_callback
 	sumPTS(0),prevPTS(UINT64_MAX),currTimeScale(0), startPos(DEFAULT_DURATION),
 	prevPosition(-1), prevDuration(0.0), scalingOfPTSComplete(false),timeScaleChangeState(eBMFFPROCESSOR_INIT_TIMESCALE),
 	mediaFormat(eMEDIAFORMAT_UNKNOWN), enabled(true), trackOffsetInSecs(DEFAULT_DURATION), peerListeners(),
-	initSegmentTransferMutex(), skipMutex(), skipPointMap(),ptsDiscontinuity(false), nextPos(-1), passThroughMode(passThrough)
+	initSegmentTransferMutex(), skipMutex(), skipPointMap(),ptsDiscontinuity(false), nextPos(-1), passThroughMode(passThrough),
+	firstPTSAfterDiscontinuity(UINT64_MAX)	
 {
 	AAMPLOG_MIL("IsoBmffProcessor:: Created IsoBmffProcessor(%p) for type:%d and peerProcessor(%p)", this, type, peerBmffProcessor);
 	if (peerProcessor)
@@ -155,7 +156,6 @@ void IsoBmffProcessor::resetPTSOnSubtitleSwitch(AampGrowableBuffer *pBuffer, dou
 
 		sumPTS -= skippedPTS;
 		pos = ((double)sumPTS / (double)currTimeScale);
-		restampedEndSecs = pos;
 		p_aamp->FlushTrack((AampMediaType)type,pos);
 		startPos = pos;
 		prevPosition = position;
@@ -202,7 +202,6 @@ void IsoBmffProcessor::resetPTSOnAudioSwitch(AampGrowableBuffer *pBuffer, double
 
 		sumPTS -= skippedPTS;
 		pos = ((double)sumPTS / (double)currTimeScale);
-		restampedEndSecs = pos;
 		p_aamp->FlushTrack((AampMediaType)type,pos);
 		startPos = pos;
 		prevPosition = position;
@@ -560,10 +559,11 @@ void IsoBmffProcessor::restampPTSAndSendSegment(AampGrowableBuffer *pBuffer,doub
 						position, currTimeScale, currentPTS, basePTS, sumPTS, prevPTS, timeScaleChangeState);
 
 		/* Step 3.Handle Skipped Fragments if Any BEFORE TIMESCALE*/
+			uint64_t skippedPTS = 0;
 			if( false ==  skipPointMap.empty() )
 			{
 				AAMPLOG_WARN("IsoBmffProcessor %s skipping BEFORE_NEW_TIMESCALE currPos:%lf prevPos:%lf ", IsoBmffProcessorTypeName[type],  position, prevPosition);
-				handleSkipFragments(position,eBMFFPROCESSOR_SKIP_BEFORE_NEW_TIMESCALE);
+				skippedPTS = handleSkipFragments(position,eBMFFPROCESSOR_SKIP_BEFORE_NEW_TIMESCALE);
 			}
 
 		/*
@@ -575,7 +575,7 @@ void IsoBmffProcessor::restampPTSAndSendSegment(AampGrowableBuffer *pBuffer,doub
 		*/
 		if(timeScaleChangeState != eBMFFPROCESSOR_TIMESCALE_COMPLETE)
 		{
-			ret = pushInitAndSetRestampPTSAsBasePTS(currentPTS);
+			ret = pushInitAndSetRestampPTSAsBasePTS(currentPTS+skippedPTS);
 		}
 		if(false == ret)
 		{
@@ -598,10 +598,6 @@ void IsoBmffProcessor::restampPTSAndSendSegment(AampGrowableBuffer *pBuffer,doub
 			prevPTS = currentPTS;
 
 			sumPTS +=durationFromFragment;
-			if (currTimeScale)
-			{
-				restampedEndSecs = (double)sumPTS / (double)currTimeScale;
-			}
 
 			AAMPLOG_INFO("IsoBmffProcessor %s fragment restamp complete durationFromFragment = %" PRIu64 " currentPTS = %" PRIu64 ""
 							" restampedPTS = %" PRIu64 " sumPTS = %" PRIu64 " position = %.02lf newPos = %0.2lf", IsoBmffProcessorTypeName[type], durationFromFragment, currentPTS,
@@ -856,6 +852,48 @@ bool IsoBmffProcessor::continueInjectionInSameTimeScale(uint64_t pts)
 	setDiscontinuityState(false);
 	return ret;
 }
+/**
+ * @brief
+ * check and adjust PTS after discontinuity
+ */
+void IsoBmffProcessor::checkForPTSAfterDiscontinuity(uint64_t vpts,uint64_t apts)
+{
+	AAMPLOG_INFO("IsoBmffProcessor %s vpts = %" PRIu64 " apts = %" PRIu64 "", IsoBmffProcessorTypeName[type], vpts, apts);
+	if(vpts == 0 || apts == 0 || (vpts == apts ) )
+	{
+		AAMPLOG_INFO("IsoBmffProcessor %s vpts = %" PRIu64 " apts = %" PRIu64 " No adjustment needed", IsoBmffProcessorTypeName[type], vpts, apts);
+	}
+	else
+	{
+		uint64_t diff = (vpts >= apts) ? (vpts - apts) : (apts - vpts);
+		if ((diff > 0) && (std::llabs(static_cast<int64_t>(diff)) > (0.1 * currTimeScale)))
+		{
+			// Some adjustment needed
+    		if (vpts > apts)
+    		{
+    			AAMPLOG_INFO("IsoBmffProcessor %s VPTS is > APTS", IsoBmffProcessorTypeName[type]);
+    			if (sumPTS >= diff)
+    			{
+    				sumPTS -= diff;
+    				AAMPLOG_INFO("IsoBmffProcessor %s sumPTS = %" PRIu64 "", IsoBmffProcessorTypeName[type], sumPTS);
+    			}
+    		}
+    		else
+    		{
+    			AAMPLOG_INFO("IsoBmffProcessor %s VPTS is < APTS", IsoBmffProcessorTypeName[type]);
+				if (sumPTS <= UINT64_MAX - diff)
+				{
+					sumPTS += diff;
+					AAMPLOG_INFO("IsoBmffProcessor %s sumPTS = %" PRIu64 "", IsoBmffProcessorTypeName[type], sumPTS);
+				}
+    		}
+		}
+		else
+		{
+			AAMPLOG_INFO("IsoBmffProcessor %s No adjustment needed for basePTS", IsoBmffProcessorTypeName[type]);
+		}
+	}
+}
 
 /**
  *  @brief scale the first fragment to new time scale
@@ -881,43 +919,20 @@ bool IsoBmffProcessor::scaleToNewTimeScale(uint64_t pts)
 			AAMPLOG_INFO("IsoBmffProcessor %s  startPos = %f PeerStartPos = %f trackOffsetInSecs = %lf",
 						IsoBmffProcessorTypeName[type], startPos, peerProcessor->startPos, trackOffsetInSecs);
 
-			double refSourcePtsSecs = -1.0;
-			{
-				std::lock_guard<std::mutex> guard(m_mutex);
-				refSourcePtsSecs = peerRefSourcePtsSecs;
-			}
-			//Now we got the basePTS for audio update the same as starting PTS value for main content processing
-			int64_t periodStartPTS = (int64_t)ceil((basePTS/(double)peerProcessor->currTimeScale)*currTimeScale);
-			// Apply the same period offset as video: keep this track's source PTS offset relative to
-			// video's first fragment of the new period, rather than snapping both to the same PTS.
-			if (refSourcePtsSecs >= 0.0 && currTimeScale)
-			{
-				double avDeltaSecs = ((double)pts / (double)currTimeScale) - refSourcePtsSecs;
-				if (std::fabs(avDeltaSecs) <= MAX_PERIOD_START_AV_DELTA_SECS)
-				{
-					periodStartPTS += llround(avDeltaSecs * currTimeScale);
-					if (periodStartPTS < 0)
-					{
-						periodStartPTS = 0;
-					}
-				}
-				else
-				{
-					AAMPLOG_WARN("IsoBmffProcessor %s source PTS delta from video %f s exceeds limit, not applied",
-								IsoBmffProcessorTypeName[type], avDeltaSecs);
-				}
-				AAMPLOG_INFO("IsoBmffProcessor %s firstSourcePts=%f videoFirstSourcePts=%f avDelta=%f",
-							IsoBmffProcessorTypeName[type], (double)pts / (double)currTimeScale, refSourcePtsSecs, avDeltaSecs);
-			}
-
 			if (sumPTS == 0)
 			{
-				sumPTS = (uint64_t)periodStartPTS;
+				sumPTS = ceil((basePTS/(double)peerProcessor->currTimeScale)*currTimeScale);  //Now we got the basePTS for audio update the same as starting PTS value for main content processing
 			}
 			else
 			{
-				sumPTS = (uint64_t)periodStartPTS + (trackOffsetInSecs * currTimeScale);
+				sumPTS = ceil((basePTS/(double)peerProcessor->currTimeScale)*currTimeScale) + (trackOffsetInSecs * currTimeScale);  //Now we got the basePTS for audio update the same as starting PTS value for main content processing
 			}
+			if (firstPTSAfterDiscontinuity != UINT64_MAX && peerProcessor->currTimeScale != 0 && currTimeScale != 0)
+			{
+				uint64_t vpts = ceil( (firstPTSAfterDiscontinuity/(double)peerProcessor->currTimeScale)*currTimeScale);
+				checkForPTSAfterDiscontinuity(vpts,pts);
+			}
+
 			startPos = (sumPTS/(double)currTimeScale) + trackOffsetInSecs; // startpos can change when fragments skipped
 
 			AAMPLOG_INFO("peerStartPos=%f peerSumPTS=%" PRIu64 "", peerProcessor->startPos, peerProcessor->sumPTS);
@@ -941,45 +956,26 @@ bool IsoBmffProcessor::scaleToNewTimeScale(uint64_t pts)
 		1. Main init(ad<->to<->content transition)
 		2. abr changed init
 		*/
-		/*
-		The new period must start after everything already injected on every track. Audio and
-		video rarely end at exactly the same point before a discontinuity; if audio extends past
-		video, starting the new period at the video end would restamp the new audio on top of
-		audio already injected, leaving audio permanently behind video. ProcessDiscontinuity()
-		pairs the A/V injectors at the discontinuity, so the audio end read here is final.
-		*/
-		if (peerProcessor && peerProcessor->enabled && currTimeScale)
-		{
-			double peerEndSecs = peerProcessor->getRestampedEndSecs();
-			double ownEndSecs = (double)sumPTS / (double)currTimeScale;
-			if (peerEndSecs > ownEndSecs)
-			{
-				AAMPLOG_WARN("IsoBmffProcessor %s peer ends %f s after video (videoEnd=%f peerEnd=%f), new period starts at peer end",
-							IsoBmffProcessorTypeName[type], peerEndSecs - ownEndSecs, ownEndSecs, peerEndSecs);
-				sumPTS = (uint64_t)ceil(peerEndSecs * currTimeScale);
-				startPos = (double)sumPTS / (double)currTimeScale;
-			}
-		}
 		pushInitSegment(startPos);
 		if(timeScaleChangeState == eBMFFPROCESSOR_AFTER_ABR_SCALE_TO_NEW_TIMESCALE )
 		{
 			ret = continueInjectionInSameTimeScale(pts);
 		}
 		basePTS = sumPTS;
-		double refSourcePtsSecs = currTimeScale ? ((double)pts / (double)currTimeScale) : -1.0;
 		if (peerProcessor)
 		{
-			peerProcessor->setRestampBasePTS(sumPTS, refSourcePtsSecs);
+			peerProcessor->setRestampBasePTS(sumPTS);
 		}
 		// peerSubtitleProcessor has to be enabled to signal the values. In DASH, some periods will not have subtitle track
 		if (peerSubtitleProcessor && peerSubtitleProcessor->enabled)
 		{
-			peerSubtitleProcessor->setRestampBasePTS(sumPTS, refSourcePtsSecs);
+			peerSubtitleProcessor->setRestampBasePTS(sumPTS);
 		}
 		resetRestampVariables(); //reset the video track variables
 	}
-	AAMPLOG_INFO("IsoBmffProcessor %s  After push init when startPos=%f sumPTS=%" PRIu64 " basePTS=%" PRIu64 " ",
-	IsoBmffProcessorTypeName[type],startPos,sumPTS,basePTS);
+	firstPTSAfterDiscontinuity = pts;
+	AAMPLOG_INFO("IsoBmffProcessor %s  After push init when startPos=%f sumPTS=%" PRIu64 " basePTS=%" PRIu64 " firstPTSAfterDiscontinuity=%" PRIu64 "",
+	IsoBmffProcessorTypeName[type],startPos,sumPTS,basePTS,firstPTSAfterDiscontinuity);
 	if(peerProcessor)
 	{
 		AAMPLOG_INFO("peerStartPos=%f peerSumPTS=%" PRIu64 "", peerProcessor->startPos, peerProcessor->sumPTS);
@@ -1171,8 +1167,6 @@ void IsoBmffProcessor::resetInternal()
 	std::lock_guard<std::mutex> guard(m_mutex);
 	internalResetRestampVariables();
 	basePTS = 0;
-	restampedEndSecs = -1.0;
-	peerRefSourcePtsSecs = -1.0;
 	timeScale = 0;
 	processPTSComplete = false;
 	initSegmentProcessComplete = false;
@@ -1225,12 +1219,11 @@ void IsoBmffProcessor::abortInjectionWait()
 /**
  *  @brief Set restamped PTS
  */
-void IsoBmffProcessor::setRestampBasePTS(uint64_t pts, double refSourcePtsSecs)
+void IsoBmffProcessor::setRestampBasePTS(uint64_t pts)
 {
-	AAMPLOG_WARN("[%s] Base PTS (%" PRIu64 ") refSourcePts %f",  IsoBmffProcessorTypeName[type], pts, refSourcePtsSecs);
+	AAMPLOG_WARN("[%s] Base PTS (%" PRIu64 ") ",  IsoBmffProcessorTypeName[type], pts);
 	std::lock_guard<std::mutex> guard(m_mutex);
 	basePTS = pts;
-	peerRefSourcePtsSecs = refSourcePtsSecs;
 	scalingOfPTSComplete = true;
 	m_cond.notify_one();
 }

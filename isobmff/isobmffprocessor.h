@@ -28,7 +28,6 @@
 #include "isobmffbuffer.h"
 #include "mediaprocessor.h"
 #include "priv_aamp.h"
-#include <atomic>
 #include <condition_variable>
 #include <mutex>
 
@@ -244,15 +243,6 @@ public:
 		return sumPTS;
 	}
 
-	/**
-	 * @brief Get the restamped end time of the last injected media fragment
-	 * @return end time in seconds, or a negative value if nothing has been restamped yet
-	 */
-	double getRestampedEndSecs() const
-	{
-		return restampedEndSecs.load();
-	}
-
 	timeScaleChangeStateType getTimeScaleChangeState()
 	{
 		return timeScaleChangeState;
@@ -357,12 +347,9 @@ private:
 	 * @fn setRestampBasePTS
 	 *
 	 * @param[in] pts - base PTS value after re-stamping
-	 * @param[in] refSourcePtsSecs - source (pre-restamp) PTS in seconds of the video fragment that was
-	 *            restamped to pts; peers use it to keep their source offset relative to video.
-	 *            Negative if unknown.
 	 * @return void
 	 */
-	void setRestampBasePTS(uint64_t pts, double refSourcePtsSecs = -1.0);
+	void setRestampBasePTS(uint64_t pts);
 
 	/**
 	 * @fn setTuneTimePTS
@@ -503,6 +490,15 @@ private:
 	 */
 	bool updatePTSAndTimeScaleFromBuffer(AampGrowableBuffer *pBuffer);
 
+	/**
+	 * @fn checkForPTSAfterDiscontinuity
+	 *
+	 * @param[in] vpts - video PTS value
+	 * @param[in] apts - audio PTS value
+	 * @return void
+	 */
+	void checkForPTSAfterDiscontinuity(uint64_t vpts,uint64_t apts);
+
 	PrivateInstanceAAMP *p_aamp;
 	timeScaleChangeStateType timeScaleChangeState;
 	MediaFormat mediaFormat;
@@ -520,9 +516,7 @@ private:
 	uint64_t basePTS;
 	uint64_t sumPTS;
 	uint64_t prevPTS;
-
-	std::atomic<double> restampedEndSecs{-1.0}; // restamped end of last injected media fragment; read by peer at discontinuity
-	double peerRefSourcePtsSecs{-1.0};          // video source PTS matching basePTS, set via setRestampBasePTS
+	uint64_t firstPTSAfterDiscontinuity;
 
 	IsoBmffProcessor *peerProcessor;
 	IsoBmffProcessor *peerSubtitleProcessor;
