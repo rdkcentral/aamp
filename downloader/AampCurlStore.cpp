@@ -673,6 +673,12 @@ AampCurlStoreErrorCode CurlStore::GetFromCurlStoreBulk ( const std::string &host
 				CurlFd=&aamp->curl[loop];
 			}
 
+			if(NULL != *CurlFd)
+			{
+				// Handle already held by this instance (e.g. retune without CurlTerm); keep it rather than leak it
+				continue;
+			}
+
 			*CurlFd = GetCurlHandleFromSlot ( CurlSock, loop );
 			if(NULL != *CurlFd)
 			{
