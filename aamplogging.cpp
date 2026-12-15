@@ -29,6 +29,7 @@
 #include <atomic>
 #include <cstring>
 #include "priv_aamp.h"
+#include "Mp4DemuxLog.h"
 using namespace std;
 
 
@@ -79,6 +80,34 @@ bool AampLogManager::enableEthanLogRedirection = false;
 AAMP_LogLevel AampLogManager::aampLoglevel = eLOGLEVEL_WARN;
 bool AampLogManager::locked = false;
 bool AampLogManager::logFilename = false;
+
+namespace
+{
+AAMP_LogLevel ToAampLogLevel(mp4demux::LogLevel level)
+{
+	switch (level)
+	{
+		case mp4demux::LogLevel::Debug: return eLOGLEVEL_DEBUG;
+		case mp4demux::LogLevel::Info: return eLOGLEVEL_INFO;
+		case mp4demux::LogLevel::Warn: return eLOGLEVEL_WARN;
+		case mp4demux::LogLevel::Error: break;
+	}
+	return eLOGLEVEL_ERROR;
+}
+
+bool Mp4DemuxLogEnabled(mp4demux::LogLevel level)
+{
+	return AampLogManager::isLogLevelAllowed(ToAampLogLevel(level));
+}
+
+void Mp4DemuxLogWrite(mp4demux::LogLevel level, const char* file, const char* function, int line, const char* message)
+{
+	logprintf(ToAampLogLevel(level), file, function, line, "%s", message);
+}
+
+// Routes the mp4demux library's messages to the AAMP log when libaamp is loaded.
+[[maybe_unused]] const bool gMp4DemuxLogSinkInstalled = (mp4demux::SetLogSink(Mp4DemuxLogWrite, Mp4DemuxLogEnabled), true);
+} // namespace
 
 thread_local int gPlayerId = -1;
 

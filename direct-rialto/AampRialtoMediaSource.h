@@ -319,7 +319,7 @@ public:
 	// Demuxer
 	// -----------------------------------------------------------------
 
-	Mp4Demux *demuxer() const { return m_demuxer.get(); }
+	mp4demux::Mp4Demux *demuxer() const { return m_demuxer.get(); }
 	bool hasDemuxer() const { return m_demuxer != nullptr; }
 
 	// -----------------------------------------------------------------
@@ -568,7 +568,7 @@ protected:
 	/// createSession() while unchanged/repeated params (e.g. re-queued on
 	/// every period) do not incur a redundant OCDM license round-trip.
 	std::optional<ProtectionParams> m_activeProtection;
-	std::unique_ptr<Mp4Demux> m_demuxer;
+	std::unique_ptr<mp4demux::Mp4Demux> m_demuxer;
 	std::shared_ptr<firebolt::rialto::CodecData> m_pendingCodecData;
 	/// Stream format passed to Configure() when this source was created.
 	/// Never cleared by reset() so Configure() can compare formats across

@@ -32,6 +32,8 @@
 #include <gtest/gtest.h>
 #include <algorithm>
 #include "MP4Demux.h"
+
+using namespace mp4demux;
 #include "Mp4DemuxTestData.h"
 #include <vector>
 #include <tuple>
@@ -116,7 +118,7 @@ TEST_F(Mp4DemuxFunctionalTests, ParseInitSegmentAndValidateCodecData)
 	EXPECT_EQ(samples.size(), 0) << "Sample count should be zero";
 	
 	auto codecInfo = mDemuxer->GetCodecInfo();
-	EXPECT_EQ(codecInfo.mCodecFormat, GST_FORMAT_VIDEO_ES_H264) << "Codec format should be H.264";
+	EXPECT_EQ(codecInfo.mCodecFormat, Codec::VideoH264) << "Codec format should be H.264";
 	EXPECT_FALSE(codecInfo.mCodecData.empty()) << "Codec data (avcC) should not be empty";
 	EXPECT_EQ(codecInfo.mInfo.video.mWidth, 1280) << "Video width should be 1280";
 	EXPECT_EQ(codecInfo.mInfo.video.mHeight, 720) << "Video height should be 720";
@@ -143,7 +145,7 @@ TEST_F(Mp4DemuxFunctionalTests, ParseInitSegmentWithHvcCAndValidateNaluLengthPre
 	EXPECT_EQ(mDemuxer->GetLastError(), MP4_PARSE_OK);
 
 	auto codecInfo = mDemuxer->GetCodecInfo();
-	EXPECT_EQ(codecInfo.mCodecFormat, GST_FORMAT_VIDEO_ES_HEVC) << "Codec format should be HEVC";
+	EXPECT_EQ(codecInfo.mCodecFormat, Codec::VideoHevc) << "Codec format should be HEVC";
 	EXPECT_TRUE(codecInfo.mNaluLengthPrefixed) << "hvcC config implies length-prefixed NAL units";
 }
 
@@ -211,14 +213,14 @@ TEST_F(Mp4DemuxFunctionalTests, ParseEncryptedFragmentWithSencBox)
 	EXPECT_TRUE(samples[0].mDrmMetadata.mIsEncrypted) << "Sample should be marked as encrypted";
 	EXPECT_FALSE(samples[0].mDrmMetadata.mKeyId.empty()) << "Sample should have Key ID";
 	EXPECT_FALSE(samples[0].mDrmMetadata.mIV.empty()) << "Sample should have IV";
-	EXPECT_FALSE(samples[0].mDrmMetadata.mCipher == CIPHER_TYPE_NONE) << "Sample should have cipher type";
+	EXPECT_FALSE(samples[0].mDrmMetadata.mCipher == Cipher::None) << "Sample should have cipher type";
 	EXPECT_EQ(samples[0].mDrmMetadata.mSubSamples.size(), 6) << "Sample should have subsample encryption data";
 	EXPECT_EQ(samples[0].mDrmMetadata.mNumSubSamples, 1) << "Sample should have 1 subsamples";
 	
 	EXPECT_TRUE(samples[1].mDrmMetadata.mIsEncrypted) << "Sample should be marked as encrypted";
 	EXPECT_FALSE(samples[1].mDrmMetadata.mKeyId.empty()) << "Sample should have Key ID";
 	EXPECT_FALSE(samples[1].mDrmMetadata.mIV.empty()) << "Sample should have IV";
-	EXPECT_FALSE(samples[1].mDrmMetadata.mCipher == CIPHER_TYPE_NONE) << "Sample should have cipher type";
+	EXPECT_FALSE(samples[1].mDrmMetadata.mCipher == Cipher::None) << "Sample should have cipher type";
 	EXPECT_EQ(samples[1].mDrmMetadata.mSubSamples.size(), 12) << "Sample should have subsample encryption data";
 	EXPECT_EQ(samples[1].mDrmMetadata.mNumSubSamples, 2) << "Sample should have 2 subsamples";
 }
@@ -244,14 +246,14 @@ TEST_F(Mp4DemuxFunctionalTests, ParseEncryptedFragmentWithSaioSaizBoxes)
 	EXPECT_TRUE(samples[0].mDrmMetadata.mIsEncrypted) << "Sample should be marked as encrypted";
 	EXPECT_FALSE(samples[0].mDrmMetadata.mKeyId.empty()) << "Sample should have Key ID";
 	EXPECT_FALSE(samples[0].mDrmMetadata.mIV.empty()) << "Sample should have IV";
-	EXPECT_FALSE(samples[0].mDrmMetadata.mCipher == CIPHER_TYPE_NONE) << "Sample should have cipher type";
+	EXPECT_FALSE(samples[0].mDrmMetadata.mCipher == Cipher::None) << "Sample should have cipher type";
 	EXPECT_EQ(samples[0].mDrmMetadata.mSubSamples.size(), 6) << "Sample should have subsample encryption data";
 	EXPECT_EQ(samples[0].mDrmMetadata.mNumSubSamples, 1) << "Sample should have 1 subsamples";
 	
 	EXPECT_TRUE(samples[1].mDrmMetadata.mIsEncrypted) << "Sample should be marked as encrypted";
 	EXPECT_FALSE(samples[1].mDrmMetadata.mKeyId.empty()) << "Sample should have Key ID";
 	EXPECT_FALSE(samples[1].mDrmMetadata.mIV.empty()) << "Sample should have IV";
-	EXPECT_FALSE(samples[1].mDrmMetadata.mCipher == CIPHER_TYPE_NONE) << "Sample should have cipher type";
+	EXPECT_FALSE(samples[1].mDrmMetadata.mCipher == Cipher::None) << "Sample should have cipher type";
 	EXPECT_EQ(samples[1].mDrmMetadata.mSubSamples.size(), 6) << "Sample should have subsample encryption data";
 	EXPECT_EQ(samples[1].mDrmMetadata.mNumSubSamples, 1) << "Sample should have 1 subsamples";
 }
@@ -460,7 +462,7 @@ TEST(Mp4Demux_Gaps, AC3InitYieldsAc3Format) {
 	Mp4Demux d;
 	ASSERT_TRUE(d.Parse(std::make_shared<std::vector<uint8_t>>(buf)));
 	auto info = d.GetCodecInfo();
-	EXPECT_EQ(info.mCodecFormat, GST_FORMAT_AUDIO_ES_AC3);
+	EXPECT_EQ(info.mCodecFormat, Codec::AudioAc3);
 	EXPECT_EQ(info.mInfo.audio.mChannelCount, 6);
 	EXPECT_EQ(info.mInfo.audio.mSampleRate, 48000u);
 	EXPECT_TRUE(info.mCodecData.empty()) << "dac3 payload is not forwarded, same as dec3";
@@ -515,7 +517,7 @@ TEST(Mp4Demux_Gaps, SkippedConfigBoxClearsCodecDataFromEarlierStsdEntry) {
 		ASSERT_TRUE(d.Parse(std::make_shared<std::vector<uint8_t>>(
 			buildAudioInit({ {"ac-4", "dac4", 5, 0x10}, {"ac-3", "dac3", 3, 0x50} }))));
 		auto info = d.GetCodecInfo();
-		EXPECT_EQ(info.mCodecFormat, GST_FORMAT_AUDIO_ES_AC3);
+		EXPECT_EQ(info.mCodecFormat, Codec::AudioAc3);
 		EXPECT_TRUE(info.mCodecData.empty());
 	}
 	{
@@ -523,7 +525,7 @@ TEST(Mp4Demux_Gaps, SkippedConfigBoxClearsCodecDataFromEarlierStsdEntry) {
 		ASSERT_TRUE(d.Parse(std::make_shared<std::vector<uint8_t>>(
 			buildAudioInit({ {"ac-4", "dac4", 5, 0x10}, {"ec-3", "dec3", 4, 0x70} }))));
 		auto info = d.GetCodecInfo();
-		EXPECT_EQ(info.mCodecFormat, GST_FORMAT_AUDIO_ES_EC3);
+		EXPECT_EQ(info.mCodecFormat, Codec::AudioEc3);
 		EXPECT_TRUE(info.mCodecData.empty());
 	}
 }
@@ -538,7 +540,7 @@ TEST(Mp4Demux_Gaps, SkippedConfigBoxClearsCodecDataFromPreviousInit) {
 		ASSERT_TRUE(d.Parse(std::make_shared<std::vector<uint8_t>>(buildAudioInit({ {"ac-4", "dac4", 5, 0x10} }))));
 		ASSERT_TRUE(d.Parse(std::make_shared<std::vector<uint8_t>>(buildAudioInit({ {"ac-3", "dac3", 3, 0x50} }))));
 		auto info = d.GetCodecInfo();
-		EXPECT_EQ(info.mCodecFormat, GST_FORMAT_AUDIO_ES_AC3);
+		EXPECT_EQ(info.mCodecFormat, Codec::AudioAc3);
 		EXPECT_TRUE(info.mCodecData.empty());
 	}
 	{
@@ -546,7 +548,7 @@ TEST(Mp4Demux_Gaps, SkippedConfigBoxClearsCodecDataFromPreviousInit) {
 		ASSERT_TRUE(d.Parse(std::make_shared<std::vector<uint8_t>>(buildAudioInit({ {"ac-4", "dac4", 5, 0x10} }))));
 		ASSERT_TRUE(d.Parse(std::make_shared<std::vector<uint8_t>>(buildAudioInit({ {"ec-3", "dec3", 4, 0x70} }))));
 		auto info = d.GetCodecInfo();
-		EXPECT_EQ(info.mCodecFormat, GST_FORMAT_AUDIO_ES_EC3);
+		EXPECT_EQ(info.mCodecFormat, Codec::AudioEc3);
 		EXPECT_TRUE(info.mCodecData.empty());
 	}
 }
@@ -595,7 +597,7 @@ TEST(Mp4Demux_Gaps, AC4InitHasCodecData) {
 	ASSERT_TRUE(d.Parse(std::make_shared<std::vector<uint8_t>>(buf)));
 	auto info = d.GetCodecInfo();
 	
-	EXPECT_EQ(info.mCodecFormat, GST_FORMAT_AUDIO_ES_AC4);
+	EXPECT_EQ(info.mCodecFormat, Codec::AudioAc4);
 	ASSERT_EQ(info.mCodecData.size(), 5u);
 	EXPECT_EQ(info.mCodecData[0], 0x10);
 	EXPECT_EQ(info.mCodecData[4], 0x14);
@@ -760,7 +762,7 @@ TEST(Mp4Demux_Stsd, TST2009_HlsCbcs_ClearFirstEncryptedSecond_ParseSucceeds_IsEn
 	auto info = d.GetCodecInfo();
 	EXPECT_TRUE(info.mIsEncrypted)
 		<< "mIsEncrypted must be true: tenc with is_encrypted=1 was the last-parsed entry";
-	EXPECT_EQ(info.mCodecFormat, GST_FORMAT_VIDEO_ES_H264)
+	EXPECT_EQ(info.mCodecFormat, Codec::VideoH264)
 		<< "Codec format must be H.264 (avcC inside encv)";
 	// Last-parsed entry wins for codec data
 	ASSERT_EQ(info.mCodecData.size(), 4u);
@@ -843,7 +845,7 @@ TEST(Mp4Demux_Stsd, TST2009_HlsCbcs_EncryptedFirstClearSecond_ParseSucceeds_IsEn
 	// last-parsed entry was the clear avc1 with no tenc of its own.
 	EXPECT_TRUE(info.mIsEncrypted)
 		<< "mIsEncrypted must be true: handledEncryptedSamples forces it even when clear entry is last";
-	EXPECT_EQ(info.mCodecFormat, GST_FORMAT_VIDEO_ES_H264);
+	EXPECT_EQ(info.mCodecFormat, Codec::VideoH264);
 }
 
 // E) TRUN overrun detection (negative)

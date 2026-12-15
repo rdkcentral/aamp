@@ -265,6 +265,9 @@ include_directories(
 message("Adding tsb folder")
 add_subdirectory(tsb)
 
+# mp4demux: standalone ISO BMFF demuxer library, linked statically into libaamp
+add_subdirectory(mp4demux)
+
 install(TARGETS tsb
 		DESTINATION lib
 		PUBLIC_HEADER DESTINATION include
@@ -555,7 +558,6 @@ set(LIBAAMP_SOURCES
 	AampFragmentDescriptor.cpp
 	AampTimeBasedBufferManager.cpp
 	mp4demux/AampMp4Demuxer.cpp mp4demux/AampMp4Demuxer.h
-	mp4demux/MP4Demux.cpp mp4demux/MP4Demux.h
 	AampDemuxDataTypes.h
 	net_trace.h
 	AampLatencyMonitor.cpp AampLatencyMonitor.h
@@ -611,7 +613,7 @@ set(COMMON_COMPILE_FLAGS "${LIBAAMP_DEFINES} ${OS_CXX_FLAGS}")
 
 set(LIBAAMP_SOURCES "${LIBAAMP_SOURCES}" "${LIBAAMP_MOCK_SOURCES}")
 add_library(aamp SHARED ${LIBAAMP_SOURCES})
-target_link_libraries(aamp tsb ${LIBAAMP_DEPENDS} ${LIBAAMP_MOCK_DEPENDS})
+target_link_libraries(aamp tsb mp4demux ${LIBAAMP_DEPENDS} ${LIBAAMP_MOCK_DEPENDS})
 set_target_properties(aamp PROPERTIES COMPILE_FLAGS "${COMMON_COMPILE_FLAGS}")
 set_target_properties(aamp PROPERTIES PUBLIC_HEADER "main_aamp.h")
 set_target_properties(aamp PROPERTIES PRIVATE_HEADER "priv_aamp.h")
