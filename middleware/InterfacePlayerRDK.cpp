@@ -1661,7 +1661,7 @@ bool InterfacePlayerRDK::IsUsingRialtoSink()
 /**
  *  @brief Flush cached GstBuffers and set seek position & rate
  */
-bool InterfacePlayerRDK::Flush(double position, int rate, bool shouldTearDown, bool isAppSeek)
+bool InterfacePlayerRDK::Flush(double position, int rate, bool shouldTearDown, bool isAppSeek, bool isEarlyNewTune)
 {
 	GstState aud_current;
 	GstState aud_pending;
@@ -1702,6 +1702,11 @@ bool InterfacePlayerRDK::Flush(double position, int rate, bool shouldTearDown, b
 	{
 		MW_LOG_WARN("InterfacePlayerRDK: Pipeline is NULL");
 		return false;
+	}
+	if (isEarlyNewTune && interfacePlayerPriv->gstPrivateContext->usingRialtoSink)
+	{
+		MW_LOG_MIL("InterfacePlayerRDK: Deferring Rialto early-new-tune flush to per-stream source seeks");
+		return true;
 	}
 	bool bAsyncModify = false;
 	if (!interfacePlayerPriv->gstPrivateContext->usingRialtoSink)
