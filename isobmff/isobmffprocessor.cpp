@@ -884,7 +884,7 @@ bool IsoBmffProcessor::continueInjectionInSameTimeScale(uint64_t pts)
 void IsoBmffProcessor::checkForPTSAfterDiscontinuity(uint64_t vpts,uint64_t apts)
 {
 	AAMPLOG_INFO("IsoBmffProcessor %s vpts = %" PRIu64 " apts = %" PRIu64 "", IsoBmffProcessorTypeName[type], vpts, apts);
-	if(vpts == 0 || apts == 0 || (vpts == apts ) )
+	if(vpts == apts )
 	{
 		AAMPLOG_INFO("IsoBmffProcessor %s vpts = %" PRIu64 " apts = %" PRIu64 " No adjustment needed", IsoBmffProcessorTypeName[type], vpts, apts);
 	}
