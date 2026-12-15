@@ -927,9 +927,9 @@ bool IsoBmffProcessor::scaleToNewTimeScale(uint64_t pts)
 			{
 				sumPTS = ceil((basePTS/(double)peerProcessor->currTimeScale)*currTimeScale) + (trackOffsetInSecs * currTimeScale);  //Now we got the basePTS for audio update the same as starting PTS value for main content processing
 			}
-			if (firstPTSAfterDiscontinuity != UINT64_MAX && peerProcessor->currTimeScale != 0 && currTimeScale != 0)
+			if (peerProcessor->firstPTSAfterDiscontinuity != UINT64_MAX && peerProcessor->currTimeScale != 0 && currTimeScale != 0)
 			{
-				uint64_t vpts = ceil( (firstPTSAfterDiscontinuity/(double)peerProcessor->currTimeScale)*currTimeScale);
+				uint64_t vpts = ceil( (peerProcessor->firstPTSAfterDiscontinuity/(double)peerProcessor->currTimeScale)*currTimeScale);
 				checkForPTSAfterDiscontinuity(vpts,pts);
 			}
 
