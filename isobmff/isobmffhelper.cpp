@@ -24,8 +24,62 @@
 #include "isobmffhelper.h"
 
 #include <cinttypes>
+#include <cstdint>
 #include <cstring>
+#include <cstdio>
+#include <cerrno>
 #include <algorithm>
+#include <atomic>
+#include <vector>
+#include <utility>
+#include <unistd.h>
+
+namespace
+{
+	// [MEMDBG] Before/after buffer dumps written when RestampPts modifies bytes other than TFDT PTS fields.
+	const char *const kRestampDumpDir = "/opt/";
+	constexpr unsigned int kMaxRestampDumps = 20; // cap the number of dump pairs to protect flash space
+	std::atomic<unsigned int> gRestampDumpCount{0};
+
+	bool DumpRestampBuffer(const std::string &path, const uint8_t *data, size_t len)
+	{
+		FILE *fp = fopen(path.c_str(), "wb");
+		if (fp == nullptr)
+		{
+			AAMPLOG_WARN("[MEMDBG] RestampPts dump: fopen(%s) failed errno[%d] %s", path.c_str(), errno, strerror(errno));
+			return false;
+		}
+		const size_t written = (len > 0) ? fwrite(data, 1, len, fp) : 0;
+		fclose(fp);
+		if (written != len)
+		{
+			AAMPLOG_WARN("[MEMDBG] RestampPts dump: wrote %zu of %zu bytes to %s", written, len, path.c_str());
+			return false;
+		}
+		return true;
+	}
+
+	void DumpRestampBuffers(const char *trackName, const std::string &fragmentUrl,
+							const uint8_t *before, size_t beforeLen, const uint8_t *after, size_t afterLen, size_t fragmentLen)
+	{
+		const unsigned int dumpIndex = ++gRestampDumpCount;
+		if (dumpIndex > kMaxRestampDumps)
+		{
+			AAMPLOG_WARN("[MEMDBG] [%s] RestampPts dump skipped - limit of %u dumps reached", trackName, kMaxRestampDumps);
+			return;
+		}
+		char prefix[256];
+		snprintf(prefix, sizeof(prefix), "%srestamp_%s_pid%d_%u_len%zu", kRestampDumpDir,
+				 trackName ? trackName : "unknown", static_cast<int>(getpid()), dumpIndex, fragmentLen);
+		const std::string beforePath = std::string(prefix) + "_before.bin";
+		const std::string afterPath = std::string(prefix) + "_after.bin";
+		const bool okBefore = DumpRestampBuffer(beforePath, before, beforeLen);
+		const bool okAfter = DumpRestampBuffer(afterPath, after, afterLen);
+		AAMPLOG_WARN("[MEMDBG] [%s] RestampPts dumped buffers (fragment len %zu, dumped before %zu / after %zu bytes incl. unused capacity): %s[%s] %s[%s] url %s",
+					 trackName, fragmentLen, beforeLen, afterLen, beforePath.c_str(), okBefore ? "ok" : "FAILED",
+					 afterPath.c_str(), okAfter ? "ok" : "FAILED", fragmentUrl.c_str());
+	}
+}
 
 
 bool IsoBmffHelper::ConvertToKeyFrame(AampGrowableBuffer &buffer)
@@ -72,14 +126,12 @@ bool IsoBmffHelper::RestampPts(AampGrowableBuffer &buffer, int64_t ptsOffset, st
 		AAMPLOG_WARN("[MEMDBG] [%s] RestampPts buffer len[%zu] > avail[%zu] - AampGrowableBuffer already corrupt",
 					trackName, dbgLen, dbgAvail);
 	}
-	// Bytes between len and avail are allocated but unused; any change to them means an overrun past len.
-	constexpr size_t kGuardBytes = 64;
-	size_t guardLen = 0;
-	uint8_t guardCopy[kGuardBytes];
-	if (dbgPtr && dbgAvail > dbgLen)
+	// [MEMDBG] Snapshot the whole allocation [0, avail) - fragment data plus unused capacity - so that
+	// after restamping every byte except the TFDT PTS fields can be verified as unchanged.
+	std::vector<uint8_t> dbgBefore;
+	if (dbgPtr && dbgAvail > 0)
 	{
-		guardLen = std::min(kGuardBytes, dbgAvail - dbgLen);
-		memcpy(guardCopy, dbgPtr + dbgLen, guardLen);
+		dbgBefore.assign(reinterpret_cast<const uint8_t*>(dbgPtr), reinterpret_cast<const uint8_t*>(dbgPtr) + dbgAvail);
 	}
 
 	isoBmffBuffer.setBuffer(reinterpret_cast<uint8_t*>(buffer.GetPtr()), buffer.GetLen() );
@@ -104,11 +156,61 @@ bool IsoBmffHelper::RestampPts(AampGrowableBuffer &buffer, int64_t ptsOffset, st
 		{
 			AAMPLOG_WARN("[MEMDBG] [%s] RestampPts buffer changed during restamp: ptr %p->%p len %zu->%zu avail %zu->%zu (concurrent access?)",
 						trackName, dbgPtr, buffer.GetPtr(), dbgLen, buffer.GetLen(), dbgAvail, buffer.GetAvail());
+			// The old allocation may already be freed, so compare is not possible; dump the snapshot and the current contents.
+			DumpRestampBuffers(trackName, fragmentUrl, dbgBefore.data(), dbgBefore.size(),
+							   reinterpret_cast<const uint8_t*>(buffer.GetPtr()), buffer.GetPtr() ? buffer.GetAvail() : 0, dbgLen);
 		}
-		else if (guardLen && memcmp(guardCopy, dbgPtr + dbgLen, guardLen) != 0)
+		else if (!dbgBefore.empty())
 		{
-			AAMPLOG_WARN("[MEMDBG] [%s] RestampPts wrote past end of fragment (bytes after len[%zu] modified) buf[%p] url %s",
-						trackName, dbgLen, dbgPtr, fragmentUrl.c_str());
+			// Bytes restampPts() is allowed to change: the TFDT baseMediaDecodeTime fields.
+			std::vector<std::pair<size_t, size_t>> ptsRanges;
+			isoBmffBuffer.getPtsWriteRanges(ptsRanges);
+			std::sort(ptsRanges.begin(), ptsRanges.end());
+
+			const uint8_t *after = reinterpret_cast<const uint8_t*>(dbgPtr);
+			size_t rangeIdx = 0;
+			size_t changedOutside = 0;
+			size_t changedInPts = 0;
+			size_t firstChanged = SIZE_MAX;
+			size_t lastChanged = 0;
+			for (size_t i = 0; i < dbgAvail; i++)
+			{
+				while (rangeIdx < ptsRanges.size() && i >= ptsRanges[rangeIdx].first + ptsRanges[rangeIdx].second)
+				{
+					rangeIdx++;
+				}
+				const bool inPtsField = (rangeIdx < ptsRanges.size() && i >= ptsRanges[rangeIdx].first);
+				if (dbgBefore[i] != after[i])
+				{
+					if (inPtsField)
+					{
+						changedInPts++;
+					}
+					else
+					{
+						if (firstChanged == SIZE_MAX)
+						{
+							firstChanged = i;
+						}
+						lastChanged = i;
+						changedOutside++;
+					}
+				}
+			}
+
+			if (changedOutside > 0)
+			{
+				AAMPLOG_WARN("[MEMDBG] [%s] RestampPts modified %zu byte(s) OUTSIDE the TFDT PTS fields: first offset[%zu] last offset[%zu] (%s) len[%zu] avail[%zu] ptsFields[%zu] ptsBytesChanged[%zu] buf[%p] url %s",
+							trackName, changedOutside, firstChanged, lastChanged,
+							(lastChanged >= dbgLen) ? "includes bytes past fragment end" : "within fragment",
+							dbgLen, dbgAvail, ptsRanges.size(), changedInPts, dbgPtr, fragmentUrl.c_str());
+				DumpRestampBuffers(trackName, fragmentUrl, dbgBefore.data(), dbgBefore.size(), after, dbgAvail, dbgLen);
+			}
+			else
+			{
+				AAMPLOG_WARN("[MEMDBG] [%s] RestampPts buffer verified: only TFDT PTS bytes changed (ptsFields[%zu] ptsBytesChanged[%zu] len[%zu] avail[%zu])",
+							trackName, ptsRanges.size(), changedInPts, dbgLen, dbgAvail);
+			}
 		}
 		if (!restampOk)
 		{

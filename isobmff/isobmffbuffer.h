@@ -29,6 +29,7 @@
 #include <stddef.h>
 #include <vector>
 #include <string>
+#include <utility>
 #include <cstdint>
 #include "AampLogManager.h"
 
@@ -374,6 +375,14 @@ public:
 	 * @return Box handle list if Box found at index given. NULL otherwise
 	 */
 	std::vector<Box*> *getParsedBoxes();
+
+	/**
+	 * @fn getPtsWriteRanges
+	 * @brief [MEMDBG] Debug helper: byte ranges (offset from buffer start, length) that restampPts()
+	 *        is allowed to modify, i.e. the TFDT baseMediaDecodeTime fields inside moof/traf.
+	 * @param[out] ranges - list of {offset, length} pairs; cleared before filling
+	 */
+	void getPtsWriteRanges(std::vector<std::pair<size_t, size_t>> &ranges) const;
 
 	/**
 	 * @fn getBox

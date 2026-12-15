@@ -827,6 +827,48 @@ std::vector<Box*> *IsoBmffBuffer::getParsedBoxes()
 }
 
 /**
+ *  @brief [MEMDBG] Collect the TFDT baseMediaDecodeTime byte ranges that restampPts() may write.
+ *         Mirrors the moof/traf -> tfdt walk done by restampPtsUsingParsedBoxes().
+ */
+static void collectPtsWriteRanges(const std::vector<Box*> *boxes, const uint8_t *bufStart, size_t bufLen,
+	std::vector<std::pair<size_t, size_t>> &ranges)
+{
+	if (boxes == nullptr)
+	{
+		return;
+	}
+	for (const Box *box : *boxes)
+	{
+		if (IS_TYPE(box->getType(), Box::MOOF) || IS_TYPE(box->getType(), Box::TRAF))
+		{
+			if (box->hasChildren())
+			{
+				collectPtsWriteRanges(box->getChildren(), bufStart, bufLen, ranges);
+			}
+		}
+		else if (IS_TYPE(box->getType(), Box::TFDT))
+		{
+			const TfdtBox *tfdtBox = dynamic_cast<const TfdtBox*>(box);
+			if (tfdtBox != nullptr && tfdtBox->getBaseMDTLoc() != nullptr)
+			{
+				const size_t ptsSize = (tfdtBox->getVersion() == 1) ? sizeof(uint64_t) : sizeof(uint32_t);
+				const uint8_t *loc = tfdtBox->getBaseMDTLoc();
+				if (loc >= bufStart && (loc + ptsSize) <= (bufStart + bufLen))
+				{
+					ranges.emplace_back(static_cast<size_t>(loc - bufStart), ptsSize);
+				}
+			}
+		}
+	}
+}
+
+void IsoBmffBuffer::getPtsWriteRanges(std::vector<std::pair<size_t, size_t>> &ranges) const
+{
+	ranges.clear();
+	collectPtsWriteRanges(&boxes, buffer, bufSize, ranges);
+}
+
+/**
  *  @brief Get list of box handles in a parsed buffer
  */
 size_t IsoBmffBuffer::getParsedBoxesSize()
