@@ -7715,7 +7715,6 @@ void StreamAbstractionAAMP_MPD::StreamSelection( bool newTune, bool forceSpeedsC
 							pMediaStreamContext->profileChanged = true;
 							pMediaStreamContext->adaptationSetIdx = iAdaptationSet;
 							mActiveTracks.Store({eMEDIATYPE_VIDEO});
-							isIframeAdaptationAvailable = true;
 							if(!mMPDParseHelper->GetContentProtection(adaptationSet).empty())
 							{
 								encryptedIframeTrackPresent = true;
@@ -9197,7 +9196,6 @@ void StreamAbstractionAAMP_MPD::UpdateCulledAndDurationFromPeriodInfo(std::vecto
 			}
 		}
 		double firstPeriodStart = mMPDParseHelper->GetPeriodStartTime(firstPeriodIdx,mLastPlaylistDownloadTimeMs);
-		double availStartTime = mMPDParseHelper->GetAvailabilityStartTime();
 		double lastPeriodStart = 0;
 		if (firstPeriodIdx == lastPeriodIdx)
 		{
@@ -13527,7 +13525,7 @@ bool StreamAbstractionAAMP_MPD::onAdEvent(AdEvent evt, double &adOffset)
 		if(AdState::IN_ADBREAK_AD_PLAYING == mCdaiObject->mAdState)
 		{
 			AdNode &adNode = mCdaiObject->mCurAds->at(mCdaiObject->mCurAdIdx);
-			if(NULL == adNode.mpd)
+			if(!adNode.mpd)
 			{
 				//Need to ensure that mpd is available, if not available, download it (mostly from FOG)
 				bool finalManifest = false;
@@ -13538,7 +13536,7 @@ bool StreamAbstractionAAMP_MPD::onAdEvent(AdEvent evt, double &adOffset)
 				{
 					AAMPLOG_WARN("[CDAI]: Ad playback failed. Not able to download Ad manifest. Aborted by callback.");
 				}
-				if(NULL == adNode.mpd)
+				if(!adNode.mpd)
 				{
 					AAMPLOG_WARN("[CDAI]: Ad playback failed. Not able to download Ad manifest from FOG.");
 					mCdaiObject->mAdState = AdState::IN_ADBREAK_AD_NOT_PLAYING;

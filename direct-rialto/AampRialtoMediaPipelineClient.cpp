@@ -181,3 +181,9 @@ void AampRialtoMediaPipelineClient::notifyFirstFrameReceived(int32_t sourceId)
 {
 	AAMPLOG_TRACE("Not Implemented - sourceId=%d", sourceId);
 }
+
+void AampRialtoMediaPipelineClient::notifyMetric(const firebolt::rialto::MetricEvent &metric)
+{
+	(void)metric;
+	AAMPLOG_TRACE("Not Implemented");
+}
