@@ -73,6 +73,7 @@ OCDMSessionAdapter::OCDMSessionAdapter(DrmHelperPtr drmHelper, DrmCallbacks *cal
 		m_usableKeys(),
 		m_usableKeysMutex()
 {
+	const long long constructorStartUs = GetSteadyTimeUS();
 	MW_LOG_WARN("OCDMSessionAdapter :: enter ");
 	MW_LOG_WARN("OCDMSessionAdapter :: key process timeout is %d", drmHelper->keyProcessTimeout());
 
@@ -80,20 +81,30 @@ OCDMSessionAdapter::OCDMSessionAdapter(DrmHelperPtr drmHelper, DrmCallbacks *cal
 
 	// Get output protection pointer
 	m_pOutputProtection = PlayerExternalsInterface::GetPlayerExternalsInterfaceInstance();
+	const long long constructorEndUs = GetSteadyTimeUS();
+	MW_LOG_MIL("CDM_INIT stage:adapterConstructor session:%p startUs:%lld steadyTimeUs:%lld durationUs:%lld",
+		static_cast<void*>(this), constructorStartUs, constructorEndUs, constructorEndUs - constructorStartUs);
 	MW_LOG_WARN("OCDMSessionAdapter :: exit ");
 }
 
 
 void OCDMSessionAdapter::initDRMSystem()
 {
+	const long long lockStartUs = GetSteadyTimeUS();
 	std::lock_guard<std::mutex> guard(decryptMutex);
+	const long long lockEndUs = GetSteadyTimeUS();
 	MW_LOG_WARN("initDRMSystem :: enter ");
 	if (m_pOpenCDMSystem == nullptr) {
+		const long long createStartUs = GetSteadyTimeUS();
 #ifdef USE_THUNDER_OCDM_API_0_2
 		m_pOpenCDMSystem = opencdm_create_system(m_keySystem.c_str());
 #else
 		m_pOpenCDMSystem = opencdm_create_system();
 #endif
+		const long long createEndUs = GetSteadyTimeUS();
+		MW_LOG_MIL("CDM_INIT stage:createSystem session:%p startUs:%lld steadyTimeUs:%lld durationUs:%lld decryptLockWaitUs:%lld success:%d",
+			static_cast<void*>(this), createStartUs, createEndUs, createEndUs - createStartUs,
+			lockEndUs - lockStartUs, m_pOpenCDMSystem != nullptr);
 		if (m_pOpenCDMSystem == nullptr) {
 			MW_LOG_ERR("opencdm_create_system() FAILED");
 		}
@@ -104,6 +115,7 @@ void OCDMSessionAdapter::initDRMSystem()
 
 OCDMSessionAdapter::~OCDMSessionAdapter()
 {
+	const long long destructorStartUs = GetSteadyTimeUS();
 	MW_LOG_WARN("[HHH]OCDMSessionAdapter destructor called! keySystem %s", m_keySystem.c_str());
 	clearDecryptContext();
 
@@ -114,15 +126,21 @@ OCDMSessionAdapter::~OCDMSessionAdapter()
 		m_pOpenCDMSystem = NULL;
 	}
 
+	const long long destructorEndUs = GetSteadyTimeUS();
+	MW_LOG_MIL("CDM_INIT stage:adapterDestructor session:%p startUs:%lld steadyTimeUs:%lld durationUs:%lld",
+		static_cast<void*>(this), destructorStartUs, destructorEndUs, destructorEndUs - destructorStartUs);
 }
 
 
 void OCDMSessionAdapter::generateDRMSession(const uint8_t *f_pbInitData,
 		uint32_t f_cbInitData, std::string &customData)
 {
+	const long long generateStartUs = GetSteadyTimeUS();
 	MW_LOG_INFO("at %p, with %p, %p", this , m_pOpenCDMSystem, m_pOpenCDMSession);
 
+	const long long lockStartUs = GetSteadyTimeUS();
 	std::lock_guard<std::mutex> guard(decryptMutex);
+	const long long lockEndUs = GetSteadyTimeUS();
 	if (m_pOpenCDMSystem == nullptr)
 	{
 		MW_LOG_WARN("OpenCDM system not present, unable to generate DRM session");
@@ -133,7 +151,10 @@ void OCDMSessionAdapter::generateDRMSession(const uint8_t *f_pbInitData,
 		memset(&m_OCDMSessionCallbacks, 0, sizeof(m_OCDMSessionCallbacks));
 		timeBeforeCallback = GetCurrentTimeMS();
 		m_OCDMSessionCallbacks.process_challenge_callback = [](OpenCDMSession* session, void* userData, const char destUrl[], const uint8_t challenge[], const uint16_t challengeSize) {
+			const long long callbackUs = GetSteadyTimeUS();
 			OCDMSessionAdapter* userSession = reinterpret_cast<OCDMSessionAdapter*>(userData);
+			MW_LOG_MIL("CDM_INIT stage:challengeCallback session:%p steadyTimeUs:%lld",
+				static_cast<void*>(userSession), callbackUs);
 			userSession->timeBeforeCallback = ((GetCurrentTimeMS())-(userSession->timeBeforeCallback));
 			MW_LOG_WARN( "Duration for process_challenge_callback %lld",(userSession->timeBeforeCallback));
 			userSession->processOCDMChallenge(destUrl, challenge, challengeSize);
@@ -154,6 +175,7 @@ void OCDMSessionAdapter::generateDRMSession(const uint8_t *f_pbInitData,
 		const unsigned char *customDataMessage = customData.empty() ? nullptr:reinterpret_cast<const unsigned char *>(customData.c_str()) ;
 		const uint16_t customDataMessageLength = customData.length();
 		MW_LOG_INFO("data length : %d: ", customDataMessageLength);
+		const long long constructStartUs = GetSteadyTimeUS();
 #ifdef USE_THUNDER_OCDM_API_0_2
 	OpenCDMError ocdmRet = opencdm_construct_session(m_pOpenCDMSystem, LicenseType::Temporary, "cenc",
 #else
@@ -164,17 +186,25 @@ void OCDMSessionAdapter::generateDRMSession(const uint8_t *f_pbInitData,
 				  &m_OCDMSessionCallbacks,
 				  static_cast<void*>(this),
 				  &m_pOpenCDMSession);
+		const long long constructEndUs = GetSteadyTimeUS();
+		MW_LOG_MIL("CDM_INIT stage:constructSession session:%p startUs:%lld steadyTimeUs:%lld durationUs:%lld result:%d",
+			static_cast<void*>(this), constructStartUs, constructEndUs, constructEndUs - constructStartUs, ocdmRet);
 		if (ocdmRet != ERROR_NONE)
 		{
 			MW_LOG_ERR("Error constructing OCDM session. OCDM err=0x%x", ocdmRet);
 			m_eKeyState = KEY_ERROR;
 		}
 	}
+	const long long generateEndUs = GetSteadyTimeUS();
+	MW_LOG_MIL("CDM_INIT stage:generateSession session:%p startUs:%lld steadyTimeUs:%lld durationUs:%lld decryptLockWaitUs:%lld state:%d",
+		static_cast<void*>(this), generateStartUs, generateEndUs, generateEndUs - generateStartUs,
+		lockEndUs - lockStartUs, m_eKeyState);
 }
 
 
 void OCDMSessionAdapter::processOCDMChallenge(const char destUrl[], const uint8_t challenge[], const uint16_t challengeSize) {
 
+	const long long processStartUs = GetSteadyTimeUS();
 	MW_LOG_INFO("at %p, with %p, %p", this , m_pOpenCDMSystem, m_pOpenCDMSession);
 
 	const std::string challengeData(reinterpret_cast<const char *>(challenge), challengeSize);
@@ -187,6 +217,8 @@ void OCDMSessionAdapter::processOCDMChallenge(const char destUrl[], const uint8_
 	// Example message: individualization-request:Type:(payload)
 	if ((delimiterPos != std::string::npos) && (individualisationTypes.count(messageType) > 0))
 	{
+		MW_LOG_MIL("CDM_INIT stage:individualization session:%p steadyTimeUs:%lld",
+			static_cast<void*>(this), GetSteadyTimeUS());
 		MW_LOG_WARN("processOCDMChallenge received message with type=%s", messageType.c_str());
 
 		if (m_drmCallbacks)
@@ -203,7 +235,11 @@ void OCDMSessionAdapter::processOCDMChallenge(const char destUrl[], const uint8_
 		m_destUrl.assign(destUrl);
 		MW_LOG_WARN("processOCDMChallenge destUrl = %s (default value used as drm server)", m_destUrl.c_str());
 
+		const long long signalUs = GetSteadyTimeUS();
 		m_challengeReady.signal();
+		MW_LOG_MIL("CDM_INIT stage:challengeReady session:%p startUs:%lld steadyTimeUs:%lld processingUs:%lld renewal:%d",
+			static_cast<void*>(this), processStartUs, signalUs, signalUs - processStartUs,
+			messageType == LICENSE_RENEWAL_MESSAGE_TYPE);
 	}
 
 	if(messageType == LICENSE_RENEWAL_MESSAGE_TYPE)
@@ -253,12 +289,16 @@ void OCDMSessionAdapter::keysUpdatedOCDM() {
 
 DrmData * OCDMSessionAdapter::generateKeyRequest(string& destinationURL, uint32_t timeout)
 {
+	const long long requestStartUs = GetSteadyTimeUS();
 	MW_LOG_INFO("at %p, with %p, %p", this , m_pOpenCDMSystem, m_pOpenCDMSession);
 	DrmData * result = NULL;
 
 	m_eKeyState = KEY_ERROR;
 
-	if (m_challengeReady.wait(timeout) == true) {
+	const long long waitStartUs = GetSteadyTimeUS();
+	const bool challengeReady = m_challengeReady.wait(timeout);
+	const long long waitEndUs = GetSteadyTimeUS();
+	if (challengeReady == true) {
 		if (m_challenge.empty() != true) {
 			std::string delimiter (":Type:");
 			std::string requestType (m_challenge.substr(0, m_challenge.find(delimiter)));
@@ -277,6 +317,10 @@ DrmData * OCDMSessionAdapter::generateKeyRequest(string& destinationURL, uint32_
 	} else {
 		MW_LOG_WARN("Timed out waiting for keyRequest");
 	}
+	const long long requestEndUs = GetSteadyTimeUS();
+	MW_LOG_MIL("CDM_INIT stage:keyRequest session:%p startUs:%lld steadyTimeUs:%lld durationUs:%lld challengeWaitUs:%lld signalled:%d success:%d",
+		static_cast<void*>(this), requestStartUs, requestEndUs, requestEndUs - requestStartUs,
+		waitEndUs - waitStartUs, challengeReady, result != nullptr);
 	return result;
 }
 
@@ -408,13 +452,22 @@ KeyState OCDMSessionAdapter::getState()
 
 void OCDMSessionAdapter:: clearDecryptContext()
 {
+	const long long clearStartUs = GetSteadyTimeUS();
 	MW_LOG_WARN("[HHH] clearDecryptContext.");
 
+	const long long lockStartUs = GetSteadyTimeUS();
 	std::lock_guard<std::mutex> guard(decryptMutex);
+	const long long lockEndUs = GetSteadyTimeUS();
 
 	if (m_pOpenCDMSession) {
-		opencdm_session_close(m_pOpenCDMSession);
-		opencdm_destruct_session(m_pOpenCDMSession);
+		const long long closeStartUs = GetSteadyTimeUS();
+		const OpenCDMError closeResult = opencdm_session_close(m_pOpenCDMSession);
+		const long long closeEndUs = GetSteadyTimeUS();
+		const OpenCDMError destructResult = opencdm_destruct_session(m_pOpenCDMSession);
+		const long long destructEndUs = GetSteadyTimeUS();
+		MW_LOG_MIL("CDM_INIT stage:closeSession session:%p startUs:%lld steadyTimeUs:%lld closeUs:%lld destructUs:%lld closeResult:%d destructResult:%d",
+			static_cast<void*>(this), closeStartUs, destructEndUs, closeEndUs - closeStartUs,
+			destructEndUs - closeEndUs, closeResult, destructResult);
 		m_pOpenCDMSession = NULL;
 	}
 
@@ -423,6 +476,9 @@ void OCDMSessionAdapter:: clearDecryptContext()
 		std::lock_guard<std::mutex> keyLock(m_usableKeysMutex);
 		m_usableKeys.clear();
 	}
+	const long long clearEndUs = GetSteadyTimeUS();
+	MW_LOG_MIL("CDM_INIT stage:clearDecryptContext session:%p startUs:%lld steadyTimeUs:%lld durationUs:%lld decryptLockWaitUs:%lld",
+		static_cast<void*>(this), clearStartUs, clearEndUs, clearEndUs - clearStartUs, lockEndUs - lockStartUs);
 
 	m_eKeyState = KEY_INIT;
 }

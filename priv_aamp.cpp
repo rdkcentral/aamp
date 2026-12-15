@@ -3714,6 +3714,8 @@ void PrivateInstanceAAMP::LogTuneComplete(void)
  */
 void PrivateInstanceAAMP::LogFirstFrame(void)
 {
+	AAMPLOG_MIL("DRM_TUNE_METRIC firstFrameSignal sessionId:%s steadyTimeMs:%lld",
+		GetSessionId().c_str(), (long long)NOW_STEADY_TS_MS);
 	profiler.ProfilePerformed(PROFILE_BUCKET_FIRST_FRAME);
 }
 

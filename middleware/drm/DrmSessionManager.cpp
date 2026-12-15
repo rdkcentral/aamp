@@ -455,7 +455,13 @@ DrmSession* DrmSessionManager::createDrmSession(int &responseCode, int &err, std
 	}
 
 	// protect createDrmSession multi-thread calls; found during PR 4.0 DRM testing
+	const long long lockWaitStartUs = GetSteadyTimeUS();
 	std::lock_guard<std::mutex> guard(mDrmSessionLock);
+	const long long lockAcquiredUs = GetSteadyTimeUS();
+	MW_LOG_MIL("CDM_INIT stage:managerLock manager:%p type:%d startUs:%lld steadyTimeUs:%lld waitUs:%lld",
+		static_cast<void*>(this), streamType, lockWaitStartUs, lockAcquiredUs, lockAcquiredUs - lockWaitStartUs);
+	MW_LOG_MIL("DRM_SESSION_MANAGER steadyTimeMs:%lld lockWaitMs:%lld type:%d keySystem:%s",
+		lockAcquiredUs / 1000, (lockAcquiredUs - lockWaitStartUs) / 1000, streamType, drmHelper->ocdmSystemId().c_str());
 
 	int cdmError = -1;
 	KeyState code = KEY_ERROR;
@@ -473,7 +479,10 @@ DrmSession* DrmSessionManager::createDrmSession(int &responseCode, int &err, std
 	/**
 	 * Create drm session without primaryKeyId markup OR retrieve old DRM session.
 	 */
+	const long long lookupStartMs = GetSteadyTimeUS() / 1000;
 	code = getDrmSession(err, drmHelper, selectedSlot,  Instance);
+	MW_LOG_MIL("DRM_SESSION_MANAGER steadyTimeMs:%lld lookupMs:%lld slot:%d state:%d type:%d",
+		GetSteadyTimeUS() / 1000, GetSteadyTimeUS() / 1000 - lookupStartMs, selectedSlot, code, streamType);
 	/**
 	 * KEY_READY code indicates that a previously created session is being reused.
 	 */
@@ -485,7 +494,11 @@ DrmSession* DrmSessionManager::createDrmSession(int &responseCode, int &err, std
 	std::vector<uint8_t> keyId;
 	drmHelper->getKey(keyId);
 	/* callback to initiate content protection data update */
+	const long long contentUpdateStartUs = GetSteadyTimeUS();
 	mCustomData = ContentUpdateCb(drmHelper, streamType, keyId, isContentProcess);
+	const long long contentUpdateEndUs = GetSteadyTimeUS();
+	MW_LOG_MIL("CDM_INIT stage:contentUpdate manager:%p slot:%d type:%d state:%d startUs:%lld steadyTimeUs:%lld durationUs:%lld",
+		static_cast<void*>(this), selectedSlot, streamType, code, contentUpdateStartUs, contentUpdateEndUs, contentUpdateEndUs - contentUpdateStartUs);
 	if (code == KEY_READY)
 	{
 		return drmSessionContexts[selectedSlot].drmSession;
@@ -496,7 +509,10 @@ DrmSession* DrmSessionManager::createDrmSession(int &responseCode, int &err, std
 		MW_LOG_WARN(" Unable to get DrmSession : Key State %d ", code);
 		return nullptr;
 	}
+	const long long initStartMs = GetSteadyTimeUS() / 1000;
 	code = initializeDrmSession(drmHelper, selectedSlot,  err);
+	MW_LOG_MIL("DRM_SESSION_MANAGER steadyTimeMs:%lld initMs:%lld slot:%d state:%d",
+		GetSteadyTimeUS() / 1000, GetSteadyTimeUS() / 1000 - initStartMs, selectedSlot, code);
 	if (code != KEY_INIT)
 	{
 		MW_LOG_WARN(" Unable to initialize DrmSession : Key State %d ", code);
@@ -528,7 +544,10 @@ DrmSession* DrmSessionManager::createDrmSession(int &responseCode, int &err, std
 	 */
 	bool reusingPooledSession = mContentSecurityManagerSession.isSessionValid();
 	auto licenseRetryHelper = drmHelper;
+	const long long licenseStartMs = GetSteadyTimeUS() / 1000;
 	code =this->AcquireLicenseCb(responseCode, std::move(drmHelper), selectedSlot, cdmError,  (GstMediaType)streamType, metaDataPtr, false);
+	MW_LOG_MIL("DRM_SESSION_MANAGER steadyTimeMs:%lld licenseMs:%lld slot:%d state:%d retry:0",
+		GetSteadyTimeUS() / 1000, GetSteadyTimeUS() / 1000 - licenseStartMs, selectedSlot, code);
 	if (code != KEY_READY && reusingPooledSession &&
 			sessionMgrState != SessionMgrState::eSESSIONMGR_INACTIVE)
 	{
@@ -548,7 +567,10 @@ DrmSession* DrmSessionManager::createDrmSession(int &responseCode, int &err, std
 			mContentSecurityManagerSession.setSessionInvalid();
 			ContentSecurityManager::GetInstance()->ReleaseSession(localSession.getSessionID());
 		}
+		const long long retryStartMs = GetSteadyTimeUS() / 1000;
 		code =this->AcquireLicenseCb(responseCode, std::move(licenseRetryHelper), selectedSlot, cdmError,  (GstMediaType)streamType, metaDataPtr, false);
+		MW_LOG_MIL("DRM_SESSION_MANAGER steadyTimeMs:%lld licenseMs:%lld slot:%d state:%d retry:1",
+			GetSteadyTimeUS() / 1000, GetSteadyTimeUS() / 1000 - retryStartMs, selectedSlot, code);
 	}
 	if (code != KEY_READY)
 	{
@@ -712,6 +734,7 @@ bool DrmSessionManager::ValidateMultiKeySlot(const std::vector<uint8_t> &keyId, 
  */
 KeyState DrmSessionManager::getDrmSession(int &err, std::shared_ptr<DrmHelper> drmHelper, int &selectedSlot, DrmCallbacks* Instance, bool isPrimarySession)
 {
+	const long long lookupStartUs = GetSteadyTimeUS();
 	KeyState code = KEY_ERROR;
 	bool keySlotFound = false;
 	bool isCachedKeyId = false;
@@ -835,7 +858,12 @@ KeyState DrmSessionManager::getDrmSession(int &err, std::shared_ptr<DrmHelper> d
 
 	selectedSlot = sessionSlot;
 	const std::string systemId = drmHelper->ocdmSystemId();
+	const long long slotLockStartUs = GetSteadyTimeUS();
 	std::lock_guard<std::mutex> guard(drmSessionContexts[sessionSlot].sessionMutex);
+	const long long slotLockEndUs = GetSteadyTimeUS();
+	MW_LOG_MIL("CDM_INIT stage:slotLookup manager:%p slot:%d cachedKey:%d startUs:%lld steadyTimeUs:%lld lookupUs:%lld slotLockWaitUs:%lld",
+		static_cast<void*>(this), sessionSlot, isCachedKeyId, lookupStartUs, slotLockEndUs,
+		slotLockStartUs - lookupStartUs, slotLockEndUs - slotLockStartUs);
 	if (drmSessionContexts[sessionSlot].drmSession != NULL)
 	{
 		if (drmHelper->ocdmSystemId() != drmSessionContexts[sessionSlot].drmSession->getKeySystem())
@@ -864,6 +892,9 @@ KeyState DrmSessionManager::getDrmSession(int &err, std::shared_ptr<DrmHelper> d
 			if (isKeyIdFound)
 			{
 				KeyState existingState = drmSessionContexts[sessionSlot].drmSession->getState();
+				MW_LOG_MIL("CDM_INIT stage:reuseCandidate manager:%p slot:%d session:%p state:%d steadyTimeUs:%lld",
+					static_cast<void*>(this), sessionSlot, static_cast<void*>(drmSessionContexts[sessionSlot].drmSession),
+					existingState, GetSteadyTimeUS());
 				if (existingState == KEY_READY)
 				{
 					MW_LOG_INFO("Found drm session READY with same keyID %s - Reusing drm session", keyIdDebugStr.c_str());
@@ -885,7 +916,13 @@ KeyState DrmSessionManager::getDrmSession(int &err, std::shared_ptr<DrmHelper> d
 				}
 				else if (existingState <= KEY_READY)
 				{
-					if (drmSessionContexts[sessionSlot].drmSession->waitForState(KEY_READY, drmHelper->keyProcessTimeout()))
+					const long long waitStartUs = GetSteadyTimeUS();
+					const bool ready = drmSessionContexts[sessionSlot].drmSession->waitForState(KEY_READY, drmHelper->keyProcessTimeout());
+					const long long waitEndUs = GetSteadyTimeUS();
+					MW_LOG_MIL("CDM_INIT stage:existingSessionWait manager:%p slot:%d session:%p startUs:%lld steadyTimeUs:%lld durationUs:%lld ready:%d",
+						static_cast<void*>(this), sessionSlot, static_cast<void*>(drmSessionContexts[sessionSlot].drmSession),
+						waitStartUs, waitEndUs, waitEndUs - waitStartUs, ready);
+					if (ready)
 					{
 						MW_LOG_WARN("Waited for drm session READY with same keyID %s - Reusing drm session", keyIdDebugStr.c_str());
 						return KEY_READY;
@@ -917,12 +954,27 @@ KeyState DrmSessionManager::getDrmSession(int &err, std::shared_ptr<DrmHelper> d
 		 * call already in flight against this session finishes, so the delete
 		 * below cannot race with OCDMSessionAdapter::verifyOutputProtection()/
 		 * decrypt() running on the old pipeline's multiqueue thread. */
+		const long long drainStartUs = GetSteadyTimeUS();
 		drmSessionContexts[sessionSlot].drmSession->PrepareForDestruction();
+		const long long deleteStartUs = GetSteadyTimeUS();
 		MW_SAFE_DELETE(drmSessionContexts[sessionSlot].drmSession);
+		const long long deleteEndUs = GetSteadyTimeUS();
+		MW_LOG_MIL("CDM_INIT stage:eviction manager:%p slot:%d startUs:%lld steadyTimeUs:%lld drainUs:%lld deleteUs:%lld",
+			static_cast<void*>(this), sessionSlot, drainStartUs, deleteEndUs,
+			deleteStartUs - drainStartUs, deleteEndUs - deleteStartUs);
 	}
-        this->ProfileUpdateCb();
+	const long long profileStartUs = GetSteadyTimeUS();
+	this->ProfileUpdateCb();
+	const long long profileEndUs = GetSteadyTimeUS();
+	MW_LOG_MIL("CDM_INIT stage:profileUpdate manager:%p slot:%d startUs:%lld steadyTimeUs:%lld durationUs:%lld",
+		static_cast<void*>(this), sessionSlot, profileStartUs, profileEndUs, profileEndUs - profileStartUs);
 
+	const long long factoryStartUs = GetSteadyTimeUS();
 	drmSessionContexts[sessionSlot].drmSession = DrmSessionFactory::GetDrmSession(drmHelper, Instance);
+	const long long factoryEndUs = GetSteadyTimeUS();
+	MW_LOG_MIL("CDM_INIT stage:factory manager:%p slot:%d session:%p startUs:%lld steadyTimeUs:%lld durationUs:%lld",
+		static_cast<void*>(this), sessionSlot, static_cast<void*>(drmSessionContexts[sessionSlot].drmSession),
+		factoryStartUs, factoryEndUs, factoryEndUs - factoryStartUs);
 	if (drmSessionContexts[sessionSlot].drmSession != NULL)
 	{
 		MW_LOG_INFO("Created new DrmSession for DrmSystemId %s", systemId.c_str());
@@ -957,11 +1009,19 @@ KeyState DrmSessionManager::initializeDrmSession(std::shared_ptr<DrmHelper> drmH
 	KeyState code = KEY_ERROR;
 
 	std::vector<uint8_t> drmInitData;
+	const long long initDataStartUs = GetSteadyTimeUS();
 	drmHelper->createInitData(drmInitData);
-
+	const long long initDataEndUs = GetSteadyTimeUS();
 	std::lock_guard<std::mutex> guard(drmSessionContexts[sessionSlot].sessionMutex);
+	const long long sessionLockEndUs = GetSteadyTimeUS();
+	MW_LOG_MIL("CDM_INIT stage:initData manager:%p slot:%d session:%p startUs:%lld steadyTimeUs:%lld initDataUs:%lld sessionLockWaitUs:%lld",
+		static_cast<void*>(this), sessionSlot, static_cast<void*>(drmSessionContexts[sessionSlot].drmSession),
+		initDataStartUs, sessionLockEndUs, initDataEndUs - initDataStartUs, sessionLockEndUs - initDataEndUs);
 	MW_LOG_INFO("DRM session Custom Data - %s ", mCustomData.empty()?"NULL":mCustomData.c_str());
+	const long long generateStartMs = GetSteadyTimeUS() / 1000;
 	drmSessionContexts[sessionSlot].drmSession->generateDRMSession(drmInitData.data(), (uint32_t)drmInitData.size(), mCustomData);
+	MW_LOG_MIL("DRM_SESSION_MANAGER steadyTimeMs:%lld generateSessionMs:%lld slot:%d",
+		GetSteadyTimeUS() / 1000, GetSteadyTimeUS() / 1000 - generateStartMs, sessionSlot);
 
 	code = drmSessionContexts[sessionSlot].drmSession->getState();
 	if (code != KEY_INIT)

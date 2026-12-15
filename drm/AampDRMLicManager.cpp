@@ -252,7 +252,10 @@ KeyState AampDRMLicenseManager::acquireLicense( int& responseCode, const std::sh
 		AAMPLOG_INFO("Request to generate license challenge to the aampDRMSession(CDM)");
 
 		ChallengeInfo challengeInfo;
+		const long long challengeStartMs = NOW_STEADY_TS_MS;
 		challengeInfo.data.reset(mDrmSessionManager->drmSessionContexts[sessionSlot].drmSession->generateKeyRequest(challengeInfo.url, drmHelper->licenseGenerateTimeout()));
+		AAMPLOG_MIL("DRM_LICENSE steadyTimeMs:%lld challengeMs:%lld slot:%d type:%d",
+			(long long)NOW_STEADY_TS_MS, NOW_STEADY_TS_MS - challengeStartMs, sessionSlot, streamType);
 		code = mDrmSessionManager->drmSessionContexts[sessionSlot].drmSession->getState();
 
 		if (code != KEY_PENDING)
@@ -344,6 +347,7 @@ KeyState AampDRMLicenseManager::acquireLicense( int& responseCode, const std::sh
 				{
 					aampInstance->profiler.ProfileBegin(PROFILE_BUCKET_LA_NETWORK);
 				}
+				const long long licenseNetworkStartMs = NOW_STEADY_TS_MS;
 				bool isContentMetadataAvailable = configureLicenseServerParameters(drmHelper, licenseRequest, licenseServerProxy, challengeInfo, aampInstance);
 				if (isContentMetadataAvailable)
 				{
@@ -377,6 +381,9 @@ KeyState AampDRMLicenseManager::acquireLicense( int& responseCode, const std::sh
 				      eventHandle->setSecclientError(false);
 			              licenseResponse.reset(getLicense(licenseRequest, &httpResponseCode, streamType, aampInstance, eventHandle, &mLicenseDownloader[sessionSlot],std::move(licenseServerProxy)));
 				}
+				AAMPLOG_MIL("DRM_LICENSE steadyTimeMs:%lld networkMs:%lld slot:%d type:%d secClient:%d httpCode:%d",
+					(long long)NOW_STEADY_TS_MS, NOW_STEADY_TS_MS - licenseNetworkStartMs, sessionSlot, streamType,
+					isContentMetadataAvailable, httpResponseCode);
 
 				//Check if license req is aborted. If yes, ignore the response.
 				if(licenseRequestAbort.load(std::memory_order_acquire))
@@ -517,7 +524,11 @@ KeyState AampDRMLicenseManager::processLicenseResponse(std::shared_ptr<DrmHelper
 		aampInstance->profiler.ProfileBegin(PROFILE_BUCKET_LA_POSTPROC);
 	}
 
+	const long long processKeyStartMs = NOW_STEADY_TS_MS;
 	cdmError = mDrmSessionManager->drmSessionContexts[sessionSlot].drmSession->processDRMKey(licenseResponse.get(), drmHelper->keyProcessTimeout());
+	AAMPLOG_MIL("DRM_LICENSE steadyTimeMs:%lld processKeyMs:%lld slot:%d state:%d cdmError:%d",
+		(long long)NOW_STEADY_TS_MS, NOW_STEADY_TS_MS - processKeyStartMs, sessionSlot,
+		mDrmSessionManager->drmSessionContexts[sessionSlot].drmSession->getState(), cdmError);
 
 	if(!isLicenseRenewal)
 	{

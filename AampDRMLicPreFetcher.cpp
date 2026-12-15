@@ -143,10 +143,15 @@ bool AampLicensePreFetcher::QueueContentProtection(DrmHelperPtr drmHelper, std::
 		LicensePreFetchObjectPtr fetchObject = std::make_shared<LicensePreFetchObject>(drmHelper, periodId, adapIdx, type, isVssPeriod);
 		if (fetchObject)
 		{
+			fetchObject->mEnqueuedTimeMs = NOW_STEADY_TS_MS;
 			if(isVssPeriod)
 			{
 				std::lock_guard<std::mutex>lock(mQVssMutex);
 				mVssFetchQueue.push_back(std::move(fetchObject));
+				AAMPLOG_MIL("DRM_PREFETCH queued steadyTimeMs:%lld fetchId:%d type:%d period:%s adaptation:%u vss:1 queueDepth:%zu",
+					mVssFetchQueue.back()->mEnqueuedTimeMs,
+					mVssFetchQueue.back()->mId, mVssFetchQueue.back()->mType, mVssFetchQueue.back()->mPeriodId.c_str(),
+					mVssFetchQueue.back()->mAdaptationIdx, mVssFetchQueue.size());
 				if (!mVssPreFetchThread.joinable())
 				{
 					AAMPLOG_MIL("Starting mVssPreFetchThread");
@@ -170,7 +175,12 @@ bool AampLicensePreFetcher::QueueContentProtection(DrmHelperPtr drmHelper, std::
 					return true;
 				}
 
+				fetchObject->mEnqueuedTimeMs = NOW_STEADY_TS_MS;
 				mFetchQueue.push_back(std::move(fetchObject));
+				AAMPLOG_MIL("DRM_PREFETCH queued steadyTimeMs:%lld fetchId:%d type:%d period:%s adaptation:%u vss:0 queueDepth:%zu",
+					mFetchQueue.back()->mEnqueuedTimeMs,
+					mFetchQueue.back()->mId, mFetchQueue.back()->mType, mFetchQueue.back()->mPeriodId.c_str(),
+					mFetchQueue.back()->mAdaptationIdx, mFetchQueue.size());
 				if (!mPreFetchThread.joinable())
 				{
 					AAMPLOG_MIL("Starting mPreFetchThread");
@@ -516,7 +526,11 @@ bool AampLicensePreFetcher::CreateDRMSession(LicensePreFetchObjectPtr fetchObj)
 	mPrivAAMP->setCurrentDrm(fetchObj->mHelper);
 
 	DrmSession *drmSession = nullptr;
+	const long long createStartMs = NOW_STEADY_TS_MS;
+	const long long queueDelayMs = (fetchObj->mEnqueuedTimeMs > 0) ? createStartMs - fetchObj->mEnqueuedTimeMs : -1;
 	mPrivAAMP->profiler.ProfileBegin(PROFILE_BUCKET_LA_TOTAL);
+	long long acquisitionLockWaitMs = 0;
+	long long sessionCreateDurationMs = 0;
 	{
 		/*
 		 * Serialize license acquisition with start/stop and failure flows.
@@ -538,9 +552,17 @@ bool AampLicensePreFetcher::CreateDRMSession(LicensePreFetchObjectPtr fetchObj)
 		 * mLicenseAcquisitionMutex. That contract is required to avoid recursive
 		 * locking and potential deadlocks.
 		 */
+		const long long lockWaitStartMs = NOW_STEADY_TS_MS;
 		std::lock_guard<std::mutex> lock(mLicenseAcquisitionMutex);
+		acquisitionLockWaitMs = NOW_STEADY_TS_MS - lockWaitStartMs;
+		const long long sessionCreateStartMs = NOW_STEADY_TS_MS;
 		drmSession = licenseManger->createDrmSession( fetchObj->mHelper, mPrivAAMP, e, (int)fetchObj->mType);
+		sessionCreateDurationMs = NOW_STEADY_TS_MS - sessionCreateStartMs;
 	}
+	AAMPLOG_MIL("DRM_PREFETCH complete steadyTimeMs:%lld fetchId:%d type:%d period:%s adaptation:%u queueDelayMs:%lld acquisitionLockWaitMs:%lld sessionCreateMs:%lld totalMs:%lld result:%s",
+		(long long)NOW_STEADY_TS_MS, fetchObj->mId, fetchObj->mType, fetchObj->mPeriodId.c_str(), fetchObj->mAdaptationIdx, queueDelayMs,
+		acquisitionLockWaitMs, sessionCreateDurationMs, NOW_STEADY_TS_MS - createStartMs,
+		drmSession ? "ready" : "failed");
 
 
 	//set failures here 

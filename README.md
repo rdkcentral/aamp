@@ -407,6 +407,46 @@ version#8
 version,build,tuneStartBaseUTCMS,ManifestDLStartTime,ManifestDLTotalTime,ManifestDLFailCount,VideoPlaylistDLStartTime,VideoPlaylistDLTotalTime,VideoPlaylistDLFailCount,AudioPlaylistDLStartTime,AudioPlaylistDLTotalTime,AudioPlaylistDLFailCount,VideoInitDLStartTime,VideoInitDLTotalTime,VideoInitDLFailCount,AudioInitDLStartTime,AudioInitDLTotalTime,AudioInitDLFailCount,VideoFragmentDLStartTime,VideoFragmentDLTotalTime,VideoFragmentDLFailCount,VideoBitRate,AudioFragmentDLStartTime,AudioFragmentDLTotalTime,AudioFragmentDLFailCount,AudioBitRate,drmLicenseAcqStartTime,drmLicenseAcqTotalTime,drmFailErrorCode,LicenseAcqPreProcessingDuration,LicenseAcqNetworkDuration,LicenseAcqPostProcDuration,VideoFragmentDecryptDuration,AudioFragmentDecryptDuration,gstPlayStartTime,gstFirstFrameTime,contentType,streamType,firstTune,playerPreBuffered,playerPreBufferedTime,durationSeconds,interfaceWifi,TuneAttempts,TuneSuccess,FailureReason,Appname,Numbers of TimedMetadata(Ads),StartTime to Report TimedEvent,Time taken to ReportTimedMetadata,TSBEnabled,Total Time,PreviousStopTime,gstDecodeTime
 ```
 ---
+## CDM session initialization timing
+
+MIL-level `CDM_INIT` logs split DRM session setup into the following stages:
+
+| Stage | Measurement |
+| --- | --- |
+| `managerLock` | Session-manager lock wait; includes waits behind other license acquisitions, not just CDM construction. |
+| `slotLookup` | Key extraction/cache selection and per-slot lock wait. `cachedKey` is a key-cache match, not proof of a ready session. |
+| `reuseCandidate`, `existingSessionWait` | Matching session state and any wait for its keys to become ready. State 2 is `KEY_READY`; state 0 is `KEY_INIT`. |
+| `eviction` | Waiting for old decrypt operations to drain, followed by old-session deletion. |
+| `profileUpdate`, `contentUpdate` | Synchronous callbacks before session allocation and initialization respectively. |
+| `factory`, `adapterConstructor`, `createSystem` | Factory allocation, OpenCDM adapter constructor body, and `opencdm_create_system`. |
+| `initData` | Init-data preparation and per-session lock wait. |
+| `generateSession`, `constructSession` | Session-generation wrapper, its decrypt-lock wait, and the `opencdm_construct_session` call. |
+| `challengeCallback`, `challengeReady`, `individualization` | Callback arrival, challenge preparation up to signaling, or an individualization message instead of a normal challenge. |
+| `keyRequest` | Challenge wait and request extraction, excluding license acquisition. |
+| `closeSession`, `clearDecryptContext`, `adapterDestructor` | Old-session close/destruction and cleanup, including lock waits. |
+
+Filter device logs with `grep 'CDM_INIT'`. Retain `DRM_PREFETCH`,
+`DRM_SESSION_MANAGER`, `DRM_LICENSE`, tune-begin and first-frame lines for context.
+The existing `DRM_LICENSE networkMs` measures the enclosing acquisition call;
+it is not necessarily pure HTTP/network latency.
+
+`startUs` and `steadyTimeUs` are monotonic microseconds, not UTC.
+`steadyTimeUs` marks the measured endpoint even if the log is emitted later.
+Divide by 1000 to compare with existing `steadyTimeMs` fields on the same device.
+Correlate process/thread, manager, slot, and session pointers within each object
+lifetime; pointer values can be reused after destruction. No new payload, key ID,
+token, or content URL logging is added by these timing records.
+
+Factory time contains constructor time, which contains system creation; generation
+contains construction. Do not sum nested durations. A challenge callback may arrive
+before `opencdm_construct_session` returns, so callback latency and construction time
+can overlap. Compare its timestamp with `constructSession.startUs` and the
+`challengeReady` endpoint, then use `keyRequest.challengeWaitUs` to identify remaining
+waiting. Initial challenges and renewals must be analyzed separately (`renewal`).
+These are elapsed times, not CPU measurements; enclosing stages include logging
+overhead. Compare repeated cold and reused-session tunes and correlate any reduction
+with key readiness and actual first frame, not just a PLAYING-state proxy.
+
 # VideoEnd (Session Statistics) Event 
 ```
 vr = version of video end event (currently "2.0")

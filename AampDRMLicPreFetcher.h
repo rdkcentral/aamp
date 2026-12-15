@@ -48,6 +48,7 @@ struct LicensePreFetchObject
 	uint32_t mAdaptationIdx;                /** adaptation Index*/
 	AampMediaType mType;                        /** Stream type*/
 	int mId;                                /** Object ID*/
+	long long mEnqueuedTimeMs;
 	static int staticId;
 	bool mIsVssPeriod;
 
@@ -65,6 +66,7 @@ struct LicensePreFetchObject
 															mAdaptationIdx(adapIdx),
 															mType(type),
 															mId(staticId++),
+															mEnqueuedTimeMs(0),
 															mIsVssPeriod(isVssPeriod)
 	{
 		AAMPLOG_TRACE("Creating new LicensePreFetchObject, id:%d", mId);

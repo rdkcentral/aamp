@@ -95,6 +95,15 @@ void ResolveURL(std::string& dst, std::string base, const char *uri , bool bProp
 long long GetCurrentTimeMS(void);
 
 /**
+ * @brief Monotonic microseconds for elapsed-time measurements, not UTC timestamps.
+ */
+inline long long GetSteadyTimeUS()
+{
+	return std::chrono::duration_cast<std::chrono::microseconds>(
+		std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+/**
  * @fn trim
  * @param[in][out] src Buffer containing string
  */
