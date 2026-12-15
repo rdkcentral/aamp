@@ -998,6 +998,7 @@ bool IsoBmffProcessor::scaleToNewTimeScale(uint64_t pts)
 		}
 		resetRestampVariables(); //reset the video track variables
 	}
+	firstPTSAfterDiscontinuity = pts;
 	AAMPLOG_INFO("IsoBmffProcessor %s  After push init when startPos=%f sumPTS=%" PRIu64 " basePTS=%" PRIu64 " ",
 	IsoBmffProcessorTypeName[type],startPos,sumPTS,basePTS);
 	if(peerProcessor)
