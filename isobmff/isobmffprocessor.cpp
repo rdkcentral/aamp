@@ -25,9 +25,12 @@
 #include "isobmffprocessor.h"
 #include "StreamAbstractionAAMP.h"
 #include <assert.h>
+#include <cmath>
 
 #define FLOATING_POINT_EPSILON 0.1 // workaround for floating point math precision issues
 #define DEFAULT_DURATION 0.0f
+// Largest source PTS offset between video and a peer track at a period start that is treated as genuine A/V offset
+static constexpr double MAX_PERIOD_START_AV_DELTA_SECS = 0.1;
 
 static const char *IsoBmffProcessorTypeName[] =
 {
@@ -46,7 +49,8 @@ IsoBmffProcessor::IsoBmffProcessor(class PrivateInstanceAAMP *aamp, id3_callback
 	sumPTS(0),prevPTS(UINT64_MAX),currTimeScale(0), startPos(DEFAULT_DURATION),
 	prevPosition(-1), prevDuration(0.0), scalingOfPTSComplete(false),timeScaleChangeState(eBMFFPROCESSOR_INIT_TIMESCALE),
 	mediaFormat(eMEDIAFORMAT_UNKNOWN), enabled(true), trackOffsetInSecs(DEFAULT_DURATION), peerListeners(),
-	initSegmentTransferMutex(), skipMutex(), skipPointMap(),ptsDiscontinuity(false), nextPos(-1), passThroughMode(passThrough)
+	initSegmentTransferMutex(), skipMutex(), skipPointMap(),ptsDiscontinuity(false), nextPos(-1), passThroughMode(passThrough),
+	firstPTSAfterDiscontinuity(UINT64_MAX)	
 {
 	AAMPLOG_MIL("IsoBmffProcessor:: Created IsoBmffProcessor(%p) for type:%d and peerProcessor(%p)", this, type, peerBmffProcessor);
 	if (peerProcessor)
@@ -576,10 +580,11 @@ bool IsoBmffProcessor::restampPTSAndSendSegment(std::vector<uint8_t>& fragBuffer
 						position, currTimeScale, currentPTS, basePTS, sumPTS, prevPTS, timeScaleChangeState);
 
 		/* Step 3.Handle Skipped Fragments if Any BEFORE TIMESCALE*/
+			uint64_t skippedPTS = 0;
 			if( false ==  skipPointMap.empty() )
 			{
 				AAMPLOG_WARN("IsoBmffProcessor %s skipping BEFORE_NEW_TIMESCALE currPos:%lf prevPos:%lf ", IsoBmffProcessorTypeName[type],  position, prevPosition);
-				handleSkipFragments(position,eBMFFPROCESSOR_SKIP_BEFORE_NEW_TIMESCALE);
+				skippedPTS = handleSkipFragments(position,eBMFFPROCESSOR_SKIP_BEFORE_NEW_TIMESCALE);
 			}
 
 		/*
@@ -591,7 +596,7 @@ bool IsoBmffProcessor::restampPTSAndSendSegment(std::vector<uint8_t>& fragBuffer
 		*/
 		if(timeScaleChangeState != eBMFFPROCESSOR_TIMESCALE_COMPLETE)
 		{
-			ret = pushInitAndSetRestampPTSAsBasePTS(currentPTS);
+			ret = pushInitAndSetRestampPTSAsBasePTS(currentPTS+skippedPTS);
 		}
 		if(false == ret)
 		{
@@ -872,6 +877,48 @@ bool IsoBmffProcessor::continueInjectionInSameTimeScale(uint64_t pts)
 	setDiscontinuityState(false);
 	return ret;
 }
+/**
+ * @brief
+ * check and adjust PTS after discontinuity
+ */
+void IsoBmffProcessor::checkForPTSAfterDiscontinuity(uint64_t vpts,uint64_t apts)
+{
+	AAMPLOG_INFO("IsoBmffProcessor %s vpts = %" PRIu64 " apts = %" PRIu64 "", IsoBmffProcessorTypeName[type], vpts, apts);
+	if(vpts == apts )
+	{
+		AAMPLOG_INFO("IsoBmffProcessor %s vpts = %" PRIu64 " apts = %" PRIu64 " No adjustment needed", IsoBmffProcessorTypeName[type], vpts, apts);
+	}
+	else
+	{
+		uint64_t diff = (vpts >= apts) ? (vpts - apts) : (apts - vpts);
+		if ((diff > 0) && (std::llabs(static_cast<int64_t>(diff)) > (MAX_PERIOD_START_AV_DELTA_SECS  * currTimeScale)))
+		{
+			// Some adjustment needed
+    		if (vpts > apts)
+    		{
+    			AAMPLOG_INFO("IsoBmffProcessor %s VPTS is > APTS", IsoBmffProcessorTypeName[type]);
+    			if (sumPTS >= diff)
+    			{
+    				sumPTS -= diff;
+    				AAMPLOG_INFO("IsoBmffProcessor %s sumPTS = %" PRIu64 "", IsoBmffProcessorTypeName[type], sumPTS);
+    			}
+    		}
+    		else
+    		{
+    			AAMPLOG_INFO("IsoBmffProcessor %s VPTS is < APTS", IsoBmffProcessorTypeName[type]);
+				if (sumPTS <= UINT64_MAX - diff)
+				{
+					sumPTS += diff;
+					AAMPLOG_INFO("IsoBmffProcessor %s sumPTS = %" PRIu64 "", IsoBmffProcessorTypeName[type], sumPTS);
+				}
+    		}
+		}
+		else
+		{
+			AAMPLOG_INFO("IsoBmffProcessor %s No adjustment needed for basePTS", IsoBmffProcessorTypeName[type]);
+		}
+	}
+}
 
 /**
  *  @brief scale the first fragment to new time scale
@@ -905,6 +952,12 @@ bool IsoBmffProcessor::scaleToNewTimeScale(uint64_t pts)
 			{
 				sumPTS = ceil((basePTS/(double)peerProcessor->currTimeScale)*currTimeScale) + (trackOffsetInSecs * currTimeScale);  //Now we got the basePTS for audio update the same as starting PTS value for main content processing
 			}
+			if (peerProcessor->firstPTSAfterDiscontinuity != UINT64_MAX && peerProcessor->currTimeScale != 0 && currTimeScale != 0)
+			{
+				uint64_t vpts = ceil( (peerProcessor->firstPTSAfterDiscontinuity/(double)peerProcessor->currTimeScale)*currTimeScale);
+				checkForPTSAfterDiscontinuity(vpts,pts);
+			}
+
 			startPos = (sumPTS/(double)currTimeScale) + trackOffsetInSecs; // startpos can change when fragments skipped
 
 			AAMPLOG_INFO("peerStartPos=%f peerSumPTS=%" PRIu64 "", peerProcessor->startPos, peerProcessor->sumPTS);
@@ -945,6 +998,7 @@ bool IsoBmffProcessor::scaleToNewTimeScale(uint64_t pts)
 		}
 		resetRestampVariables(); //reset the video track variables
 	}
+	firstPTSAfterDiscontinuity = pts;
 	AAMPLOG_INFO("IsoBmffProcessor %s  After push init when startPos=%f sumPTS=%" PRIu64 " basePTS=%" PRIu64 " ",
 	IsoBmffProcessorTypeName[type],startPos,sumPTS,basePTS);
 	if(peerProcessor)
