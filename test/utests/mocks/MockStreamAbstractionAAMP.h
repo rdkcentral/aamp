@@ -60,6 +60,8 @@ public:
 
 	MOCK_METHOD(void, StopInjection, (), (override));
 
+	MOCK_METHOD(void, StopWorkers, (), (override));
+
 	MOCK_METHOD(void, SeekPosUpdate, (double secondsRelativeToTuneTime), (override));
 
 	MOCK_METHOD(std::vector<StreamInfo*>, GetAvailableVideoTracks, (), (override));

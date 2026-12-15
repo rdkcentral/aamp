@@ -48,6 +48,7 @@ protected:
 
 	void TearDown() override
 	{
+		p_aamp->mpStreamAbstractionAAMP = nullptr;
 		g_mockStreamAbstractionAAMP.reset();
 
 		delete p_aamp;

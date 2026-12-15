@@ -250,6 +250,15 @@ public:
 	 */
 	void StopInjection(void) override;
 	/**
+	 * @fn StopWorkers
+	 * @return void
+	 */
+	void StopWorkers(void) override { mTrackWorkerManager.StopWorkers(); }
+	/**
+	 * @brief Get the per-track download worker manager
+	 */
+	aamp::AampTrackWorkerManager& GetTrackWorkerManager() { return mTrackWorkerManager; }
+	/**
 	 * @fn StartInjection
 	 * @return void
 	 */
@@ -1323,6 +1332,7 @@ protected:
 	double mAvailabilityStartTime;
 	std::map<std::string, int> mDrmPrefs;
 	int mMaxTracks; /* Max number of tracks for this session */
+	aamp::AampTrackWorkerManager mTrackWorkerManager; /**< Per-track download workers */
 
 	uint32_t prevTimeScale;
 	bool mIsFcsRepresentation;

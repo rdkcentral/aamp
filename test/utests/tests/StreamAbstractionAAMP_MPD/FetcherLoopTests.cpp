@@ -498,7 +498,6 @@ protected:
 	{
 		if (mTestableStreamAbstractionAAMP_MPD)
 		{
-			mPrivateInstanceAAMP->GetAampTrackWorkerManager()->RemoveWorkers();
 			delete mTestableStreamAbstractionAAMP_MPD;
 			mTestableStreamAbstractionAAMP_MPD = nullptr;
 		}

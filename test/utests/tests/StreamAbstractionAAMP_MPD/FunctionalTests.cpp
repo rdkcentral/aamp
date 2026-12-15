@@ -218,7 +218,6 @@ protected:
 
 		if (mStreamAbstractionAAMP_MPD)
 		{
-			mPrivateInstanceAAMP->GetAampTrackWorkerManager()->RemoveWorkers();
 			delete mStreamAbstractionAAMP_MPD;
 			mStreamAbstractionAAMP_MPD = nullptr;
 		}
@@ -936,7 +935,6 @@ protected:
 		// Clean up your objects after each test
 		g_mockTSBSessionManager.reset();
 
-		mPrivateInstanceAAMP->GetAampTrackWorkerManager()->RemoveWorkers();
 		delete mStreamAbstractionAAMP_MPD;
 		mStreamAbstractionAAMP_MPD = nullptr;
 
