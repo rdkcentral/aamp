@@ -7715,7 +7715,6 @@ void StreamAbstractionAAMP_MPD::StreamSelection( bool newTune, bool forceSpeedsC
 							pMediaStreamContext->profileChanged = true;
 							pMediaStreamContext->adaptationSetIdx = iAdaptationSet;
 							mActiveTracks.Store({eMEDIATYPE_VIDEO});
-							isIframeAdaptationAvailable = true;
 							if(!mMPDParseHelper->GetContentProtection(adaptationSet).empty())
 							{
 								encryptedIframeTrackPresent = true;
@@ -9197,7 +9196,6 @@ void StreamAbstractionAAMP_MPD::UpdateCulledAndDurationFromPeriodInfo(std::vecto
 			}
 		}
 		double firstPeriodStart = mMPDParseHelper->GetPeriodStartTime(firstPeriodIdx,mLastPlaylistDownloadTimeMs);
-		double availStartTime = mMPDParseHelper->GetAvailabilityStartTime();
 		double lastPeriodStart = 0;
 		if (firstPeriodIdx == lastPeriodIdx)
 		{

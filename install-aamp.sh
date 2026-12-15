@@ -42,6 +42,15 @@ else
 fi
 export PLATFORM
 
+# Use one macOS deployment target for aamp and every dependency built from source.
+# Without this, dependencies default to the SDK version and the linker warns
+# "building for macOS-X, but linking with dylib ... built for newer version Y".
+# Default to the host macOS version: Homebrew bottles (e.g. gstreamer) are built
+# with minos equal to the host OS, so any lower target triggers that warning.
+if [[ "$PLATFORM" == "darwin" ]]; then
+    export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-$(sw_vers -productVersion | cut -d. -f1-2)}"
+fi
+
 # All include files should be done here
 #
 # tools and OS specifics
