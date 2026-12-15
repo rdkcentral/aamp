@@ -84,12 +84,8 @@ endif()
 
 # Platform specific settings
 if(APPLE)
-	if(NOT CMAKE_OSX_DEPLOYMENT_TARGET)
-		# Match the host OS so Homebrew libraries (built with minos == host) don't trigger
-		# "linking with dylib ... built for newer version" warnings.
-		execute_process(COMMAND sw_vers -productVersion OUTPUT_VARIABLE _host_macos_ver OUTPUT_STRIP_TRAILING_WHITESPACE)
-		string(REGEX MATCH "^[0-9]+\\.[0-9]+" _host_macos_ver "${_host_macos_ver}")
-		set(CMAKE_OSX_DEPLOYMENT_TARGET "${_host_macos_ver}")
+	if(NOT DEFINED CMAKE_OSX_DEPLOYMENT_TARGET)
+		set(CMAKE_OSX_DEPLOYMENT_TARGET "26.0")
 	endif()
 	set(CMAKE_C_COMPILER "/usr/bin/cc")
 	set(CMAKE_CXX_COMPILER "/usr/bin/c++")

@@ -152,7 +152,7 @@ function aampcli_install_build_darwin_fn()
         -DUTEST_ENABLED=ON \
         -DCMAKE_INBUILT_AAMP_DEPENDENCIES=1 \
         -DCMAKE_ENABLE_PTS_RESTAMP:BOOL=TRUE \
-        -DCMAKE_OSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-$(sw_vers -productVersion | cut -d. -f1-2)}" \
+        -DCMAKE_OSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-26.0}" \
         -DCMAKE_XCODE_ATTRIBUTE_SYMROOT="${AAMP_DIR}/build/XcodeDerivedData" \
         -DCMAKE_XCODE_ATTRIBUTE_OBJROOT="${AAMP_DIR}/build/XcodeDerivedData" \
         ${OPTION_BUILD_ARGS} \
