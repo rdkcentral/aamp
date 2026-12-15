@@ -267,6 +267,7 @@ add_subdirectory(tsb)
 
 # mp4demux: standalone ISO BMFF demuxer library, linked statically into libaamp
 add_subdirectory(mp4demux)
+install(FILES mp4demux/Mp4DemuxTypes.h DESTINATION include)
 
 install(TARGETS tsb
 		DESTINATION lib
