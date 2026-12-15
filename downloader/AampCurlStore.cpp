@@ -658,7 +658,10 @@ AampCurlStoreErrorCode CurlStore::GetFromCurlStoreBulk ( const std::string &host
 		int CurlFdCount=0,loop=0;
 		CURL **CurlFd=NULL;
 		CurlSocketStoreStruct *CurlSock = it->second;
-		CurlSock->mCurlStoreUserCount += 1;
+		// Re-init over handles this instance already holds (retune without CurlTerm):
+		// the reference taken by the first init is still owned and CurlTerm releases
+		// only one per call, so don't take another.
+		bool alreadyHolding = false;
 		CurlSock->timestamp = aamp_GetCurrentTimeMS();
 		aamp->mCurlShared = CurlSock->mCurlShared;
 
@@ -675,7 +678,8 @@ AampCurlStoreErrorCode CurlStore::GetFromCurlStoreBulk ( const std::string &host
 
 			if(NULL != *CurlFd)
 			{
-				// Handle already held by this instance (e.g. retune without CurlTerm); keep it rather than leak it
+				// Handle already held by this instance; keep it rather than leak it
+				alreadyHolding = true;
 				continue;
 			}
 
@@ -691,6 +695,12 @@ AampCurlStoreErrorCode CurlStore::GetFromCurlStoreBulk ( const std::string &host
 				++CurlSock->mCacheMisses;
 				ret = eCURL_STORE_SOCK_NOT_AVAILABLE;
 			}
+		}
+
+		// Must precede RemoveCurlSock() so this entry is not evicted while in use
+		if(!alreadyHolding)
+		{
+			CurlSock->mCurlStoreUserCount += 1;
 		}
 
 		AAMPLOG_INFO ("%d fd(s) got from CurlStore User count:%d", CurlFdCount, CurlSock->mCurlStoreUserCount);

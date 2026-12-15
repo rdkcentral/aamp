@@ -623,6 +623,10 @@ TEST_F(CurlStoreTests, CurlInit_ReinitWithoutTerm_KeepsExistingHandles)
 
     InitCurlSlots(hostname);
 
+    CURLSH *const kT9ShareHdl = reinterpret_cast<CURLSH *>(0xE010);
+    EXPECT_CALL(*g_mockCurl, curl_share_init())
+        .WillOnce(Return(kT9ShareHdl));
+
     // Exactly one easy handle per slot: a second round of creation is the leak.
     EXPECT_CALL(*g_mockCurl, curl_easy_init())
         .WillOnce(Return(kHandles[0]))
@@ -644,9 +648,10 @@ TEST_F(CurlStoreTests, CurlInit_ReinitWithoutTerm_KeepsExistingHandles)
         EXPECT_EQ(mAamp->curl[i], kHandles[i]);
     }
 
-    // Both CurlInit calls took a user reference but the handles are returned
-    // once; a second CurlTerm (no handles left to store) balances the count so
-    // the process-lifetime singleton is left evictable for other tests.
-    store.CurlTerm(mAamp, eCURLINSTANCE_VIDEO, kCount, false);
+    // One CurlTerm must release the single reference held across both inits.
+    // Proof: the entry's count returns to 0, so the eviction CurlTerm runs
+    // (MaxCurlSockStore == 0) cleans up its share handle.  With an extra
+    // reference left over the entry would never be evicted.
+    EXPECT_CALL(*g_mockCurl, curl_share_cleanup(kT9ShareHdl)).Times(1);
     store.CurlTerm(mAamp, eCURLINSTANCE_VIDEO, kCount, false);
 }
