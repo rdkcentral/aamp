@@ -694,7 +694,7 @@ bool StreamAbstractionAAMP_MPD::FetchFragment(MediaStreamContext *pMediaStreamCo
 		!range.empty();
 	if (ISCONFIGSET(eAAMPConfig_DashParallelFragDownload) && !segmentBaseContent)
 	{
-		auto future = mTrackWorkerManager.SubmitJob(downloadInfo->mediaType, downloadJob, (isInitializationSegment && pMediaStreamContext->profileChanged));
+		auto future = aamp->GetAampTrackWorkerManager()->SubmitJob(downloadInfo->mediaType, downloadJob, (isInitializationSegment && pMediaStreamContext->profileChanged));
 		if (future.valid())
 		{
 			AAMPLOG_DEBUG("Submitted download job for fragment: %s", downloadInfo->uriList.begin()->second.url.c_str());
@@ -6744,7 +6744,7 @@ void StreamAbstractionAAMP_MPD::SwitchSubtitleTrack(bool newTune)
 	AbortWaitForAudioTrackCatchup(true);
 
 	/* Flush Subtitle Fragments from worker and cache*/
-	mTrackWorkerManager.ResetWorker(eMEDIATYPE_SUBTITLE);
+	aamp->GetAampTrackWorkerManager()->ResetWorker(eMEDIATYPE_SUBTITLE);
 	pMediaStreamContext->LoadNewSubtitle(true);
 	/* Flush Subtitle Fragments */
 	pMediaStreamContext->FlushFragments();
@@ -7424,7 +7424,7 @@ void StreamAbstractionAAMP_MPD::SwitchAudioTrack()
 		return;
 	}
 	/* Flush Audio Fragments from worker and cache*/
-	mTrackWorkerManager.ResetWorker(eMEDIATYPE_AUDIO);
+	aamp->GetAampTrackWorkerManager()->ResetWorker(eMEDIATYPE_AUDIO);
 	pMediaStreamContext->LoadNewAudio(true);
 	pMediaStreamContext->FlushFragments();
 	auto timeBasedBuffer = pMediaStreamContext->GetTimeBasedBufferManager();
@@ -9535,7 +9535,7 @@ void StreamAbstractionAAMP_MPD::PushEncryptedHeaders(std::map<int, std::string>&
 			// Download the video, audio & subtitle fragments in a separate parallel thread.
 			AAMPLOG_DEBUG("Submitting job for init encrypted header track %d", track);
 			auto dashWorkerJob = std::make_shared<AampDashWorkerJob>([this, trackCopy = track, headerCopy = header]() { CacheEncryptedHeader(trackCopy, headerCopy); });
-			auto future = mTrackWorkerManager.SubmitJob(static_cast<AampMediaType>(track), dashWorkerJob);
+			auto future = aamp->GetAampTrackWorkerManager()->SubmitJob(static_cast<AampMediaType>(track), dashWorkerJob);
 			futures.push_back(std::move(future));
 		}
 		else
@@ -10081,7 +10081,7 @@ void StreamAbstractionAAMP_MPD::MarkTrackEos(AampMediaType mediaType, bool viaWo
 	});
 	if (viaWorker)
 	{
-		mTrackWorkerManager.SubmitJob(mediaType, dashWorkerJob);
+		aamp->GetAampTrackWorkerManager()->SubmitJob(mediaType, dashWorkerJob);
 	}
 	else
 	{
@@ -11036,7 +11036,7 @@ void StreamAbstractionAAMP_MPD::FetcherLoop()
 						// Wait for pending fragment downloads if necessary
 						if (ShouldWaitForFragments())
 						{
-							mTrackWorkerManager.WaitForCompletionWithTimeout(MAX_WAIT_TIMEOUT_MS, [this]() {
+							aamp->GetAampTrackWorkerManager()->WaitForCompletionWithTimeout(MAX_WAIT_TIMEOUT_MS, [this]() {
 								if (mIsLiveManifest)
 								{
 									if (eAAMPSTATUS_OK != UpdateMPD())
@@ -11090,7 +11090,7 @@ void StreamAbstractionAAMP_MPD::FetcherLoop()
 					// fragment downloads to complete.
 					if (breakInnerFetcherLoop)
 					{
-						mTrackWorkerManager.WaitForCompletionWithTimeout(MAX_WAIT_TIMEOUT_MS, [this]() {
+						aamp->GetAampTrackWorkerManager()->WaitForCompletionWithTimeout(MAX_WAIT_TIMEOUT_MS, [this]() {
 							if (mIsLiveManifest)
 							{
 								if (eAAMPSTATUS_OK != UpdateMPD())
@@ -11704,8 +11704,6 @@ void  StreamAbstractionAAMP_MPD::ResumeSubtitleAfterSeek(bool mute, char *data)
  */
 StreamAbstractionAAMP_MPD::~StreamAbstractionAAMP_MPD()
 {
-	// Workers are normally already stopped by Stop(); ensure no job outlives the state it references.
-	mTrackWorkerManager.StopWorkers();
 	aamp->initialManifestFetchInProgress=false;
 
 	// Unregister the MPD download callback BEFORE destroying tracks so the
@@ -11908,7 +11906,7 @@ void StreamAbstractionAAMP_MPD::Stop(bool clearChannelData)
 	// Latency monitoring is disabled in PrivateInstanceAAMP::TeardownStream
 	if (!aamp->DownloadsAreEnabled())
 	{
-		mTrackWorkerManager.StopWorkers();
+		aamp->GetAampTrackWorkerManager()->StopWorkers();
 		// Signal collector thread to exit wait for manifest update if waiting
 		AbortWaitForManifestUpdate();
 		if (fragmentCollectorThreadID.joinable())
@@ -15205,19 +15203,19 @@ void StreamAbstractionAAMP_MPD::SetSubtitleTrackOffset()
  */
 void StreamAbstractionAAMP_MPD::InitializeWorkers()
 {
-	if (mTrackWorkerManager.IsEmpty())
+	if (aamp->GetAampTrackWorkerManager()->IsEmpty())
 	{
 		try
 		{
 			for (int i = 0; i < mMaxTracks; i++)
 			{
-				if (mTrackWorkerManager.CreateWorker(aamp, static_cast<AampMediaType>(i)))
+				if (aamp->GetAampTrackWorkerManager()->CreateWorker(aamp, static_cast<AampMediaType>(i)))
 				{
 					AAMPLOG_DEBUG("Created worker for %s", GetMediaTypeName(static_cast<AampMediaType>(i)));
 				}
 			}
 			// Start the worker threads for each track
-			mTrackWorkerManager.StartWorkers();
+			aamp->GetAampTrackWorkerManager()->StartWorkers();
 		}
 		catch (const std::exception &e)
 		{
@@ -15236,7 +15234,7 @@ void StreamAbstractionAAMP_MPD::ClearWorkers()
 {
 	try
 	{
-		mTrackWorkerManager.RemoveWorkers();
+		aamp->GetAampTrackWorkerManager()->RemoveWorkers();
 	}
 	catch (const std::exception &e)
 	{
@@ -15262,7 +15260,7 @@ void StreamAbstractionAAMP_MPD::OnFragmentDownloadComplete(bool status, Download
 			UpdateRampUpOrDownProfileReason();
 			pMediaStreamContext->SetCurrentBandWidth(pMediaStreamContext->fragmentDescriptor.Bandwidth);
 			// Push the active job back to the queue
-			mTrackWorkerManager.GetWorker(downloadInfo->mediaType)->RescheduleActiveJob();
+			aamp->GetAampTrackWorkerManager()->GetWorker(downloadInfo->mediaType)->RescheduleActiveJob();
 		}
 		else
 		{

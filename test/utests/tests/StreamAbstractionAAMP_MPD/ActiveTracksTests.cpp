@@ -138,6 +138,7 @@ namespace
 
 		void TearDown() override
 		{
+			mPrivateInstanceAAMP->GetAampTrackWorkerManager()->RemoveWorkers();
 			delete mCollector;
 			mCollector = nullptr;
 			delete mPrivateInstanceAAMP;

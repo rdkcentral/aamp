@@ -172,10 +172,6 @@ protected:
 
 	void TearDown() override
 	{
-		if (p_aamp)
-		{
-			p_aamp->mpStreamAbstractionAAMP = nullptr;
-		}
 		g_MockPrivateCDAIObjectMPD.reset();
 		
 		g_mockAampCurlStore.reset();
@@ -224,15 +220,6 @@ protected:
 	}
 };
 
-TEST_F(PrivAampTests, DestructionStopsWorkersWithoutExplicitStop)
-{
-	p_aamp->mpStreamAbstractionAAMP = g_mockStreamAbstractionAAMP.get();
-	EXPECT_CALL(*g_mockStreamAbstractionAAMP, StopWorkers()).Times(1);
-
-	delete p_aamp;
-	p_aamp = nullptr;
-}
-
 // Class to test class PrivateInstanceAAMP protected members and variables
 class PrivAampPrivTests : public ::testing::Test
 {
@@ -260,8 +247,6 @@ class PrivAampPrivTests : public ::testing::Test
 
 	void TearDown() override
 	{
-		aamp->mpStreamAbstractionAAMP = nullptr;
-		testp_aamp->mpStreamAbstractionAAMP = nullptr;
 		g_mockTSBStore.reset();
 
 		g_mockTSBSessionManager.reset();

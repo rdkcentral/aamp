@@ -992,7 +992,7 @@ void MediaStreamContext::OnFragmentDownloadFailed(DownloadInfoPtr dlInfo)
 				// Submit job to download same fragment from lower profile and push it to the front of the fetch queue.
 				// To ensure the init fragment is downloaded from the lower profile, we need to push it to the front of the fetch queue
 				// This is done from onFragmentDownloadFailed() from context.
-				context->GetTrackWorkerManager().GetWorker(dlInfo->mediaType)->RescheduleActiveJob();
+				aamp->GetAampTrackWorkerManager()->GetWorker(dlInfo->mediaType)->RescheduleActiveJob();
 			}
 			else
 			{

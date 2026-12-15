@@ -1895,6 +1895,7 @@ PrivateInstanceAAMP::PrivateInstanceAAMP(AampConfig *config) : mReportProgressPo
 	, mIsFlushOperationInProgress(false)
 	, mSetRateActive(false)
 	, mSetRateActiveMutex()
+	, mAampTrackWorkerManager()
 	, mThumbnailLastProgramDateTime(0)
 	, mLastSleThumbnailInfo()
 	, mLatencyMonitor(std::make_unique<AampLatencyMonitor>(this))
@@ -1984,6 +1985,7 @@ PrivateInstanceAAMP::PrivateInstanceAAMP(AampConfig *config) : mReportProgressPo
 	mHarvestConfig = GETCONFIGVALUE_PRIV(eAAMPConfig_HarvestConfig);
 	mAsyncTuneEnabled = ISCONFIGSET_PRIV(eAAMPConfig_AsyncTune);
 	mLastTelemetryTimeMS = aamp_GetCurrentTimeMS();
+	mAampTrackWorkerManager = std::make_shared<aamp::AampTrackWorkerManager>();
 }
 
 /**
@@ -2004,10 +2006,7 @@ void AampTeardownExceptionHook(int playerId, const char *what, bool stillJoinabl
 
 PrivateInstanceAAMP::~PrivateInstanceAAMP()
 {
-	if (mpStreamAbstractionAAMP)
-	{
-		mpStreamAbstractionAAMP->StopWorkers();
-	}
+	mAampTrackWorkerManager.reset();
 	// Last resort: StopPausePositionMonitoring() should not throw, but an intermittent
 	// teardown abort was still observed. Report it loudly instead of letting it escape this noexcept
 	// destructor. If the thread is still joinable, its member destructor will terminate anyway.
@@ -7929,7 +7928,10 @@ void PrivateInstanceAAMP::detach()
 		seek_pos_seconds  = GetPositionSeconds();
 		AAMPLOG_WARN("Player %s=>%s and soft release.Detach at position %f", STRFGPLAYER, STRBGPLAYER,seek_pos_seconds );
 		DisableDownloads(); //disable download
-		mpStreamAbstractionAAMP->StopWorkers();
+		if (mAampTrackWorkerManager)
+		{
+			mAampTrackWorkerManager->StopWorkers();
+		}
 		mpStreamAbstractionAAMP->SeekPosUpdate(seek_pos_seconds );
 		mpStreamAbstractionAAMP->StopInjection();
 		if(mMPDDownloaderInstance != nullptr)
