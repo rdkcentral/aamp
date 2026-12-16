@@ -87,6 +87,16 @@ protected:
 		}
 
 		/**
+		 * @brief Query a track's MIME type through the production locking path.
+		 * @param[in] mediaType Track to query.
+		 * @return Current MIME type, or empty when unavailable.
+		 */
+		std::string CallGetCurrentMimeType(AampMediaType mediaType)
+		{
+			return GetCurrentMimeType(mediaType);
+		}
+
+		/**
 		 * @brief Expose protected CalculateProducerReferenceTimeOffset for L1 testing.
 		 */
 		double CallCalculateProducerReferenceTimeOffset()
@@ -1185,7 +1195,7 @@ TEST_F(FunctionalTests, DynamicToStatic_RebasedPeriodPreservesAbsoluteEnd)
 		liveAst + 150.0);
 }
 
-TEST_F(FunctionalTests, StreamFormatWaitsForManifestRefresh)
+TEST_F(FunctionalTests, CurrentMimeTypeWaitsForManifestRefresh)
 {
 	static const char *manifest =
 R"(<?xml version="1.0" encoding="utf-8"?>
@@ -1267,16 +1277,14 @@ R"(<?xml version="1.0" encoding="utf-8"?>
 	auto queryStartedFuture = queryStarted.get_future();
 	auto query = std::async(std::launch::async, [&]()
 	{
-		StreamOutputFormat queryVideo, queryAudio, querySubtitle;
 		queryStarted.set_value();
-		stream->GetStreamFormat(queryVideo, queryAudio, querySubtitle);
-		return querySubtitle;
+		return stream->CallGetCurrentMimeType(eMEDIATYPE_SUBTITLE);
 	});
 	queryStartedFuture.wait();
 	EXPECT_EQ(query.wait_for(std::chrono::milliseconds(100)), std::future_status::timeout);
 	resumeRefresh.set_value();
 	EXPECT_EQ(refresh.get(), eAAMPSTATUS_OK);
-	EXPECT_EQ(query.get(), FORMAT_SUBTITLE_TTML);
+	EXPECT_EQ(query.get(), "application/ttml+xml");
 }
 
 /**
