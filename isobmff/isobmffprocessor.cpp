@@ -559,11 +559,10 @@ void IsoBmffProcessor::restampPTSAndSendSegment(AampGrowableBuffer *pBuffer,doub
 						position, currTimeScale, currentPTS, basePTS, sumPTS, prevPTS, timeScaleChangeState);
 
 		/* Step 3.Handle Skipped Fragments if Any BEFORE TIMESCALE*/
-			uint64_t skippedPTS = 0;
 			if( false ==  skipPointMap.empty() )
 			{
 				AAMPLOG_WARN("IsoBmffProcessor %s skipping BEFORE_NEW_TIMESCALE currPos:%lf prevPos:%lf ", IsoBmffProcessorTypeName[type],  position, prevPosition);
-				skippedPTS = handleSkipFragments(position,eBMFFPROCESSOR_SKIP_BEFORE_NEW_TIMESCALE);
+				handleSkipFragments(position,eBMFFPROCESSOR_SKIP_BEFORE_NEW_TIMESCALE);
 			}
 
 		/*
@@ -575,7 +574,7 @@ void IsoBmffProcessor::restampPTSAndSendSegment(AampGrowableBuffer *pBuffer,doub
 		*/
 		if(timeScaleChangeState != eBMFFPROCESSOR_TIMESCALE_COMPLETE)
 		{
-			ret = pushInitAndSetRestampPTSAsBasePTS(currentPTS+skippedPTS);
+			ret = pushInitAndSetRestampPTSAsBasePTS(currentPTS);
 		}
 		if(false == ret)
 		{
