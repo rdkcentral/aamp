@@ -25,6 +25,7 @@ set(TEST_SOURCES
 	FourCCMappingTest.cpp
 	EsdsReadLenTests.cpp
 	Mp4DemuxMetricsTests.cpp
+	Mp4DemuxLibraryApiTests.cpp
 )
 
 set(AAMP_SOURCES
@@ -49,7 +50,8 @@ if (COVERAGE_ENABLED)
 	APPEND_COVERAGE_COMPILER_FLAGS()
 endif()
 
-target_link_libraries(${EXEC_NAME} ${GLIB_LINK_LIBRARIES} fakes -pthread ${OS_LD_FLAGS} ${GMOCK_LINK_LIBRARIES} ${GTEST_LINK_LIBRARIES})
+# mp4demux is self-contained: no aamp fakes are needed.
+target_link_libraries(${EXEC_NAME} -pthread ${OS_LD_FLAGS} ${GMOCK_LINK_LIBRARIES} ${GTEST_LINK_LIBRARIES})
 
 set_target_properties(${EXEC_NAME} PROPERTIES FOLDER "utests/BoxParsing")
 
