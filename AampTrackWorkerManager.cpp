@@ -308,15 +308,4 @@ namespace aamp
 		std::lock_guard<std::mutex> lock(mMutex);
 		return mWorkers.empty();
 	}
-
-	/**
-	 * @brief Gets the number of workers.
-	 *
-	 * @return The number of workers.
-	 */
-	size_t AampTrackWorkerManager::GetWorkerCount()
-	{
-		std::lock_guard<std::mutex> lock(mMutex);
-		return mWorkers.size();
-	}
 }

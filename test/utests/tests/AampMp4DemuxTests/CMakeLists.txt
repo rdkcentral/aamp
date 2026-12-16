@@ -24,6 +24,7 @@ include(${CMAKE_CURRENT_LIST_DIR}/../CommonTestIncludes.cmake)
 
 set(TEST_SOURCES
 	FunctionalTests.cpp
+	AampDemuxDataTypesTests.cpp
 	AampMp4DemuxerTests.cpp
 )
 

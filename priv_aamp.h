@@ -80,7 +80,7 @@
 #define FAKE_TUNE_URL "file:///etc/manifest.mpd" /**< Fake tune URL for testing purposes */
 
 // forward declaration to avoid circular dependency
-class Mp4Demux;
+namespace mp4demux { class Mp4Demux; }
 class AampMPDDownloader;
 class AampLatencyMonitor;
 struct LatencyConfig;
@@ -2459,15 +2459,7 @@ public:
 	 */
 	void RegisterEvent(AAMPEventType type, EventListener* listener)
 	{
-		if (!listener)
-		{
-			AAMPLOG_WARN("Received a null listener.");
-			return;
-		}
-		std::shared_ptr<EventListener> sharedListener(listener, [](EventListener* ptr) {
-			// No-op deleter to avoid accidental deletion
-		});
-		mEventManager->AddEventListener(type, sharedListener);
+		mEventManager->AddEventListener(type, listener);
 	}
 
 	/**
@@ -2478,7 +2470,7 @@ public:
 	 */
 	void RegisterAllEvents(EventListener* eventListener)
 	{
-		mEventManager->AddListenerForAllEvents(eventListener);
+		mEventManager->AddEventListener(AAMP_EVENT_ALL_EVENTS, eventListener);
 	}
 
 	/**
@@ -2489,7 +2481,7 @@ public:
 	 */
 	void UnRegisterEvents(EventListener* eventListener)
 	{
-		mEventManager->RemoveListenerForAllEvents(eventListener);
+		mEventManager->RemoveEventListener(AAMP_EVENT_ALL_EVENTS, eventListener);
 	}
 
 	/**
@@ -4704,8 +4696,8 @@ protected:
 	std::recursive_mutex mStreamLock; 		/**< Mutex for accessing mpStreamAbstractionAAMP */
 	int mHarvestCountLimit;			/**< Harvest count */
 	int mHarvestConfig;			/**< Harvest config */
-	std::unique_ptr<Mp4Demux> mVideoIntegrityValidator; /**< Persistent Mp4Demux for video-track integrity monitoring */
-	std::unique_ptr<Mp4Demux> mAudioIntegrityValidator; /**< Persistent Mp4Demux for audio-track integrity monitoring */
+	std::unique_ptr<mp4demux::Mp4Demux> mVideoIntegrityValidator; /**< Persistent Mp4Demux for video-track integrity monitoring */
+	std::unique_ptr<mp4demux::Mp4Demux> mAudioIntegrityValidator; /**< Persistent Mp4Demux for audio-track integrity monitoring */
 	int mCCId;
 	AampLLDashServiceData mAampLLDashServiceData; /**< Low Latency Service Configuration Data */
 	bool bLowLatencyServiceConfigured;

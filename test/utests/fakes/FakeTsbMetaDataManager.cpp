@@ -26,28 +26,11 @@
 
 std::shared_ptr<MockAampTsbMetaDataManager> g_mockAampTsbMetaDataManager{};
 
-// Add constructor and destructor implementations
-AampTsbMetaDataManager::AampTsbMetaDataManager()
-{
-}
-
-AampTsbMetaDataManager::~AampTsbMetaDataManager()
-{
-}
-
 void AampTsbMetaDataManager::Initialize()
 {
 	if (g_mockAampTsbMetaDataManager)
 	{
 		g_mockAampTsbMetaDataManager->Initialize();
-	}
-}
-
-void AampTsbMetaDataManager::Cleanup()
-{
-	if (g_mockAampTsbMetaDataManager)
-	{
-		g_mockAampTsbMetaDataManager->Cleanup();
 	}
 }
 
@@ -102,16 +85,6 @@ size_t AampTsbMetaDataManager::RemoveMetaData(const AampTime& position)
 	return result;
 }
 
-size_t AampTsbMetaDataManager::RemoveMetaDataIf(std::function<bool(const std::shared_ptr<AampTsbMetaData>&)> filter)
-{
-	size_t result = 0;
-	if (g_mockAampTsbMetaDataManager)
-	{
-		result = g_mockAampTsbMetaDataManager->RemoveMetaDataIf(filter);
-	}
-	return result;
-}
-
 size_t AampTsbMetaDataManager::GetSize() const
 {
 	size_t result = 0;
@@ -120,14 +93,6 @@ size_t AampTsbMetaDataManager::GetSize() const
 		result = g_mockAampTsbMetaDataManager->GetSize();
 	}
 	return result;
-}
-
-void AampTsbMetaDataManager::Dump()
-{
-	if (g_mockAampTsbMetaDataManager)
-	{
-		g_mockAampTsbMetaDataManager->Dump();
-	}
 }
 
 bool AampTsbMetaDataManager::ChangeMetaDataPosition(const std::list<std::shared_ptr<AampTsbMetaData>>& metaDataList, const AampTime& newPosition)
