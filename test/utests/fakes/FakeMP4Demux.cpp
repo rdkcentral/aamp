@@ -28,6 +28,16 @@
 // Global mock instance used by the testable AampMp4Demuxer
 std::shared_ptr<MockMp4Demux> g_mockMp4Demux{};
 
+namespace mp4demux
+{
+
+/**
+ * @brief Fake SetLogSink implementation (the fake demuxer does not log)
+ */
+void SetLogSink(LogWriteFn, LogEnabledFn)
+{
+}
+
 /**
  * @brief Fake MP4Demux constructor
  */
@@ -74,7 +84,7 @@ uint32_t Mp4Demux::GetTimeScale() const
  * @brief Fake GetCodecInfo implementation
  * @return Default codec info
  */
-MediaCodecInfo Mp4Demux::GetCodecInfo()
+CodecInfo Mp4Demux::GetCodecInfo()
 {
 	// Delegate to mock if available
 	if (g_mockMp4Demux) {
@@ -82,8 +92,8 @@ MediaCodecInfo Mp4Demux::GetCodecInfo()
 	}
 	
 	// Default fake codec info
-	MediaCodecInfo codecInfo;
-	codecInfo.mCodecFormat = GST_FORMAT_INVALID;
+	CodecInfo codecInfo;
+	codecInfo.mCodecFormat = Codec::Invalid;
 	codecInfo.mIsEncrypted = false;
 	return codecInfo;
 }
@@ -92,7 +102,7 @@ MediaCodecInfo Mp4Demux::GetCodecInfo()
  * @brief Fake GetProtectionEvents implementation
  * @return Empty protection events vector
  */
-std::vector<MediaProtectionInfo> Mp4Demux::GetProtectionEvents()
+std::vector<ProtectionInfo> Mp4Demux::GetProtectionEvents()
 {
 	// Delegate to mock if available
 	if (g_mockMp4Demux) {
@@ -100,19 +110,19 @@ std::vector<MediaProtectionInfo> Mp4Demux::GetProtectionEvents()
 	}
 	
 	// Default fake - no protection events
-	return std::vector<MediaProtectionInfo>();
+	return std::vector<ProtectionInfo>();
 }
 
 /**
  * @brief Fake GetSamples implementation
  * @return Empty samples vector or mock-provided samples
  */
-std::vector<AampMediaSample> Mp4Demux::GetSamples()
+std::vector<Sample> Mp4Demux::GetSamples()
 {
 	if (g_mockMp4Demux) {
 		return g_mockMp4Demux->GetSamples();
 	}
-	return std::vector<AampMediaSample>();
+	return std::vector<Sample>();
 }
 
 /**
@@ -136,3 +146,5 @@ void Mp4Demux::SetFallbackTimeScale(uint32_t ts)
 		g_mockMp4Demux->SetFallbackTimeScale(ts);
 	}
 }
+
+} // namespace mp4demux

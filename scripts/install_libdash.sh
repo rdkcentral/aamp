@@ -21,11 +21,14 @@ function install_build_libdash_fn()
     cd "$LOCAL_DEPS_BUILD_DIR" || { echo "Failed to change to LOCAL_DEPS_BUILD_DIR: ${LOCAL_DEPS_BUILD_DIR}"; return 1; }
 
     # Propagate sanitizer flags to libdash so it matches the ASAN
-    # instrumentation level of libaamp. ASAN is enabled by the build
-    # configuration (for example, on macOS builds or on Ubuntu via the
-    # -u flag).
+    # instrumentation level of libaamp. By default it is enabled on macOS
+    # and disabled on Linux unless requested with -u or the long option.
     local SANITIZER_FLAGS=""
-    if [[ "${PLATFORM}" == "darwin" || "${OPTION_UBUNTU_SANITIZER}" == "true" ]]; then
+    local ADDRESS_SANITIZER="${OPTION_ADDRESS_SANITIZER:-}"
+    if [[ -z "${ADDRESS_SANITIZER}" && "${PLATFORM}" == "darwin" ]]; then
+        ADDRESS_SANITIZER=ON
+    fi
+    if [[ "${ADDRESS_SANITIZER}" == "ON" ]]; then
         SANITIZER_FLAGS="-fsanitize=address"
     fi
 

@@ -39,7 +39,7 @@ OPTION_SUBTEC_BUILD=true
 OPTION_SUBTEC_CLEAN=false
 OPTION_CLEAN_BUILD=false
 OPTION_GOOGLETEST_REFERENCE="tags/release-1.11.0"
-OPTION_UBUNTU_SANITIZER=false
+OPTION_ADDRESS_SANITIZER=""
 
 function install_options_fn()
 {
@@ -59,6 +59,21 @@ function install_options_fn()
       --rialto-force-simulator)
         OPTION_RIALTO_FORCE_SIMULATOR=true
         echo "Force Rialto simulator: ${OPTION_RIALTO_FORCE_SIMULATOR}"
+        ;;
+      --address-sanitizer=*)
+        case "${1#*=}" in
+          ON|on|TRUE|true|1)
+            OPTION_ADDRESS_SANITIZER=ON
+            ;;
+          OFF|off|FALSE|false|0)
+            OPTION_ADDRESS_SANITIZER=OFF
+            ;;
+          *)
+            echo "Invalid AddressSanitizer value: ${1#*=} (use ON or OFF)"
+            return 1
+            ;;
+        esac
+        echo "AddressSanitizer: ${OPTION_ADDRESS_SANITIZER}"
         ;;
       *)
         remaining_args+=("$1")
@@ -115,8 +130,8 @@ function install_options_fn()
         echo "Skip subtec: ${OPTION_SKIP_SUBTEC}"
         ;;
       u )
-        OPTION_UBUNTU_SANITIZER=true
-        echo "Enable Ubuntu sanitizer: ${OPTION_UBUNTU_SANITIZER}"
+        OPTION_ADDRESS_SANITIZER=ON
+        echo "Enable AddressSanitizer: ${OPTION_ADDRESS_SANITIZER}"
         ;;
       k )
         OPTION_AAMPCLIKOTLIN_SKIP=false
@@ -146,7 +161,8 @@ function install_options_fn()
         [--middleware-player-interface-local-path=<path>] Use a local directory instead of cloning (default: auto-detect sibling ../middleware-player-interface)
         [--rialto-force-simulator] Force simulator build instead of linking system Rialto client
         [-t] Remove .libs and build directories before build (full rebuild)
-        [-u] Enable Ubuntu address sanitizer (Linux only)"
+        [-u] Enable AddressSanitizer (legacy flag)
+        [--address-sanitizer=ON|OFF] Enable or disable AddressSanitizer"
 
         echo "
         [-r] Specify rialto to be built
