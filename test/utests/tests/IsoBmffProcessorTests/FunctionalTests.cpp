@@ -681,8 +681,8 @@ TEST_F(IsoBmffProcessorTests, ptsTests_3)
 	EXPECT_EQ(mAudIsoBmffProcessor->getBasePTS(), restampedPTS);
 }
 
-//Before disc, audio extends ~2s past video. After disc, the new period must start after the audio end
-//(not the video end, which would overlap audio) and keep the source A/V offset of the new period.
+//Before disc, audio extends ~2s past video. After disc, the new period starts at the video end
+//(video is never pushed later, which would freeze it) and audio keeps the source A/V offset.
 TEST_F(IsoBmffProcessorTests, ptsTests_AudioLongerThanVideoBeforeDiscontinuity)
 {
 	std::vector<uint8_t> buffer;
@@ -709,9 +709,6 @@ TEST_F(IsoBmffProcessorTests, ptsTests_AudioLongerThanVideoBeforeDiscontinuity)
 		EXPECT_CALL(*g_mockIsoBmffBuffer, getSampleDuration(_,_)).WillOnce(SetArgReferee<1>(aDuration));
 		mAudIsoBmffProcessor->sendSegment(std::vector<uint8_t>(buffer), (double)aPts / aTS, 2.0053, 0.0, false, false, mProcessorFn, ptsError);
 	}
-	const uint64_t audioEnd = 2 * aDuration;
-	EXPECT_DOUBLE_EQ(mAudIsoBmffProcessor->getRestampedEndSecs(), (double)audioEnd / aTS);
-
 	// Discontinuity (content -> ad)
 	EXPECT_CALL(*g_mockIsoBmffBuffer, isInitSegment()).WillRepeatedly(Return(true));
 	EXPECT_CALL(*g_mockIsoBmffBuffer, getTimeScale(_)).WillRepeatedly(DoAll(SetArgReferee<0>(vTS), Return(true)));
@@ -725,7 +722,7 @@ TEST_F(IsoBmffProcessorTests, ptsTests_AudioLongerThanVideoBeforeDiscontinuity)
 	mIsoBmffProcessor->sendSegment(std::vector<uint8_t>(buffer), 2.002, 2.002, 0.0, false, false, mProcessorFn, ptsError);
 
 	const uint64_t vRestamped = mIsoBmffProcessor->getSumPTS() - vDuration;
-	EXPECT_EQ(vRestamped, audioEnd * vTS / aTS); // video starts at audio end, not its own end (vDuration)
+	EXPECT_EQ(vRestamped, vDuration); // video continues from its own end
 	EXPECT_EQ(mIsoBmffProcessor->getBasePTS(), vRestamped);
 
 	EXPECT_CALL(*g_mockIsoBmffBuffer, getFirstPTS(_)).WillRepeatedly(DoAll(SetArgReferee<0>(aSourcePts), Return(true)));
@@ -733,7 +730,6 @@ TEST_F(IsoBmffProcessorTests, ptsTests_AudioLongerThanVideoBeforeDiscontinuity)
 	mAudIsoBmffProcessor->sendSegment(std::vector<uint8_t>(buffer), 4.0107, 2.0053, 0.0, false, false, mProcessorFn, ptsError);
 
 	const uint64_t aRestamped = mAudIsoBmffProcessor->getSumPTS() - aDuration;
-	EXPECT_GE(aRestamped, audioEnd); // no overlap with audio already injected
 	// Same offset applied to both tracks: restamped A/V delta equals source A/V delta
 	const double sourceDelta = (double)aSourcePts / aTS - (double)vSourcePts / vTS;
 	const double restampedDelta = (double)aRestamped / aTS - (double)vRestamped / vTS;

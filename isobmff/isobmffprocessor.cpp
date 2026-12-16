@@ -169,7 +169,6 @@ void IsoBmffProcessor::resetPTSOnSubtitleSwitch(std::vector<uint8_t>& fragment, 
 
 		sumPTS -= skippedPTS;
 		pos = ((double)sumPTS / (double)currTimeScale);
-		restampedEndSecs = pos;
 		p_aamp->FlushTrack((AampMediaType)type,pos);
 		startPos = pos;
 		prevPosition = position;
@@ -216,7 +215,6 @@ void IsoBmffProcessor::resetPTSOnAudioSwitch(std::vector<uint8_t>& fragment, dou
 
 		sumPTS -= skippedPTS;
 		pos = ((double)sumPTS / (double)currTimeScale);
-		restampedEndSecs = pos;
 		p_aamp->FlushTrack((AampMediaType)type,pos);
 		startPos = pos;
 		prevPosition = position;
@@ -622,10 +620,6 @@ bool IsoBmffProcessor::restampPTSAndSendSegment(std::vector<uint8_t>& fragBuffer
 			prevPTS = currentPTS;
 
 			sumPTS +=durationFromFragment;
-			if (currTimeScale)
-			{
-				restampedEndSecs = (double)sumPTS / (double)currTimeScale;
-			}
 
 			AAMPLOG_INFO("IsoBmffProcessor %s fragment restamp complete durationFromFragment = %" PRIu64 " currentPTS = %" PRIu64 ""
 							" restampedPTS = %" PRIu64 " sumPTS = %" PRIu64 " position = %.02lf newPos = %0.2lf", IsoBmffProcessorTypeName[type], durationFromFragment, currentPTS,
@@ -966,25 +960,6 @@ bool IsoBmffProcessor::scaleToNewTimeScale(uint64_t pts)
 		1. Main init(ad<->to<->content transition)
 		2. abr changed init
 		*/
-		/*
-		The new period must start after everything already injected on every track. Audio and
-		video rarely end at exactly the same point before a discontinuity; if audio extends past
-		video, starting the new period at the video end would restamp the new audio on top of
-		audio already injected, leaving audio permanently behind video. ProcessDiscontinuity()
-		pairs the A/V injectors at the discontinuity, so the audio end read here is final.
-		*/
-		if (peerProcessor && peerProcessor->enabled && currTimeScale)
-		{
-			double peerEndSecs = peerProcessor->getRestampedEndSecs();
-			double ownEndSecs = (double)sumPTS / (double)currTimeScale;
-			if (peerEndSecs > ownEndSecs)
-			{
-				AAMPLOG_WARN("IsoBmffProcessor %s peer ends %f s after video (videoEnd=%f peerEnd=%f), new period starts at peer end",
-							IsoBmffProcessorTypeName[type], peerEndSecs - ownEndSecs, ownEndSecs, peerEndSecs);
-				sumPTS = (uint64_t)ceil(peerEndSecs * currTimeScale);
-				startPos = (double)sumPTS / (double)currTimeScale;
-			}
-		}
 		pushInitSegment(startPos);
 		if(timeScaleChangeState == eBMFFPROCESSOR_AFTER_ABR_SCALE_TO_NEW_TIMESCALE )
 		{
@@ -1196,7 +1171,6 @@ void IsoBmffProcessor::resetInternal()
 	std::lock_guard<std::mutex> guard(m_mutex);
 	internalResetRestampVariables();
 	basePTS = 0;
-	restampedEndSecs = -1.0;
 	peerRefSourcePtsSecs = -1.0;
 	timeScale = 0;
 	processPTSComplete = false;

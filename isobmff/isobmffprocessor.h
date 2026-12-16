@@ -28,7 +28,6 @@
 #include "isobmffbuffer.h"
 #include "mediaprocessor.h"
 #include "priv_aamp.h"
-#include <atomic>
 #include <condition_variable>
 #include <mutex>
 
@@ -242,15 +241,6 @@ public:
 	uint64_t getSumPTS()
 	{
 		return sumPTS;
-	}
-
-	/**
-	 * @brief Get the restamped end time of the last injected media fragment
-	 * @return end time in seconds, or a negative value if nothing has been restamped yet
-	 */
-	double getRestampedEndSecs() const
-	{
-		return restampedEndSecs.load();
 	}
 
 	timeScaleChangeStateType getTimeScaleChangeState()
@@ -525,7 +515,6 @@ private:
 	uint64_t sumPTS;
 	uint64_t prevPTS;
 
-	std::atomic<double> restampedEndSecs{-1.0}; // restamped end of last injected media fragment; read by peer at discontinuity
 	double peerRefSourcePtsSecs{-1.0};          // video source PTS matching basePTS, set via setRestampBasePTS
 
 	IsoBmffProcessor *peerProcessor;
