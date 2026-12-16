@@ -42,6 +42,13 @@ function install_build_libdash_fn()
     local EXTRA_C_FLAGS="${SANITIZER_FLAGS}"
     local EXTRA_CXX_FLAGS="${SANITIZER_FLAGS} ${LIBCXX_FLAGS}"
     local EXTRA_LINK_FLAGS="${SANITIZER_FLAGS}"
+    # libaamp links the ASan runtime statically on Ubuntu (-static-libasan in
+    # CMakeLists.txt). libdash must do the same, otherwise libaamp's static
+    # runtime and libdash's dynamic libasan.so are both loaded and ASan aborts
+    # with "incompatible ASan runtimes".
+    if [[ "${PLATFORM}" != "darwin" && -n "${SANITIZER_FLAGS}" ]]; then
+        EXTRA_LINK_FLAGS="${EXTRA_LINK_FLAGS} -static-libasan"
+    fi
 
     # Record the flags libdash was built with so an existing install built
     # with different flags is rebuilt instead of being reused.
