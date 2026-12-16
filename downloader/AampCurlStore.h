@@ -33,6 +33,10 @@
 #include <glib.h>
 #include <mutex>
 
+namespace aamptrace {
+	class NetTrace;
+}
+
 #define eCURL_MAX_AGE_TIME			( (300) * (1000) )			/**< 5 mins - 300 secs - Max age for a connection */
 
 /**
@@ -234,6 +238,8 @@ public:
  */
 struct CurlCallbackContext
 {
+	aamptrace::NetTrace* net = nullptr;
+
 	PrivateInstanceAAMP *aamp;
 	AampMediaType mediaType;
 	std::vector<std::string> allResponseHeaders;

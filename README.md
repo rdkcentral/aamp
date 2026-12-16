@@ -114,6 +114,7 @@ appSrcForProgressivePlayback 	Enables appsrc for playing progressive AV type. De
 seekMidFragment			Enable/Disable Mid-Fragment seek. Default: false
 wifiCurlHeader			Enable/Disable wifi custom curl header inclusion. Default: true
 reportBufferEvent		Enables Buffer event reporting. Default: true.
+enableNetworkPersonaLogging	Collect network metrics and log a JSON network persona on Stop. Default: false
 info            		Enable/Disable logging of requested urls. Default: false
 gst             		Enable/Disable gstreamer logging including pipeline dump. Default: false
 gstlevel                String to set (final) override of gstreamer debug level, e.g. gstlevel=*:3,westeros*:5

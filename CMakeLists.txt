@@ -354,6 +354,8 @@ set(LIBAAMP_SOURCES
 	AampTrackWorker.cpp AampTrackWorker.h
 	LangCodePreference.h
 	test/gstTestHarness/mp4demux.hpp
+	net_trace.h
+	simnet/net_persona_fitter.cpp simnet/net_persona_fitter.h
 )
 
 if(CMAKE_SOC_PLATFORM_RPI)
