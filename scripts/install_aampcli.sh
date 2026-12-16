@@ -146,10 +146,7 @@ function aampcli_install_build_darwin_fn()
             rm -f CMakeCache.txt
         fi
     fi
-    local SANITIZER_CMAKE_OPTION=()
-    if [[ -n "${OPTION_ADDRESS_SANITIZER:-}" ]]; then
-        SANITIZER_CMAKE_OPTION=("-DSANITIZER_ENABLED=${OPTION_ADDRESS_SANITIZER}")
-    fi
+    local SANITIZER_CMAKE_OPTION=("-DSANITIZER_ENABLED=${OPTION_ADDRESS_SANITIZER:-ON}")
 
     PKG_CONFIG_PATH=${PKG_CONFIG}:${PKG_CONFIG_PATH} cmake \
         -DCMAKE_BUILD_TYPE=Debug \
