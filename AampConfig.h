@@ -245,6 +245,7 @@ typedef enum
 	eAAMPConfig_EnableNetworkPersonaLogging,	/**< Collect network metrics and log the JSON persona on Stop. Default: false */
 	eAAMPConfig_DisableTTML,					/**< Config to disable/exclude TTML tracks in DASH (default: TTML enabled) */
 	eAAMPConfig_DeferTrickplaySpeedChangedEvent,	/**< Send AAMP_EVENT_SPEED_CHANGED for fast forward/rewind only once the first fragment at the new rate has been injected. Default: true */
+	eAAMPConfig_HlsVodRealignPeriodSegments,	/**< Realign a misplaced first segment of an HLS VOD video period using audio period durations. Default: false */
 	eAAMPConfig_BoolMaxValue				/**< Max value of bool config always last element */	
 
 } AAMPConfigSettingBool;

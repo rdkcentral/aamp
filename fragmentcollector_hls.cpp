@@ -1867,6 +1867,203 @@ static AampTime GetCompletionTimeForFragment(const TrackState *trackState, long 
 	return rc;
 }
 
+namespace
+{
+	constexpr double VOD_PERIOD_ALIGN_TOLERANCE_SEC = 0.1;
+
+	/** Summary of the segments between two #EXT-X-DISCONTINUITY tags */
+	struct VodPeriodInfo
+	{
+		size_t endLine{0};			/**< Line of the closing discontinuity tag (or line count for the last period) */
+		double duration{0.0};		/**< Sum of #EXTINF durations */
+		size_t firstInfLine{std::string::npos};	/**< Line of the first #EXTINF */
+		size_t firstUriLine{std::string::npos};	/**< Line of the first segment URI */
+		double firstDuration{0.0};	/**< Duration of the first segment */
+		size_t lastInfLine{std::string::npos};	/**< Line of the last #EXTINF */
+		size_t lastUriLine{std::string::npos};	/**< Line of the last segment URI */
+		double lastDuration{0.0};	/**< Duration of the last segment */
+	};
+
+	/** A segment to move between two periods */
+	struct VodSegmentMove
+	{
+		size_t from{0};			/**< Period currently holding the segment */
+		size_t to{0};			/**< Period that should hold the segment */
+		bool firstSegment{true};	/**< true: first segment of "from" goes to the end of "to"; false: last segment of "from" goes to the start of "to" */
+	};
+
+	bool HasTag(const std::string &line, const char *tag)
+	{
+		return line.rfind(tag, 0) == 0;
+	}
+
+	std::vector<std::string> SplitPlaylistLines(const std::vector<uint8_t> &playlist)
+	{
+		std::vector<std::string> lines;
+		const std::string text(playlist.begin(), playlist.end());
+		size_t start = 0;
+		while (start < text.size())
+		{
+			size_t end = text.find('\n', start);
+			if (end == std::string::npos)
+			{
+				end = text.size();
+			}
+			lines.emplace_back(text, start, end - start);
+			start = end + 1;
+		}
+		return lines;
+	}
+
+	std::vector<VodPeriodInfo> ScanVodPeriods(const std::vector<std::string> &lines)
+	{
+		std::vector<VodPeriodInfo> periods;
+		VodPeriodInfo current;
+		for (size_t i = 0; i < lines.size(); i++)
+		{
+			const std::string &line = lines[i];
+			if (HasTag(line, "#EXT-X-DISCONTINUITY") && !HasTag(line, "#EXT-X-DISCONTINUITY-SEQUENCE"))
+			{
+				current.endLine = i;
+				periods.push_back(current);
+				current = VodPeriodInfo();
+			}
+			else if (HasTag(line, "#EXTINF:"))
+			{
+				const double duration = atof(line.c_str() + strlen("#EXTINF:"));
+				current.duration += duration;
+				size_t uri = i + 1;
+				while (uri < lines.size() && (lines[uri].empty() || lines[uri][0] == '#'))
+				{
+					uri++;
+				}
+				if (uri < lines.size())
+				{
+					if (current.firstInfLine == std::string::npos)
+					{
+						current.firstInfLine = i;
+						current.firstUriLine = uri;
+						current.firstDuration = duration;
+					}
+					current.lastInfLine = i;
+					current.lastUriLine = uri;
+					current.lastDuration = duration;
+				}
+			}
+		}
+		current.endLine = lines.size();
+		periods.push_back(current);
+		return periods;
+	}
+
+	bool IsVodPlaylist(const std::vector<std::string> &lines)
+	{
+		return std::any_of(lines.begin(), lines.end(), [](const std::string &line) { return HasTag(line, "#EXT-X-ENDLIST"); });
+	}
+
+	/**
+	 * @brief Find a video segment that sits in the wrong period, using audio period durations.
+	 *
+	 * Forward case: period "from" holds more video than audio by about its first
+	 * segment, and an earlier period "to" holds the same amount less video.
+	 * Reverse case: period "from" holds more video than audio by about its last
+	 * segment, and a later period "to" holds the same amount less video.
+	 * @return true and the move if one is needed
+	 */
+	bool FindMisplacedSegment(const std::vector<VodPeriodInfo> &video, const std::vector<VodPeriodInfo> &audio, VodSegmentMove &move)
+	{
+		const auto matches = [](double surplus, double segDuration) { return fabs(surplus - segDuration) <= VOD_PERIOD_ALIGN_TOLERANCE_SEC; };
+		for (size_t q = 1; q < video.size(); q++)
+		{
+			if (video[q].firstInfLine == std::string::npos
+				|| !matches(video[q].duration - audio[q].duration, video[q].firstDuration))
+			{
+				continue;
+			}
+			for (size_t p = q; p-- > 0; )
+			{
+				if (matches(audio[p].duration - video[p].duration, video[q].firstDuration))
+				{
+					move = {q, p, true};
+					return true;
+				}
+			}
+		}
+		for (size_t p = 0; p + 1 < video.size(); p++)
+		{
+			if (video[p].lastInfLine == std::string::npos
+				|| !matches(video[p].duration - audio[p].duration, video[p].lastDuration))
+			{
+				continue;
+			}
+			for (size_t q = p + 1; q < video.size(); q++)
+			{
+				if (video[q].firstInfLine != std::string::npos
+					&& matches(audio[q].duration - video[q].duration, video[p].lastDuration))
+				{
+					move = {p, q, false};
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * @brief Move a video segment to the neighbouring period it belongs to, when
+	 *        audio/video period durations show it was placed on the wrong side of a break.
+	 *        Forward: the first segment of a period goes to the end of an earlier period,
+	 *        so tags that followed it (e.g. SCTE35) precede the next segment.
+	 *        Reverse: the last segment of a period goes to the start of a later period,
+	 *        after that period's tags and before its first segment.
+	 * @return true if the playlist was modified
+	 */
+	bool RealignVodPeriodSegments(std::vector<uint8_t> &videoPlaylist, const std::vector<uint8_t> &audioPlaylist)
+	{
+		std::vector<std::string> videoLines = SplitPlaylistLines(videoPlaylist);
+		const std::vector<std::string> audioLines = SplitPlaylistLines(audioPlaylist);
+		if (!IsVodPlaylist(videoLines) || !IsVodPlaylist(audioLines))
+		{
+			return false;
+		}
+		const std::vector<VodPeriodInfo> audioPeriods = ScanVodPeriods(audioLines);
+		bool modified = false;
+		// every pass moves one segment, so the pass count is bounded by the period count
+		for (size_t pass = 0; pass < audioPeriods.size(); pass++)
+		{
+			const std::vector<VodPeriodInfo> videoPeriods = ScanVodPeriods(videoLines);
+			VodSegmentMove move;
+			if (videoPeriods.size() != audioPeriods.size()
+				|| !FindMisplacedSegment(videoPeriods, audioPeriods, move))
+			{
+				break;
+			}
+			const VodPeriodInfo &src = videoPeriods[move.from];
+			const VodPeriodInfo &dst = videoPeriods[move.to];
+			const size_t infLine = move.firstSegment ? src.firstInfLine : src.lastInfLine;
+			const size_t uriLine = move.firstSegment ? src.firstUriLine : src.lastUriLine;
+			AAMPLOG_WARN("Moving %s segment of video period %zu to %s of period %zu", move.firstSegment ? "first" : "last", move.from, move.firstSegment ? "end" : "start", move.to);
+			const std::vector<std::string> segment(videoLines.begin() + infLine, videoLines.begin() + uriLine + 1);
+			videoLines.erase(videoLines.begin() + infLine, videoLines.begin() + uriLine + 1);
+			// the source period precedes the destination in the reverse case, so its removal shifts the insert position
+			const size_t insertLine = move.firstSegment ? dst.endLine : dst.firstInfLine - segment.size();
+			videoLines.insert(videoLines.begin() + insertLine, segment.begin(), segment.end());
+			modified = true;
+		}
+		if (modified)
+		{
+			std::string text;
+			for (const std::string &line : videoLines)
+			{
+				text += line;
+				text += '\n';
+			}
+			videoPlaylist.assign(text.begin(), text.end());
+		}
+		return modified;
+	}
+}
+
 /**
  * @brief Function to flush all stored data before refresh and stop
  */
@@ -3597,6 +3794,12 @@ AAMPStatusType StreamAbstractionAAMP_HLS::Init(TuneType tuneType)
 		{
 			AAMPLOG_ERR("StreamAbstractionAAMP_HLS::Audio Playlist download failed");
 			return eAAMPSTATUS_PLAYLIST_AUDIO_DOWNLOAD_ERROR;
+		}
+
+		if (ISCONFIGSET(eAAMPConfig_HlsVodRealignPeriodSegments) && video && video->enabled && audio->enabled
+			&& RealignVodPeriodSegments(video->playlist, audio->playlist))
+		{
+			AAMPLOG_WARN("Video playlist realigned to audio period durations");
 		}
 
 		if (rate != AAMP_NORMAL_PLAY_RATE)
