@@ -37,7 +37,7 @@
  * @param[in] enablePtsRestamp - Flag to enable PTS restamping
  */
 AampMp4Demuxer::AampMp4Demuxer(PrivateInstanceAAMP* aamp, AampMediaType type, bool enablePtsRestamp) :
-	MediaProcessor(), mMp4Demux(std::make_unique<Mp4Demux>()), mAamp(aamp), mMediaType(type), mEnablePtsRestamp(enablePtsRestamp)
+	MediaProcessor(), mMp4Demux(std::make_unique<mp4demux::Mp4Demux>()), mAamp(aamp), mMediaType(type), mEnablePtsRestamp(enablePtsRestamp)
 {
 	AAMPLOG_MIL("Created AampMp4Demuxer(%p) for type %d, PTS restamp: %s", this, type, enablePtsRestamp ? "enabled" : "disabled");
 	// TODO: Should we limit the media types here to only video/audio?
@@ -271,7 +271,7 @@ bool AampMp4Demuxer::sendSegment(std::vector<uint8_t>&& buffer, double position,
 			auto protectionEvents = mMp4Demux->GetProtectionEvents();
 			if (!protectionEvents.empty())
 			{
-				mAamp->QueueProtectionEvent(mMediaType, protectionEvents);
+				mAamp->QueueProtectionEvent(mMediaType, ToMediaProtectionInfo(std::move(protectionEvents)));
 			}
 			auto samples = mMp4Demux->GetSamples();
 			if (!samples.empty())
@@ -288,7 +288,7 @@ bool AampMp4Demuxer::sendSegment(std::vector<uint8_t>&& buffer, double position,
 					}
 					else
 					{
-						auto& iframe = samples.front();
+						AampMediaSample iframe(std::move(samples.front()));
 						TrickmodePtsRestamp(iframe, duration, discontinuous, fragmentPTSoffset);
 						++sampleIndex;
 						bool morePending = (sampleIndex < totalSamples);
@@ -303,7 +303,7 @@ bool AampMp4Demuxer::sendSegment(std::vector<uint8_t>&& buffer, double position,
 					double segmentAfterDts = 0.0;
 					double segmentDuration = 0.0;
 
-					for (auto& sample : samples)
+					for (auto& demuxedSample : samples)
 					{
 						// Re-checked on every iteration: abort() can be called from
 						// another thread (e.g. alongside Stop()/Flush() invalidating
@@ -318,6 +318,7 @@ bool AampMp4Demuxer::sendSegment(std::vector<uint8_t>&& buffer, double position,
 							ret = false;
 							break;
 						}
+						AampMediaSample sample(std::move(demuxedSample));
 						if (mEnablePtsRestamp)
 						{
 							const double beforeDTS = sample.mDts;
@@ -393,7 +394,7 @@ bool AampMp4Demuxer::sendSegment(std::vector<uint8_t>&& buffer, double position,
 			}
 			else
 			{
-				auto codecInfo = mMp4Demux->GetCodecInfo();
+				MediaCodecInfo codecInfo = ToMediaCodecInfo(mMp4Demux->GetCodecInfo());
 				if (codecInfo.mCodecFormat != GST_FORMAT_INVALID &&
 					codecInfo.mCodecFormat != GST_FORMAT_UNKNOWN)
 				{

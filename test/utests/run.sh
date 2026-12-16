@@ -142,6 +142,27 @@ if [[ "$OSTYPE" == "darwin"* ]]; then
             rm -f CMakeCache.txt
         fi
     fi
+    # The same problem applies to every other pkg-config dependency (glib,
+    # gstreamer, cjson, ...): a "brew upgrade" removes the old Cellar version,
+    # leaving cached include and library paths that no longer exist
+    # ("glib.h file not found", "library not found for -lglib-2.0").
+    if [[ -f "CMakeCache.txt" ]]; then
+        _stale_dir=""
+        while IFS= read -r _cached_dirs; do
+            IFS=';' read -ra _dirs <<< "${_cached_dirs}"
+            for _dir in "${_dirs[@]}"; do
+                if [[ -n "${_dir}" && ! -d "${_dir}" ]]; then
+                    _stale_dir="${_dir}"
+                    break 2
+                fi
+            done
+        done < <(grep -E "^[A-Za-z0-9_]+_(INCLUDE|LIBRARY)_DIRS:INTERNAL=" CMakeCache.txt | cut -d= -f2-)
+        if [[ -n "${_stale_dir}" ]]; then
+            echo "WARNING: Cached dependency path no longer exists: ${_stale_dir}"
+            echo "         A dependency was likely upgraded or moved. Removing CMakeCache.txt to re-detect."
+            rm -f CMakeCache.txt
+        fi
+    fi
     # GStreamer: prefer the macOS framework installer; fall back to Homebrew.
     # Mirrors the detection logic added to scripts/install_aampcli.sh in
     # PR #1489.  The old code unconditionally prepended the
