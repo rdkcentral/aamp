@@ -626,6 +626,7 @@ void AampRialtoPlayer::Configure(
 	// Reset first-frame flag so the new tune session forwards the initial
 	// PLAYING notification correctly.
 	m_firstFrameNotified.store(false, std::memory_order_relaxed);
+	m_firstBufferPushed.store(false, std::memory_order_relaxed);
 
 	if (!m_client)
 	{
@@ -1048,6 +1049,7 @@ bool AampRialtoPlayer::SendCopy(
 		else
 		{
 			success = true;
+			NotifyFirstBufferPushed();
 		}
 	}
 
@@ -1121,10 +1123,22 @@ bool AampRialtoPlayer::SendTransfer(
 		{
 			result = false;
 		}
+		else
+		{
+			NotifyFirstBufferPushed();
+		}
 	}
 
 	AAMPLOG_INFO("EXIT");
 	return result;
+}
+
+void AampRialtoPlayer::NotifyFirstBufferPushed()
+{
+	if (m_notifiable && !m_firstBufferPushed.exchange(true, std::memory_order_acq_rel))
+	{
+		m_notifiable->LogFirstBuffer();
+	}
 }
 
 // ---------------------------------------------------------------------------

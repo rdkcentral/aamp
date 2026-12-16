@@ -88,6 +88,13 @@ public:
 	virtual void LogFirstFrame() = 0;
 
 	/**
+	 * @brief Record the first-buffer profiler timestamp once the first
+	 *        media fragment has been accepted by the sink pipeline.
+	 *        Mirrors PROFILE_BUCKET_FIRST_BUFFER on the GStreamer path.
+	 */
+	virtual void LogFirstBuffer() = 0;
+
+	/**
 	 * @brief Record tune-completion metrics and log the tune-end event.
 	 *        Must be called once per successful initial tune.
 	 */

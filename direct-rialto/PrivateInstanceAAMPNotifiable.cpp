@@ -161,6 +161,15 @@ void PrivateInstanceAAMPNotifiable::LogFirstFrame()
 	}, m_aamp, "LogFirstFrame");
 }
 
+void PrivateInstanceAAMPNotifiable::LogFirstBuffer()
+{
+	AAMPLOG_TRACE("LogFirstBuffer");
+	m_aamp->ScheduleAsyncTask([](void *p) -> int {
+		static_cast<PrivateInstanceAAMP *>(p)->profiler.ProfilePerformed(PROFILE_BUCKET_FIRST_BUFFER);
+		return 0;
+	}, m_aamp, "LogFirstBuffer");
+}
+
 void PrivateInstanceAAMPNotifiable::LogTuneComplete()
 {
 	AAMPLOG_TRACE("LogTuneComplete");
