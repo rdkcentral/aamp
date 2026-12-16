@@ -2459,15 +2459,7 @@ public:
 	 */
 	void RegisterEvent(AAMPEventType type, EventListener* listener)
 	{
-		if (!listener)
-		{
-			AAMPLOG_WARN("Received a null listener.");
-			return;
-		}
-		std::shared_ptr<EventListener> sharedListener(listener, [](EventListener* ptr) {
-			// No-op deleter to avoid accidental deletion
-		});
-		mEventManager->AddEventListener(type, sharedListener);
+		mEventManager->AddEventListener(type, listener);
 	}
 
 	/**
@@ -2478,7 +2470,7 @@ public:
 	 */
 	void RegisterAllEvents(EventListener* eventListener)
 	{
-		mEventManager->AddListenerForAllEvents(eventListener);
+		mEventManager->AddEventListener(AAMP_EVENT_ALL_EVENTS, eventListener);
 	}
 
 	/**
@@ -2489,7 +2481,7 @@ public:
 	 */
 	void UnRegisterEvents(EventListener* eventListener)
 	{
-		mEventManager->RemoveListenerForAllEvents(eventListener);
+		mEventManager->RemoveEventListener(AAMP_EVENT_ALL_EVENTS, eventListener);
 	}
 
 	/**

@@ -23,6 +23,7 @@
  */
 
 #include "AampEventManager.h"
+#include <algorithm>
 
 /**
  * @brief GetSourceID - Get the idle task's source ID
@@ -44,13 +45,12 @@ guint AampEventManager::GetSourceID()
  */
 AampEventManager::AampEventManager(int playerId): mIsFakeTune(false),
 					mAsyncTuneEnabled(false),mEventPriority(G_PRIORITY_DEFAULT_IDLE),mMutexVar(),
-					mPlayerState(eSTATE_IDLE),mEventWorkerDataQue(),mPendingAsyncEvents(),mPlayerId(playerId),
+					mEventWorkerDataQue(),mPendingAsyncEvents(),mPlayerId(playerId),
 					mEventProfilingEnabled(false),mEventProfilingThresholdMs(0),mIsFirstProgressSent(false)
 {
 	for (int i = 0; i < AAMP_MAX_NUM_EVENTS; i++)
 	{
-		mEventListeners[i]	= NULL;
-		mEventStats[i]		=	 0;
+		mEventStats[i] = 0;
 	}
 }
 
@@ -59,18 +59,7 @@ AampEventManager::AampEventManager(int playerId): mIsFakeTune(false),
  */
 AampEventManager::~AampEventManager()
 {
-	// Clear all event listeners and pending events
 	FlushPendingEvents();
-	std::lock_guard<std::mutex> guard(mMutexVar);
-	for (int i = 0; i < AAMP_MAX_NUM_EVENTS; i++)
-	{
-		while (mEventListeners[i] != NULL)
-		{
-			ListenerData* pListener = mEventListeners[i];
-			mEventListeners[i] = pListener->pNext;
-			SAFE_DELETE(pListener);
-		}
-	}
 }
 
 /**
@@ -115,57 +104,19 @@ void AampEventManager::FlushPendingEvents()
 }
 
 /**
- * @brief AddListenerForAllEvents - Register one listener for all events
- */ 
-void AampEventManager::AddListenerForAllEvents(EventListener* eventListener)
+ * @brief AddEventListener - Register listener for one eventtype
+ */
+void AampEventManager::AddEventListener(AAMPEventType eventType, const std::shared_ptr<EventListener>& eventListener)
 {
-	if(eventListener != NULL)
-	{
-		std::shared_ptr<EventListener> sharedListener(eventListener, [](EventListener* ptr) {
-			// No-op deleter to avoid accidental deletion
-		});
-		AddEventListener(AAMP_EVENT_ALL_EVENTS,sharedListener);
-	}
-	else
+	if (eventListener == nullptr)
 	{
 		AAMPLOG_ERR("Null eventlistener. Failed to register");
 	}
-}
-
-/**
- * @brief RemoveListenerForAllEvents - Remove listener for all events
- */
-void AampEventManager::RemoveListenerForAllEvents(EventListener* eventListener)
-{
-	if(eventListener != NULL)
+	else if ((eventType >= AAMP_EVENT_ALL_EVENTS) && (eventType < AAMP_MAX_NUM_EVENTS))
 	{
-		std::shared_ptr<EventListener> sharedListener(eventListener, [](EventListener* ptr) {
-		// No-op deleter to avoid accidental deletion
-		});
-		RemoveEventListener(AAMP_EVENT_ALL_EVENTS,sharedListener);
-	}
-	else
-	{
-		AAMPLOG_ERR("Null eventlistener. Failed to deregister");
-	}
-}
-
-/**
- * @brief AddEventListener - Register  listener for one eventtype
- */
-void AampEventManager::AddEventListener(AAMPEventType eventType, std::shared_ptr<EventListener>& eventListener)
-{
-	if ((eventListener != NULL) && (eventType >= AAMP_EVENT_ALL_EVENTS) && (eventType < AAMP_MAX_NUM_EVENTS))
-	{
-		ListenerData* pListener = new ListenerData;
-		if (pListener)
-		{
-			AAMPLOG_INFO("EventType:%d, Listener %p new %p", eventType, eventListener.get(), pListener);
-			std::lock_guard<std::mutex> guard(mMutexVar);
-			pListener->eventListener = eventListener;
-			pListener->pNext = mEventListeners[eventType];
-			mEventListeners[eventType] = pListener;
-		}
+		AAMPLOG_INFO("EventType:%d, Listener %p", eventType, eventListener.get());
+		std::lock_guard<std::mutex> guard(mMutexVar);
+		mEventListeners[eventType].push_back(eventListener);
 	}
 	else
 	{
@@ -174,26 +125,29 @@ void AampEventManager::AddEventListener(AAMPEventType eventType, std::shared_ptr
 }
 
 /**
+ * @brief AddEventListener - Register caller-owned listener for one eventtype
+ */
+void AampEventManager::AddEventListener(AAMPEventType eventType, EventListener* eventListener)
+{
+	// No-op deleter: the caller retains ownership of the listener
+	AddEventListener(eventType, std::shared_ptr<EventListener>(eventListener, [](EventListener*) {}));
+}
+
+/**
  * @brief RemoveEventListener - Remove one listener registration for one event
  */
-void AampEventManager::RemoveEventListener(AAMPEventType eventType, std::shared_ptr<EventListener>& eventListener)
+void AampEventManager::RemoveEventListener(AAMPEventType eventType, EventListener* eventListener)
 {
-	// listener instance is cleared here , but created outside
-	if ((eventListener != NULL) && (eventType >= AAMP_EVENT_ALL_EVENTS) && (eventType < AAMP_MAX_NUM_EVENTS))
+	if ((eventListener != nullptr) && (eventType >= AAMP_EVENT_ALL_EVENTS) && (eventType < AAMP_MAX_NUM_EVENTS))
 	{
 		std::lock_guard<std::mutex> guard(mMutexVar);
-		ListenerData** ppLast = &mEventListeners[eventType];
-		while (*ppLast != NULL)
+		auto &listeners = mEventListeners[eventType];
+		auto it = std::find_if(listeners.rbegin(), listeners.rend(),
+				[eventListener](const std::shared_ptr<EventListener> &listener) { return listener.get() == eventListener; });
+		if (it != listeners.rend())
 		{
-			ListenerData* pListener = *ppLast;
-			if (pListener->eventListener == eventListener)
-			{
-				*ppLast = pListener->pNext;
-				AAMPLOG_INFO("Eventtype:%d %p delete %p use_count = %d", eventType, eventListener.get(), pListener, (int)eventListener.use_count());
-				SAFE_DELETE(pListener);
-				return;
-			}
-			ppLast = &(pListener->pNext);
+			AAMPLOG_INFO("Eventtype:%d delete %p", eventType, eventListener);
+			listeners.erase(std::next(it).base());
 		}
 	}
 }
@@ -205,7 +159,7 @@ bool AampEventManager::IsSpecificEventListenerAvailable(AAMPEventType eventType)
 {	
 	bool retVal=false;
 	std::lock_guard<std::mutex> guard(mMutexVar);
-	if(eventType > AAMP_EVENT_ALL_EVENTS &&  eventType < AAMP_MAX_NUM_EVENTS && mEventListeners[eventType])
+	if(eventType > AAMP_EVENT_ALL_EVENTS &&  eventType < AAMP_MAX_NUM_EVENTS && !mEventListeners[eventType].empty())
 	{
 		retVal = true;
 	}
@@ -219,7 +173,7 @@ bool AampEventManager::IsEventListenerAvailable(AAMPEventType eventType)
 {
 	bool retVal=false;
 	std::lock_guard<std::mutex> guard(mMutexVar);
-	if(eventType >= AAMP_EVENT_TUNED &&  eventType < AAMP_MAX_NUM_EVENTS && (mEventListeners[AAMP_EVENT_ALL_EVENTS] || mEventListeners[eventType]))
+	if(eventType >= AAMP_EVENT_TUNED &&  eventType < AAMP_MAX_NUM_EVENTS && (!mEventListeners[AAMP_EVENT_ALL_EVENTS].empty() || !mEventListeners[eventType].empty()))
 	{
 		retVal = true;
 	}
@@ -253,15 +207,6 @@ void AampEventManager::SetAsyncTuneState(bool isAsyncTuneSetting)
 }
 
 /**
- * @brief SetPlayerState - Flag to update player state
- */
-void AampEventManager::SetPlayerState(AAMPPlayerState state)
-{
-	std::lock_guard<std::mutex> guard(mMutexVar);
-	mPlayerState = state;
-}
-
-/**
  * @brief SetEventProfilingConfig - Configure event round-trip time profiling at runtime
  */
 void AampEventManager::SetEventProfilingConfig(bool enabled, int thresholdMs)
@@ -290,7 +235,12 @@ void AampEventManager::SendEvent(const AAMPEventPtr &eventData, AAMPEventMode ev
 	if(eventMode < AAMP_EVENT_DEFAULT_MODE || eventMode > 	AAMP_EVENT_ASYNC_MODE)
 		eventMode = AAMP_EVENT_DEFAULT_MODE;
 
-	if((mPlayerState != eSTATE_RELEASED) && (mEventListeners[AAMP_EVENT_ALL_EVENTS] || mEventListeners[eventType]))
+	bool hasListeners;
+	{
+		std::lock_guard<std::mutex> guard(mMutexVar);
+		hasListeners = !mEventListeners[AAMP_EVENT_ALL_EVENTS].empty() || !mEventListeners[eventType].empty();
+	}
+	if(hasListeners)
 	{
 		guint sId = GetSourceID();
 		// if caller is asking for Sync Event , ensure it has proper source Id, else it has to go async event
@@ -340,7 +290,7 @@ void AampEventManager::AsyncEvent()
 	// Push the new event in sync mode from the idle task.
 	// enqueueTimeMs is forwarded so SendEventSync can compute the full async round-trip
 	// (queue dwell time + sync delivery time) for profiling.
-	if(eventData && (IsEventListenerAvailable(eventData->getType())) && (mPlayerState != eSTATE_RELEASED))
+	if(eventData && IsEventListenerAvailable(eventData->getType()))
 	{
 		SendEventSync(eventData, enqueueTimeMs);
 	}
@@ -353,21 +303,17 @@ void AampEventManager::SendEventAsync(const AAMPEventPtr &eventData)
 {
 	AAMPEventType eventType = eventData->getType();
 	std::unique_lock<std::mutex> lock(mMutexVar);
-	// Check if already player in release state , then no need to send any events
-	if(mPlayerState != eSTATE_RELEASED)
+	AAMPLOG_INFO("Sending event %d to AsyncQ", eventType);
+	AsyncEventEntry entry;
+	entry.event         = eventData;
+	entry.enqueueTimeMs = mEventProfilingEnabled ? NOW_STEADY_TS_MS : 0;
+	mEventWorkerDataQue.push(std::move(entry));
+	lock.unlock();
+	// Every event need a idle task to execute it
+	guint callbackID = g_idle_add_full(mEventPriority, EventManagerThreadFunction, this, NULL);
+	if(callbackID != 0)
 	{
-		AAMPLOG_INFO("Sending event %d to AsyncQ", eventType);
-		AsyncEventEntry entry;
-		entry.event         = eventData;
-		entry.enqueueTimeMs = mEventProfilingEnabled ? NOW_STEADY_TS_MS : 0;
-		mEventWorkerDataQue.push(std::move(entry));
-		lock.unlock();
-		// Every event need a idle task to execute it
-		guint callbackID = g_idle_add_full(mEventPriority, EventManagerThreadFunction, this, NULL);
-		if(callbackID != 0)
-		{
-			SetCallbackAsPending(callbackID);
-		}
+		SetCallbackAsPending(callbackID);
 	}
 }
 
@@ -389,13 +335,7 @@ void AampEventManager::SendEventSync(const AAMPEventPtr &eventData, long long en
 	// boundary (enqueueTimeMs → dispatchStartMs) and the delivery-time boundary
 	// (dispatchStartMs → end) are both taken on a consistent clock epoch.
 	long long dispatchStartMs = profilingEnabled ? NOW_STEADY_TS_MS : 0;
-	// Check if already player in release state , then no need to send any events
-	// Its checked again here ,as async events can come to sync mode after playback is stopped 
-	if(mPlayerState == eSTATE_RELEASED)
-	{
-		return;
-	}
-	
+
 	mEventStats[eventType]++;
 	if (eventType != AAMP_EVENT_PROGRESS)
 	{
@@ -416,39 +356,15 @@ void AampEventManager::SendEventSync(const AAMPEventPtr &eventData, long long en
 			eventData->GetSessionId().c_str(), progressEvt->getPosition(), progressEvt->getLiveLatency());
 		mIsFirstProgressSent = true;
 	}
-	// Build list of registered event listeners.
-	ListenerData* pList = NULL;
-	ListenerData* pListener = mEventListeners[eventType];
-	while (pListener != NULL)
-	{
-		ListenerData* pNew = new ListenerData;
-		pNew->eventListener = pListener->eventListener;
-		pNew->pNext = pList;
-		pList = pNew;
-		pListener = pListener->pNext;
-	}
-	pListener = mEventListeners[AAMP_EVENT_ALL_EVENTS];  // listeners registered for "all" event types
-	while (pListener != NULL)
-	{
-		ListenerData* pNew = new ListenerData;
-		pNew->eventListener = pListener->eventListener;
-		pNew->pNext = pList;
-		pList = pNew;
-		pListener = pListener->pNext;
-	}
+	// Snapshot listeners ("all events" listeners first, then type-specific, each in registration order)
+	std::vector<std::shared_ptr<EventListener>> listeners(mEventListeners[AAMP_EVENT_ALL_EVENTS]);
+	listeners.insert(listeners.end(), mEventListeners[eventType].begin(), mEventListeners[eventType].end());
 	lock.unlock();
 
-	// After releasing the lock, dispatch each of the registered listeners.
-	// This allows event handlers to add/remove listeners for future events.
-	while (pList != NULL)
+	// Dispatch outside the lock so event handlers can add/remove listeners for future events.
+	for (const auto &listener : listeners)
 	{
-		ListenerData* pCurrent = pList;
-		if (pCurrent->eventListener != NULL)
-		{
-			pCurrent->eventListener->SendEvent(eventData);
-		}
-		pList = pCurrent->pNext;
-		SAFE_DELETE(pCurrent);
+		listener->SendEvent(eventData);
 	}
 
 	if (profilingEnabled && dispatchStartMs > 0)
