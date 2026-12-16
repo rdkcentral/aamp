@@ -424,6 +424,7 @@ void ProfileEventAAMP::TuneEnd(TuneEndMetrics &mTuneEndMetrics,std::string appNa
  */
 void ProfileEventAAMP::ProfileBegin(ProfilerBucketType type)
 {
+	AAMPLOG_INFO("ProfileBegin: ProfilerBucketType: %d", type);
 	struct ProfilerBucket *bucket = &buckets[type];
 	if (!bucket->complete && (0==bucket->tStart))	//No other Begin should record before the End
 	{
@@ -452,6 +453,7 @@ void ProfileEventAAMP::ProfileError(ProfilerBucketType type, int result)
  */
 void ProfileEventAAMP::ProfileEnd(ProfilerBucketType type)
 {
+	AAMPLOG_INFO("ProfileEnd: ProfilerBucketType: %d", type);
 	struct ProfilerBucket *bucket = &buckets[type];
 	if (!bucket->complete && bucket->profileStarted)
 	{
@@ -465,6 +467,7 @@ void ProfileEventAAMP::ProfileEnd(ProfilerBucketType type)
  */
 void ProfileEventAAMP::ProfileReset(ProfilerBucketType type)
 {
+	AAMPLOG_INFO("ProfileReset: ProfilerBucketType: %d", type);
 	struct ProfilerBucket *bucket = &buckets[type];
 	bucket->complete = false;
 	bucket->profileStarted = false;
@@ -477,6 +480,7 @@ void ProfileEventAAMP::ProfileReset(ProfilerBucketType type)
  */
 void ProfileEventAAMP::ProfilePerformed(ProfilerBucketType type)
 {
+	AAMPLOG_INFO("ProfilePerformed: ProfilerBucketType: %d", type);
 	ProfileBegin(type);
 	buckets[type].complete = true;
 }
