@@ -2577,7 +2577,14 @@ void PrivateInstanceAAMP::MonitorProgress(bool sync, bool beginningOfStream)
 				CDAIObjectMPD *cdaiMpd = dynamic_cast<CDAIObjectMPD *>(mCdaiObject);
 				PrivateCDAIObjectMPD *cdaiPriv = cdaiMpd ? cdaiMpd->GetPrivateCDAIObjectMPD() : nullptr;
 				if (cdaiPriv && cdaiPriv->mVodManifestStitched)
+				{
 					cdaiPriv->CheckVodStitchedAdEvents(position);
+					UpdateSubtitleMuteForAd(cdaiPriv->IsVodStitchedAdPosition(position));
+				}
+				else
+				{
+					UpdateSubtitleMuteForAd(false);
+				}
 			}
 
 			if(ISCONFIGSET_PRIV(eAAMPConfig_ReportVideoPTS))
@@ -8451,7 +8458,20 @@ void PrivateInstanceAAMP::SetSubtitleMuteInternal(bool muted)
 	StreamSink *sink = AampStreamSinkManager::GetInstance().GetStreamSink(this);
 	if (sink)
 	{
-		sink->SetSubtitleMute(muted);
+		sink->SetSubtitleMute(muted || mSubtitlesMutedForAd.load());
+	}
+}
+
+/**
+ * @brief Hide subtitles while a stitched VOD ad plays
+ */
+void PrivateInstanceAAMP::UpdateSubtitleMuteForAd(bool inAd)
+{
+	if (mSubtitlesMutedForAd.exchange(inAd) != inAd)
+	{
+		AAMPLOG_MIL("[CDAI-VOD] %s subtitles for ad, video_muted %d subtitles_muted %d",
+		            inAd ? "Muting" : "Restoring", video_muted.load(), subtitles_muted.load());
+		SetSubtitleMuteInternal(video_muted.load() || subtitles_muted.load());
 	}
 }
 

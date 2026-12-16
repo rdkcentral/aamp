@@ -2614,6 +2614,23 @@ void PrivateCDAIObjectMPD::ResetVodAdEventTracker()
 }
 
 /**
+ * @brief Check whether the playhead is inside a stitched ad.
+ */
+bool PrivateCDAIObjectMPD::IsVodStitchedAdPosition(double positionMs)
+{
+	std::lock_guard<std::recursive_mutex> lock(mDaiMtx);
+	for (const VodAdEventEntry &entry : mVodAdEventTracker)
+	{
+		if (positionMs >= entry.adStartSec * 1000.0 &&
+		    positionMs < (entry.adStartSec + entry.adDurationSec) * 1000.0)
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+/**
  * @brief Fire position-triggered ad events for stitched-VOD CDAI.
  *        Called on every MonitorProgress tick when mVodManifestStitched is true.
  *

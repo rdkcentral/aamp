@@ -1197,6 +1197,7 @@ public:
 	std::atomic<bool> mCCStatusSetByApp{false}; /**< true once an AAMP CC/subtitle API has been called,
 												 * false while app talks to CCManager directly.
 												 * Once set to true, this flag is never reset to false. */
+	std::atomic<bool> mSubtitlesMutedForAd{false}; /**< true while the playhead is in a stitched VOD ad, so content subtitles are hidden */
 	int audio_volume;
 	std::vector<std::string> subscribedTags;
 	std::vector<TimedMetadata> timedMetadata;
@@ -4794,6 +4795,17 @@ private:
 	 *   @return void
 	 */
 	void SetSubtitleMuteInternal(bool muted);
+
+	/**
+	 *   @fn UpdateSubtitleMuteForAd
+	 *   @brief Hide subtitles while a stitched VOD ad plays, restoring the app's mute state afterwards.
+	 *          Ad periods carry no subtitles, but cues of a content text segment that straddles the
+	 *          ad splice would otherwise display against the ad.
+	 *
+	 *   @param[in] inAd - true if the playhead is inside a stitched ad
+	 *   @return void
+	 */
+	void UpdateSubtitleMuteForAd(bool inAd);
 
 	/**
 	 *   @fn SetCCStatusInternal
