@@ -1210,7 +1210,7 @@ R"(<?xml version="1.0" encoding="utf-8"?>
 	g_mockAampUtils = new StrictMock<MockAampUtils>();
 	EXPECT_CALL(*g_mockAampUtils, aamp_GetCurrentTimeMS())
 		.WillRepeatedly(Return(1672531260000LL));
-	EXPECT_CALL(*g_mockMediaStreamContext, CacheFragment(_, _, _, _, _, true, _, _, _, _, _))
+	EXPECT_CALL(*g_mockMediaStreamContext, CacheFragment(_, _, _, _, _, true, _, _, _))
 		.WillRepeatedly(Return(true));
 	EXPECT_CALL(*g_mockPrivateInstanceAAMP, SetLLDashChunkMode(_));
 	ASSERT_EQ(InitializeMPD(manifest), eAAMPSTATUS_OK);
@@ -1220,9 +1220,9 @@ R"(<?xml version="1.0" encoding="utf-8"?>
 	ASSERT_NE(subtitle, nullptr);
 	ASSERT_TRUE(subtitle->enabled);
 	std::weak_ptr<dash::mpd::IMPD> oldMpd = mResponse->mMPDInstance;
-	StreamOutputFormat video, audio, aux, text;
-	stream->GetStreamFormat(video, audio, aux, text);
-	ASSERT_EQ(text, FORMAT_SUBTITLE_MP4);
+	StreamOutputFormat video, audio, subtitle;
+	stream->GetStreamFormat(video, audio, subtitle);
+	ASSERT_EQ(subtitle, FORMAT_SUBTITLE_MP4);
 
 	std::string refreshedManifest = manifest;
 	const auto mimePosition = refreshedManifest.find("application/mp4");
@@ -1263,10 +1263,10 @@ R"(<?xml version="1.0" encoding="utf-8"?>
 	auto queryStartedFuture = queryStarted.get_future();
 	auto query = std::async(std::launch::async, [&]()
 	{
-		StreamOutputFormat queryVideo, queryAudio, queryAux, queryText;
+		StreamOutputFormat queryVideo, queryAudio, querySubtitle;
 		queryStarted.set_value();
-		stream->GetStreamFormat(queryVideo, queryAudio, queryAux, queryText);
-		return queryText;
+		stream->GetStreamFormat(queryVideo, queryAudio, querySubtitle);
+		return querySubtitle;
 	});
 	queryStartedFuture.wait();
 	EXPECT_EQ(query.wait_for(std::chrono::milliseconds(100)), std::future_status::timeout);
@@ -1282,8 +1282,8 @@ R"(<?xml version="1.0" encoding="utf-8"?>
 	EXPECT_CALL(*g_mockAampMPDDownloader, GetManifest(_, _, _))
 		.WillOnce(Return(failedResponse));
 	EXPECT_EQ(stream->CallUpdateMPD(), eAAMPSTATUS_MANIFEST_DOWNLOAD_ERROR);
-	stream->GetStreamFormat(video, audio, aux, text);
-	EXPECT_EQ(text, FORMAT_SUBTITLE_TTML);
+	stream->GetStreamFormat(video, audio, subtitle);
+	EXPECT_EQ(subtitle, FORMAT_SUBTITLE_TTML);
 }
 
 /**
