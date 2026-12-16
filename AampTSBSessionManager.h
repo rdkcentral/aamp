@@ -423,7 +423,7 @@ private:
 	AampTime  mCurrentWritePosition; /**< The last fragment position written to the TSB */
 	std::shared_ptr<AampTsbMetaData> mLastAdReservationMetaDataProcessed; /**< Last ad reservation metadata processed */
 	std::shared_ptr<AampTsbMetaData> mLastAdPlacementMetaDataProcessed; /**< Last ad placement metadata processed */
-	std::mutex mAdMetaDataWriteMutex; /**< Protects recording state and position shifts */
+	std::mutex mAdMetaDataWriteMutex;  /** Protects mLastRecordedAdReservation/Placement and ad position shifts. Lock order: take this before mWriteQueueMutex (see ShiftFutureAdEvents). Never acquire it while holding mWriteQueueMutex, e.g. from EnqueueWrite() or ProcessWriteQueue(), or the ad and write threads can deadlock.*/
 	std::shared_ptr<AampTsbAdMetaData> mLastRecordedAdReservation; /**< Recording state, not reset on playback seeks */
 	std::shared_ptr<AampTsbAdMetaData> mLastRecordedAdPlacement; /**< Recording state, not reset on playback seeks */
 	bool mStopWaitingForVideoTsb;			// Flag to signal video TSB reader to stop waiting (new content available or downloads disabled)

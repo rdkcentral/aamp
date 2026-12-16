@@ -632,10 +632,11 @@ TEST_F(FunctionalTests, ShiftFutureAdEventsTest)
 	const uint32_t TEST_OFFSET = 100;
 	const double TEST_DURATION = 30.0;
 
-	// Add events at different positions
-	AampTime pos1(10.0);
-	AampTime pos2(20.0);
-	AampTime pos3(30.0);
+	// Keep events within the fixture's [0s, 5s) TSB window.
+	const AampTime currentWritePosition(0.0);
+	const AampTime pos1(1.0);
+	const AampTime pos2(2.0);
+	const AampTime pos3(3.0);
 
 	// Create metadata objects that will be returned by GetMetaDataByType
 	auto reservation = std::make_shared<AampTsbAdReservationMetaData>(
@@ -652,7 +653,7 @@ TEST_F(FunctionalTests, ShiftFutureAdEventsTest)
 	EXPECT_CALL(*g_mockAampTsbMetaDataManager,
 		IsRegisteredType(AampTsbMetaData::Type::AD_RESERVATION_METADATA_TYPE, _, _))
 		.WillOnce(DoAll(
-			testing::SetArgReferee<1>(true),  // Set isTransient to true
+			testing::SetArgReferee<1>(false),
 			testing::SetArgPointee<2>(&reservationMetadataList),  // Set metadata list pointer
 			testing::Return(true)  // Return true from the function
 		));
@@ -668,11 +669,13 @@ TEST_F(FunctionalTests, ShiftFutureAdEventsTest)
 
 	// Mock position change operation
 	EXPECT_CALL(*g_mockAampTsbMetaDataManager,
-		ChangeMetaDataPosition(testing::ContainerEq(reservationMetadataList), _))
+		ChangeMetaDataPosition(testing::ContainerEq(reservationMetadataList),
+			currentWritePosition))
 		.WillOnce(Return(true));
 
 	EXPECT_CALL(*g_mockAampTsbMetaDataManager,
-		ChangeMetaDataPosition(testing::ContainerEq(placementMetadataList), _))
+		ChangeMetaDataPosition(testing::ContainerEq(placementMetadataList),
+			currentWritePosition))
 		.WillOnce(Return(true));
 
 	// Test the shift operation
