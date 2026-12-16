@@ -29,8 +29,6 @@
 
 #define FLOATING_POINT_EPSILON 0.1 // workaround for floating point math precision issues
 #define DEFAULT_DURATION 0.0f
-// Largest source PTS offset between video and a peer track at a period start that is treated as genuine A/V offset
-static constexpr double MAX_PERIOD_START_AV_DELTA_SECS = 1.0;
 
 static const char *IsoBmffProcessorTypeName[] =
 {
@@ -902,30 +900,27 @@ bool IsoBmffProcessor::scaleToNewTimeScale(uint64_t pts)
 
 			double refSourcePtsSecs = -1.0;
 			{
+				// Single use: a wake-up without a fresh setRestampBasePTS() (abort, unpaired
+				// discontinuity) must not reuse the previous period's video reference.
 				std::lock_guard<std::mutex> guard(m_mutex);
 				refSourcePtsSecs = peerRefSourcePtsSecs;
+				peerRefSourcePtsSecs = -1.0;
 			}
 			//Now we got the basePTS for audio update the same as starting PTS value for main content processing
 			int64_t periodStartPTS = (int64_t)ceil((basePTS/(double)peerProcessor->currTimeScale)*currTimeScale);
-			// Apply the same period offset as video: keep this track's source PTS offset relative to
-			// video's first fragment of the new period, rather than snapping both to the same PTS.
+			// Apply the same period offset as video (as DASH does with one PTS offset per period):
+			// keep this track's source PTS offset relative to video's first fragment of the new period.
+			// HLS requires matching content in all renditions to have matching timestamps, so the
+			// source offset is applied as is.
 			if (refSourcePtsSecs >= 0.0 && currTimeScale)
 			{
 				double avDeltaSecs = ((double)pts / (double)currTimeScale) - refSourcePtsSecs;
-				if (std::fabs(avDeltaSecs) <= MAX_PERIOD_START_AV_DELTA_SECS)
+				periodStartPTS += llround(avDeltaSecs * currTimeScale);
+				if (periodStartPTS < 0)
 				{
-					periodStartPTS += llround(avDeltaSecs * currTimeScale);
-					if (periodStartPTS < 0)
-					{
-						periodStartPTS = 0;
-					}
+					periodStartPTS = 0;
 				}
-				else
-				{
-					AAMPLOG_WARN("IsoBmffProcessor %s source PTS delta from video %f s exceeds limit, not applied",
-								IsoBmffProcessorTypeName[type], avDeltaSecs);
-				}
-				AAMPLOG_INFO("IsoBmffProcessor %s firstSourcePts=%f videoFirstSourcePts=%f avDelta=%f",
+				AAMPLOG_MIL("IsoBmffProcessor %s firstSourcePts=%f videoFirstSourcePts=%f avDelta=%f",
 							IsoBmffProcessorTypeName[type], (double)pts / (double)currTimeScale, refSourcePtsSecs, avDeltaSecs);
 			}
 

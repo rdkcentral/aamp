@@ -22,6 +22,9 @@
 #include <string>
 #include <string.h>
 #include <chrono>
+#include <atomic>
+#include <thread>
+#include <cmath>
 
 //Google test dependencies
 #include <gtest/gtest.h>
@@ -734,6 +737,105 @@ TEST_F(IsoBmffProcessorTests, ptsTests_AudioLongerThanVideoBeforeDiscontinuity)
 	const double sourceDelta = (double)aSourcePts / aTS - (double)vSourcePts / vTS;
 	const double restampedDelta = (double)aRestamped / aTS - (double)vRestamped / vTS;
 	EXPECT_NEAR(restampedDelta, sourceDelta, 1.0 / aTS);
+}
+
+class IsoBmffProcessorPeriodTests : public IsoBmffProcessorTests
+{
+	protected:
+		static constexpr uint32_t CONTENT_VIDEO_TS{24000};
+		static constexpr uint32_t AD_VIDEO_TS{96000};
+		static constexpr uint32_t AUDIO_TS{48000};
+		Box *mBox{reinterpret_cast<Box*>(0xdeadbeef)};
+
+		void SendInit(IsoBmffProcessor *processor, uint32_t timeScale, double position, bool discontinuity)
+		{
+			bool ptsError = false;
+			EXPECT_CALL(*g_mockIsoBmffBuffer, isInitSegment()).WillRepeatedly(Return(true));
+			EXPECT_CALL(*g_mockIsoBmffBuffer, getTimeScale(_)).WillRepeatedly(DoAll(SetArgReferee<0>(timeScale), Return(true)));
+			processor->sendSegment(std::vector<uint8_t>(), position, 0, 0.0, discontinuity, true, mProcessorFn, ptsError);
+		}
+
+		/**
+		 * @brief Send a media fragment and return its restamped start PTS
+		 */
+		uint64_t SendMedia(IsoBmffProcessor *processor, uint64_t sourcePts, uint64_t duration, uint32_t timeScale, double position)
+		{
+			bool ptsError = false;
+			EXPECT_CALL(*g_mockIsoBmffBuffer, isInitSegment()).WillRepeatedly(Return(false));
+			EXPECT_CALL(*g_mockIsoBmffBuffer, getBox(_, TypedEq<size_t&>(0))).WillRepeatedly(DoAll(SetArgReferee<1>(0), Return(mBox)));
+			EXPECT_CALL(*g_mockIsoBmffBuffer, getFirstPTS(_)).WillRepeatedly(DoAll(SetArgReferee<0>(sourcePts), Return(true)));
+			EXPECT_CALL(*g_mockIsoBmffBuffer, getSampleDuration(_,_)).WillRepeatedly(SetArgReferee<1>(duration));
+			processor->sendSegment(std::vector<uint8_t>(), position, (double)duration / timeScale, 0.0, false, false, mProcessorFn, ptsError);
+			return processor->getSumPTS() - duration;
+		}
+
+		/**
+		 * @brief Content period before the ad break, PTS values from the reported asset:
+		 *        video ends at source 1353.352 s, audio runs on to 1356.352 s
+		 */
+		void SendContentBeforeBreak()
+		{
+			SendInit(mAudIsoBmffProcessor, AUDIO_TS, 1427.904, false);
+			SendInit(mIsoBmffProcessor, CONTENT_VIDEO_TS, 1426.425, false);
+			SendMedia(mIsoBmffProcessor, 32432400, 48048, CONTENT_VIDEO_TS, 1426.425);
+			SendMedia(mAudIsoBmffProcessor, 64931328, 96768, AUDIO_TS, 1427.904);
+			SendMedia(mAudIsoBmffProcessor, 65028096, 76800, AUDIO_TS, 1429.920);
+		}
+};
+
+//Reported asset: the content resumes after the ad with audio source PTS 3.000 s after video
+//(1356.352 vs 1353.352). The same period offset must be applied to both tracks, however
+//large the source offset is, so audio stays in sync with video after the break.
+TEST_F(IsoBmffProcessorPeriodTests, SourceAVOffsetAfterAdBreakIsKept)
+{
+	SendContentBeforeBreak();
+
+	// Ad: both tracks start at source PTS 0, video in a new timescale
+	SendInit(mIsoBmffProcessor, AD_VIDEO_TS, 1428.427, true);
+	SendInit(mAudIsoBmffProcessor, AUDIO_TS, 1431.520, true);
+	const uint64_t adVideoStart = SendMedia(mIsoBmffProcessor, 0, 192192, AD_VIDEO_TS, 1428.427);
+	const uint64_t adAudioStart = SendMedia(mAudIsoBmffProcessor, 0, 96768, AUDIO_TS, 1431.520);
+	EXPECT_NEAR((double)adVideoStart / AD_VIDEO_TS, 1353.352, 1.0 / AD_VIDEO_TS); // video continues from its own end
+	EXPECT_NEAR((double)adAudioStart / AUDIO_TS, (double)adVideoStart / AD_VIDEO_TS, 1.0 / AUDIO_TS);
+
+	// Content resumes: each track continues where its own source left off
+	SendInit(mIsoBmffProcessor, CONTENT_VIDEO_TS, 1430.429, true);
+	SendInit(mAudIsoBmffProcessor, AUDIO_TS, 1433.536, true);
+	const uint64_t videoStart = SendMedia(mIsoBmffProcessor, 32480448, 72072, CONTENT_VIDEO_TS, 1430.429);
+	const uint64_t audioStart = SendMedia(mAudIsoBmffProcessor, 65104896, 116736, AUDIO_TS, 1433.536);
+	EXPECT_NEAR((double)videoStart / CONTENT_VIDEO_TS, (double)adVideoStart / AD_VIDEO_TS + 2.002, 1.0 / CONTENT_VIDEO_TS);
+	EXPECT_NEAR((double)audioStart / AUDIO_TS - (double)videoStart / CONTENT_VIDEO_TS, 3.000, 1.0 / AUDIO_TS);
+}
+
+//A wake-up of the audio processor that was not preceded by a fresh setRestampBasePTS() from
+//video (abort, unpaired discontinuity) must not reuse the previous period's video reference.
+TEST_F(IsoBmffProcessorPeriodTests, VideoReferenceIsSingleUse)
+{
+	SendContentBeforeBreak();
+
+	SendInit(mIsoBmffProcessor, AD_VIDEO_TS, 1428.427, true);
+	SendInit(mAudIsoBmffProcessor, AUDIO_TS, 1431.520, true);
+	SendMedia(mIsoBmffProcessor, 0, 192192, AD_VIDEO_TS, 1428.427);
+	SendMedia(mAudIsoBmffProcessor, 0, 96768, AUDIO_TS, 1431.520);
+	const uint64_t audioBase = mAudIsoBmffProcessor->getBasePTS();
+
+	// Audio reaches the next discontinuity first and is released without a new video reference.
+	// Its source PTS is 5 s after the previous video reference: reusing it would shift audio by 5 s.
+	SendInit(mAudIsoBmffProcessor, AUDIO_TS, 1433.536, true);
+	std::atomic<bool> released{false};
+	std::thread waker([this, &released] {
+		while (!released)
+		{
+			mAudIsoBmffProcessor->abortWaitForVideoPTS();
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		}
+	});
+	const uint64_t audioStart = SendMedia(mAudIsoBmffProcessor, 5 * AUDIO_TS, 96768, AUDIO_TS, 1433.536);
+	released = true;
+	waker.join();
+
+	const uint64_t expectedWithoutOffset = (uint64_t)ceil(((double)audioBase / AD_VIDEO_TS) * AUDIO_TS);
+	EXPECT_EQ(audioStart, expectedWithoutOffset);
 }
 
 
