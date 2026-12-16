@@ -24,16 +24,17 @@
 #include <memory>
 #include <vector>
 #include "AampDemuxDataTypes.h"
+#include "MP4Demux.h"
 
 class MockMp4Demux
 {
 public:
     MOCK_METHOD(bool, Parse, (std::shared_ptr<std::vector<uint8_t>> segment));
     MOCK_METHOD(uint32_t, GetTimeScale, (), (const));
-    MOCK_METHOD(MediaCodecInfo, GetCodecInfo, ());
-    MOCK_METHOD(std::vector<MediaProtectionInfo>, GetProtectionEvents, ());
-    MOCK_METHOD(std::vector<AampMediaSample>, GetSamples, ());
-    MOCK_METHOD(Mp4ParseError, GetLastError, (), (const));
+    MOCK_METHOD(mp4demux::CodecInfo, GetCodecInfo, ());
+    MOCK_METHOD(std::vector<mp4demux::ProtectionInfo>, GetProtectionEvents, ());
+    MOCK_METHOD(std::vector<mp4demux::Sample>, GetSamples, ());
+    MOCK_METHOD(mp4demux::Mp4ParseError, GetLastError, (), (const));
     MOCK_METHOD(void, SetFallbackTimeScale, (uint32_t ts));
 };
 
