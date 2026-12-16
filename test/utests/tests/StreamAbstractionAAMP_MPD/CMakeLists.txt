@@ -52,6 +52,12 @@ add_executable(${EXEC_NAME}
                ${TEST_SOURCES}
                ${AAMP_SOURCES})
 
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+	target_compile_options(${EXEC_NAME} PRIVATE
+		-fsanitize=address -fno-omit-frame-pointer)
+	target_link_options(${EXEC_NAME} PRIVATE -fsanitize=address)
+endif()
+
 if (CMAKE_XCODE_BUILD_SYSTEM)
   # XCode schema target
   xcode_define_schema(${EXEC_NAME})
