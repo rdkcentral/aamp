@@ -78,6 +78,15 @@ protected:
 		}
 
 		/**
+		 * @brief Refresh the manifest without performing initial tune setup.
+		 * @return Manifest refresh status.
+		 */
+		AAMPStatusType CallUpdateMPD()
+		{
+			return UpdateMPD(false);
+		}
+
+		/**
 		 * @brief Expose protected CalculateProducerReferenceTimeOffset for L1 testing.
 		 */
 		double CallCalculateProducerReferenceTimeOffset()
@@ -1207,7 +1216,7 @@ R"(<?xml version="1.0" encoding="utf-8"?>
 </MPD>
 )";
 	mBoolConfigSettings[eAAMPConfig_GstSubtecEnabled] = true;
-	g_mockAampUtils = new StrictMock<MockAampUtils>();
+	g_mockAampUtils = std::make_shared<StrictMock<MockAampUtils>>();
 	EXPECT_CALL(*g_mockAampUtils, aamp_GetCurrentTimeMS())
 		.WillRepeatedly(Return(1672531260000LL));
 	EXPECT_CALL(*g_mockMediaStreamContext, CacheFragment(_, _, _, _, _, true, _, _, _))
@@ -1220,9 +1229,9 @@ R"(<?xml version="1.0" encoding="utf-8"?>
 	ASSERT_NE(subtitle, nullptr);
 	ASSERT_TRUE(subtitle->enabled);
 	std::weak_ptr<dash::mpd::IMPD> oldMpd = mResponse->mMPDInstance;
-	StreamOutputFormat video, audio, subtitle;
-	stream->GetStreamFormat(video, audio, subtitle);
-	ASSERT_EQ(subtitle, FORMAT_SUBTITLE_MP4);
+	StreamOutputFormat video, audio, subtitleFormat;
+	stream->GetStreamFormat(video, audio, subtitleFormat);
+	ASSERT_EQ(subtitleFormat, FORMAT_SUBTITLE_MP4);
 
 	std::string refreshedManifest = manifest;
 	const auto mimePosition = refreshedManifest.find("application/mp4");
@@ -1282,8 +1291,8 @@ R"(<?xml version="1.0" encoding="utf-8"?>
 	EXPECT_CALL(*g_mockAampMPDDownloader, GetManifest(_, _, _))
 		.WillOnce(Return(failedResponse));
 	EXPECT_EQ(stream->CallUpdateMPD(), eAAMPSTATUS_MANIFEST_DOWNLOAD_ERROR);
-	stream->GetStreamFormat(video, audio, subtitle);
-	EXPECT_EQ(subtitle, FORMAT_SUBTITLE_TTML);
+	stream->GetStreamFormat(video, audio, subtitleFormat);
+	EXPECT_EQ(subtitleFormat, FORMAT_SUBTITLE_TTML);
 }
 
 /**
