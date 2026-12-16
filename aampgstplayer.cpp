@@ -1466,6 +1466,6 @@ bool AAMPGstPlayer::SendSample(AampMediaType mediaType, AampMediaSample&& sample
 		sample.mPts,
 		sample.mDts,
 		sample.mDuration,
-		std::move(sample.mDrmMetadata)
+		ToMediaDrmMetadata(std::move(sample.mDrmMetadata))
 	});
 }

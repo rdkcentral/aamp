@@ -1,0 +1,9 @@
+prefix=@CMAKE_INSTALL_PREFIX@
+libdir=${prefix}/@CMAKE_INSTALL_LIBDIR@
+includedir=${prefix}/@CMAKE_INSTALL_INCLUDEDIR@
+
+Name: mp4demux
+Description: ISO BMFF / CMAF demuxer (no dependencies beyond the C++ standard library)
+Version: @PROJECT_VERSION@
+Libs: -L${libdir} -lmp4demux
+Cflags: -I${includedir}/mp4demux

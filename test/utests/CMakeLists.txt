@@ -19,6 +19,14 @@ cmake_minimum_required(VERSION 3.18)
 
 project(UnitTests)
 
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+	set(_UTEST_SANITIZER_DEFAULT OFF)
+else()
+	set(_UTEST_SANITIZER_DEFAULT ON)
+endif()
+option(SANITIZER_ENABLED "Enable AddressSanitizer" ${_UTEST_SANITIZER_DEFAULT})
+unset(_UTEST_SANITIZER_DEFAULT)
+
 # Don't include CTestDashboardTargets in GUI projects
 set_property(GLOBAL PROPERTY CTEST_TARGETS_ADDED 1)
 include(CTest)
@@ -102,11 +110,11 @@ set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -DUSE_GST1 -ggdb")
 # only the curl option value changes — the gate stays the same.
 add_compile_definitions(AAMP_HTTP3_SUPPORTED)
 add_compile_definitions(AAMP_TEST_BUILD)
-if(NOT CMAKE_SYSTEM_NAME MATCHES "Linux")
+if(SANITIZER_ENABLED)
 	add_compile_options(-fsanitize=address)
 	add_link_options(-fsanitize=address)
 endif()
-if(CMAKE_SYSTEM_NAME STREQUAL Darwin)
+if(SANITIZER_ENABLED AND CMAKE_SYSTEM_NAME STREQUAL Darwin)
 	# Must match the libc++ settings scripts/install_libdash.sh builds libdash with.
 	# libdash shares inline std::vector code with the tests, so mismatched container
 	# overflow annotations make ASAN report false container-overflow errors.
