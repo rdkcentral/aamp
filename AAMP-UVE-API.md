@@ -207,6 +207,7 @@ Configuration options are passed to AAMP using the UVE initConfig method. This a
 | connectTimeout | Number | 3 | Curl socket connection timeout for fragment/playlist/manifest downloads (in seconds) |
 | dnsCacheTimeout | Number | 180 | life-time for DNS cache entries ,Name resolve results are cached for manifest and used for this number of seconds |
 | tsbType | String |  | Use the "tsbType" configuration for each playback session, where "local" enables local time shift buffer (FOG or AAMP TSB), "cloud" enables direct CDN streaming, and if "tsbType" is not provided, default to "none," means play as-is. For detailed behavior, see [TSB Feature](#tsb-feature). |
+| corruptedSegmentDumpLocation | String | /tmp/data/fog/aamp_corrupted_segments (/opt/data/fog/aamp_corrupted_segments on hybrid TSB builds) | Debug only. Directory where AAMP stores before/after copies of media segments whose bytes outside the TFDT PTS fields were modified during PTS restamping. The directory is created if missing; at most 20 dump pairs are written per process. |
 | telemetryInterval | Number | 300 | telemetry log interval . Default of 300 seconds . 0 to disable telemetry logging |
 | sendUserAgentInLicense | Boolean | False | Optional field to enable sending User Agent string in license request also |
 | useSinglePipeline | Boolean | False | Optional field to enable single pipeline while switching between multiple player instances( Ad & Content) to avoid delay in flush operations. Used primarily for Client Side Ad-Insertion with multi-player usage |

@@ -179,6 +179,11 @@ std::vector<Box*> *IsoBmffBuffer::getParsedBoxes()
     return nullptr;
 }
 
+void IsoBmffBuffer::getPtsWriteRanges(std::vector<std::pair<size_t, size_t>> &ranges) const
+{
+    ranges.clear();
+}
+
 uint64_t IsoBmffBuffer::getSampleDurationInternal(const std::vector<Box*> *boxes)
 {
     return 0;

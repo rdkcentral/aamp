@@ -2070,6 +2070,8 @@ MediaTrack::MediaTrack(TrackType type, PrivateInstanceAAMP* aamp, const char* na
 
 	maxCachedFragmentChunksPerTrack = GETCONFIGVALUE(eAAMPConfig_MaxFragmentChunkCached);
 	SetCachedFragmentChunksSize((aamp->GetLLDashChunkMode()) ? maxCachedFragmentChunksPerTrack : maxCachedFragmentsPerTrack);
+	// [MEMDBG] RestampPts stores segments corrupted outside the TFDT PTS fields in corruptedSegmentDumpLocation
+	mIsoBmffHelper->SetCorruptedSegmentDumpDir(GETCONFIGVALUE(eAAMPConfig_CorruptedSegmentDumpLocation));
 }
 
 

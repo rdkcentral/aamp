@@ -33,13 +33,46 @@
 #include <vector>
 #include <utility>
 #include <unistd.h>
+#include <sys/stat.h>
 
 namespace
 {
 	// [MEMDBG] Before/after buffer dumps written when RestampPts modifies bytes other than TFDT PTS fields.
-	const char *const kRestampDumpDir = "/opt/";
-	constexpr unsigned int kMaxRestampDumps = 20; // cap the number of dump pairs to protect flash space
+	// Location: corruptedSegmentDumpLocation config (default DEFAULT_CORRUPTED_SEGMENT_DUMP_LOCATION).
+	const char *const kRestampDumpFallbackDir = "/tmp";
+	constexpr unsigned int kMaxRestampDumps = 20; // cap the number of dump pairs to protect storage space
 	std::atomic<unsigned int> gRestampDumpCount{0};
+
+	/** Create dir and any missing parents (like mkdir -p). */
+	bool EnsureDumpDirectory(const std::string &dir)
+	{
+		size_t pos = 0;
+		while (pos != std::string::npos)
+		{
+			pos = dir.find('/', pos + 1);
+			const std::string path = dir.substr(0, pos);
+			if (path.empty())
+			{
+				continue;
+			}
+			if (mkdir(path.c_str(), 0755) != 0 && errno != EEXIST)
+			{
+				AAMPLOG_WARN("[MEMDBG] RestampPts dump: mkdir(%s) failed errno[%d] %s", path.c_str(), errno, strerror(errno));
+				return false;
+			}
+		}
+		return true;
+	}
+
+	std::string GetRestampDumpDirectory(const std::string &configuredDir)
+	{
+		std::string dir = configuredDir.empty() ? std::string(kRestampDumpFallbackDir) : configuredDir;
+		while (dir.size() > 1 && dir.back() == '/')
+		{
+			dir.pop_back();
+		}
+		return dir;
+	}
 
 	bool DumpRestampBuffer(const std::string &path, const uint8_t *data, size_t len)
 	{
@@ -59,7 +92,7 @@ namespace
 		return true;
 	}
 
-	void DumpRestampBuffers(const char *trackName, const std::string &fragmentUrl,
+	void DumpRestampBuffers(const std::string &configuredDir, const char *trackName, const std::string &fragmentUrl,
 							const uint8_t *before, size_t beforeLen, const uint8_t *after, size_t afterLen, size_t fragmentLen)
 	{
 		const unsigned int dumpIndex = ++gRestampDumpCount;
@@ -68,11 +101,17 @@ namespace
 			AAMPLOG_WARN("[MEMDBG] [%s] RestampPts dump skipped - limit of %u dumps reached", trackName, kMaxRestampDumps);
 			return;
 		}
-		char prefix[256];
-		snprintf(prefix, sizeof(prefix), "%srestamp_%s_pid%d_%u_len%zu", kRestampDumpDir,
+		const std::string dumpDir = GetRestampDumpDirectory(configuredDir);
+		if (!EnsureDumpDirectory(dumpDir))
+		{
+			AAMPLOG_WARN("[MEMDBG] [%s] RestampPts dump skipped - cannot create directory %s", trackName, dumpDir.c_str());
+			return;
+		}
+		char prefix[512];
+		snprintf(prefix, sizeof(prefix), "%s/restamp_%s_pid%d_%u_len%zu", dumpDir.c_str(),
 				 trackName ? trackName : "unknown", static_cast<int>(getpid()), dumpIndex, fragmentLen);
-		const std::string beforePath = std::string(prefix) + "_before.bin";
-		const std::string afterPath = std::string(prefix) + "_after.bin";
+		const std::string beforePath = std::string(prefix) + "_before.txt";
+		const std::string afterPath = std::string(prefix) + "_after.txt";
 		const bool okBefore = DumpRestampBuffer(beforePath, before, beforeLen);
 		const bool okAfter = DumpRestampBuffer(afterPath, after, afterLen);
 		AAMPLOG_WARN("[MEMDBG] [%s] RestampPts dumped buffers (fragment len %zu, dumped before %zu / after %zu bytes incl. unused capacity): %s[%s] %s[%s] url %s",
@@ -157,7 +196,7 @@ bool IsoBmffHelper::RestampPts(AampGrowableBuffer &buffer, int64_t ptsOffset, st
 			AAMPLOG_WARN("[MEMDBG] [%s] RestampPts buffer changed during restamp: ptr %p->%p len %zu->%zu avail %zu->%zu (concurrent access?)",
 						trackName, dbgPtr, buffer.GetPtr(), dbgLen, buffer.GetLen(), dbgAvail, buffer.GetAvail());
 			// The old allocation may already be freed, so compare is not possible; dump the snapshot and the current contents.
-			DumpRestampBuffers(trackName, fragmentUrl, dbgBefore.data(), dbgBefore.size(),
+			DumpRestampBuffers(mCorruptedSegmentDumpDir, trackName, fragmentUrl, dbgBefore.data(), dbgBefore.size(),
 							   reinterpret_cast<const uint8_t*>(buffer.GetPtr()), buffer.GetPtr() ? buffer.GetAvail() : 0, dbgLen);
 		}
 		else if (!dbgBefore.empty())
@@ -204,7 +243,7 @@ bool IsoBmffHelper::RestampPts(AampGrowableBuffer &buffer, int64_t ptsOffset, st
 							trackName, changedOutside, firstChanged, lastChanged,
 							(lastChanged >= dbgLen) ? "includes bytes past fragment end" : "within fragment",
 							dbgLen, dbgAvail, ptsRanges.size(), changedInPts, dbgPtr, fragmentUrl.c_str());
-				DumpRestampBuffers(trackName, fragmentUrl, dbgBefore.data(), dbgBefore.size(), after, dbgAvail, dbgLen);
+				DumpRestampBuffers(mCorruptedSegmentDumpDir, trackName, fragmentUrl, dbgBefore.data(), dbgBefore.size(), after, dbgAvail, dbgLen);
 			}
 			else
 			{

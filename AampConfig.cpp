@@ -230,6 +230,7 @@ static const ConfigLookupEntryString mConfigLookupTableString[AAMPCONFIG_STRING_
 	{"","gstlevel", eAAMPConfig_GstDebugLevel,false},
 	{"","tsbType", eAAMPConfig_TsbType, false},
 	{DEFAULT_TSB_LOCATION,"tsbLocation",eAAMPConfig_TsbLocation, true},
+	{DEFAULT_CORRUPTED_SEGMENT_DUMP_LOCATION,"corruptedSegmentDumpLocation",eAAMPConfig_CorruptedSegmentDumpLocation, true},
 };
 
 /**

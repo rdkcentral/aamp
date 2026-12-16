@@ -227,9 +227,11 @@
 #ifdef USE_TSBCONFIG_FOR_HYBRID		// for devices with more generous storage mounted at /opt/data 
 #define DEFAULT_TSB_DURATION 3600
 #define DEFAULT_TSB_LOCATION "/opt/data/fog/aamp"
+#define DEFAULT_CORRUPTED_SEGMENT_DUMP_LOCATION "/opt/data/fog/aamp_corrupted_segments"	/**< [MEMDBG] RestampPts corrupted segment dumps */
 #else
 #define DEFAULT_TSB_DURATION 1500
 #define DEFAULT_TSB_LOCATION "/tmp/data/fog/aamp"
+#define DEFAULT_CORRUPTED_SEGMENT_DUMP_LOCATION "/tmp/data/fog/aamp_corrupted_segments"	/**< [MEMDBG] RestampPts corrupted segment dumps */
 #endif
 #define FIRST_PLAYER_INSTANCE_ID (0) /** Indicate fist player Id */
 

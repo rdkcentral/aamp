@@ -28,8 +28,16 @@
 class IsoBmffHelper
 {
 	public:
-		IsoBmffHelper(){};
+		IsoBmffHelper() : mCorruptedSegmentDumpDir() {};
 		~IsoBmffHelper() = default;
+
+		/**
+		 * @fn SetCorruptedSegmentDumpDir
+		 * @brief [MEMDBG] Set the directory where RestampPts stores the before/after copies of
+		 *        segments that were overwritten/corrupted outside the TFDT PTS fields
+		 * @param[in] dir - directory, normally the corruptedSegmentDumpLocation config value
+		 */
+		void SetCorruptedSegmentDumpDir(const std::string &dir) { mCorruptedSegmentDumpDir = dir; }
 
 		/**
 		 * @brief Convert an ISOBMFF segment to a single key frame
@@ -96,6 +104,9 @@ class IsoBmffHelper
 		 * @retval false - Failed to parse the buffer or clear the sample duration
 		 */
 		bool ClearMediaHeaderDuration(AampGrowableBuffer &buffer);
+
+	private:
+		std::string mCorruptedSegmentDumpDir; /**< [MEMDBG] directory for corrupted segment dumps */
 };
 
 #endif /* __ISOBMFFHELPER_H__ */
