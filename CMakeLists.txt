@@ -22,11 +22,22 @@ cmake_minimum_required (VERSION 3.5)
 function(xcode_define_schema new_schema)
 	message( "xcode_define_schema for ${new_schema}" )
 	set_property(TARGET ${new_schema} PROPERTY XCODE_GENERATE_SCHEME TRUE)
-	set_property(TARGET ${new_schema} PROPERTY XCODE_SCHEME_ADDRESS_SANITIZER TRUE)
-	set_property(TARGET ${new_schema} PROPERTY XCODE_SCHEME_ADDRESS_SANITIZER_USE_AFTER_RETURN TRUE)
+	set_property(TARGET ${new_schema}
+		PROPERTY XCODE_SCHEME_ADDRESS_SANITIZER ${SANITIZER_ENABLED})
+	set_property(TARGET ${new_schema}
+		PROPERTY XCODE_SCHEME_ADDRESS_SANITIZER_USE_AFTER_RETURN ${SANITIZER_ENABLED})
 endfunction()
 
 project (AAMP)
+
+if(APPLE)
+	set(_SANITIZER_DEFAULT ON)
+else()
+	set(_SANITIZER_DEFAULT OFF)
+endif()
+option(SANITIZER_ENABLED "Enable AddressSanitizer" ${_SANITIZER_DEFAULT})
+unset(_SANITIZER_DEFAULT)
+
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -572,9 +583,12 @@ endif()
 
 set(LIBAAMP_DEFINES "${LIBAAMP_DEFINES} -DAAMP_VANILLA_AES_SUPPORT -DAAMP_BUILD_INFO='${buildinfo}' -DSUPPORTS_MP4DEMUX")
 
-if (SANITIZER_ENABLED AND CMAKE_PLATFORM_UBUNTU)
+if (SANITIZER_ENABLED)
 	set(LIBAAMP_DEFINES "${LIBAAMP_DEFINES} -fsanitize=address")
-	set(LIBAAMP_DEPENDS "${LIBAAMP_DEPENDS} -fsanitize=address -static-libasan")
+	list(APPEND LIBAAMP_DEPENDS -fsanitize=address)
+	if(CMAKE_PLATFORM_UBUNTU)
+		set(LIBAAMP_DEPENDS "${LIBAAMP_DEPENDS} -static-libasan")
+	endif()
 endif()
 
 if(CMAKE_USE_RDK_PLUGINS)
