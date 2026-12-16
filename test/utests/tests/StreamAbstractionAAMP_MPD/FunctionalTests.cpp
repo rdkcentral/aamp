@@ -1219,6 +1219,8 @@ R"(<?xml version="1.0" encoding="utf-8"?>
 	g_mockAampUtils = std::make_shared<StrictMock<MockAampUtils>>();
 	EXPECT_CALL(*g_mockAampUtils, aamp_GetCurrentTimeMS())
 		.WillRepeatedly(Return(1672531260000LL));
+	EXPECT_CALL(*g_mockAampUtils, Getiso639map_NormalizeLanguageCode("eng", _))
+		.WillRepeatedly(Return("eng"));
 	EXPECT_CALL(*g_mockMediaStreamContext, CacheFragment(_, _, _, _, _, true, _, _, _))
 		.WillRepeatedly(Return(true));
 	EXPECT_CALL(*g_mockPrivateInstanceAAMP, SetLLDashChunkMode(_));
