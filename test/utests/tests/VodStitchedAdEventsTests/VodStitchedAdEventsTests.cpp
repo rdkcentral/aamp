@@ -378,21 +378,24 @@ TEST_F(VodStitchedAdEventsTests, Reset_AllFlagsCleared_EventsRefireAfterReset)
 // ===========================================================================
 TEST_F(VodStitchedAdEventsTests, IsVodStitchedAdPosition_OnlyInsideAdWindows)
 {
-    EXPECT_FALSE(mCdai->IsVodStitchedAdPosition(15000.0));
+    // Positions are built from whole milliseconds so the edges are exact
+    auto at = [](int64_t ms) { return AampTime(AampTicks(ms, AampTime::milli)); };
+
+    EXPECT_FALSE(mCdai->IsVodStitchedAdPosition(at(15000)));
 
     // Two chained ads at 10s-20s and 20s-25s, then another break at 60s-70s
     AddEntry("brk1", "ad1", 10.0, 10.0, 10.0, 10.0);
     AddEntry("brk2", "ad2", 20.0, 5.0, 20.0, 5.0);
     AddEntry("brk3", "ad3", 60.0, 10.0, 60.0, 10.0);
 
-    EXPECT_FALSE(mCdai->IsVodStitchedAdPosition(9999.0));
-    EXPECT_TRUE(mCdai->IsVodStitchedAdPosition(10000.0));
-    EXPECT_TRUE(mCdai->IsVodStitchedAdPosition(19999.0));
-    EXPECT_TRUE(mCdai->IsVodStitchedAdPosition(20000.0));  // chained ads leave no content gap
-    EXPECT_FALSE(mCdai->IsVodStitchedAdPosition(25000.0));
-    EXPECT_FALSE(mCdai->IsVodStitchedAdPosition(59999.0));
-    EXPECT_TRUE(mCdai->IsVodStitchedAdPosition(65000.0));
-    EXPECT_FALSE(mCdai->IsVodStitchedAdPosition(70000.0));
+    EXPECT_FALSE(mCdai->IsVodStitchedAdPosition(at(9999)));
+    EXPECT_TRUE(mCdai->IsVodStitchedAdPosition(at(10000)));
+    EXPECT_TRUE(mCdai->IsVodStitchedAdPosition(at(19999)));
+    EXPECT_TRUE(mCdai->IsVodStitchedAdPosition(at(20000)));  // chained ads leave no content gap
+    EXPECT_FALSE(mCdai->IsVodStitchedAdPosition(at(25000)));
+    EXPECT_FALSE(mCdai->IsVodStitchedAdPosition(at(59999)));
+    EXPECT_TRUE(mCdai->IsVodStitchedAdPosition(at(65000)));
+    EXPECT_FALSE(mCdai->IsVodStitchedAdPosition(at(70000)));
 }
 
 // ===========================================================================

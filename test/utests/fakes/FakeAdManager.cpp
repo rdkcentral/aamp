@@ -252,7 +252,7 @@ void PrivateCDAIObjectMPD::ResetVodAdEventTracker()
 {
 }
 
-bool PrivateCDAIObjectMPD::IsVodStitchedAdPosition(double positionMs)
+bool PrivateCDAIObjectMPD::IsVodStitchedAdPosition(const AampTime &position)
 {
 	return false;
 }

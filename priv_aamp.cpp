@@ -2579,11 +2579,17 @@ void PrivateInstanceAAMP::MonitorProgress(bool sync, bool beginningOfStream)
 				if (cdaiPriv && cdaiPriv->mVodManifestStitched)
 				{
 					cdaiPriv->CheckVodStitchedAdEvents(position);
-					UpdateSubtitleMuteForAd(cdaiPriv->IsVodStitchedAdPosition(position));
-				}
-				else
-				{
-					UpdateSubtitleMuteForAd(false);
+					// Hide or restore subtitles as the playhead enters or leaves a stitched ad
+					if (!mIsInbandCC && ISCONFIGSET_PRIV(eAAMPConfig_GstSubtecEnabled))
+					{
+						const bool subtitlesMuted = SubtitlesMuted(static_cast<long long>(position));
+						if (subtitlesMuted != mSubtitleMuteApplied.load())
+						{
+							AAMPLOG_INFO("[CDAI-VOD] Subtitle mute %d -> %d at pos=%.3fs, video_muted %d subtitles_muted %d",
+										mSubtitleMuteApplied.load(), subtitlesMuted, position / 1000.0, video_muted.load(), subtitles_muted.load());
+							SetSubtitleMuteInternal(subtitlesMuted);
+						}
+					}
 				}
 			}
 
@@ -8439,7 +8445,7 @@ void PrivateInstanceAAMP::SetSubtitleMute(bool muted)
 		std::lock_guard<std::recursive_mutex> lock(mStreamLock);
 		if (mpStreamAbstractionAAMP)
 		{
-			SetSubtitleMuteInternal(video_muted.load() || muted);
+			SetSubtitleMuteInternal(SubtitlesMuted());
 		}
 		else
 		{
@@ -8458,21 +8464,31 @@ void PrivateInstanceAAMP::SetSubtitleMuteInternal(bool muted)
 	StreamSink *sink = AampStreamSinkManager::GetInstance().GetStreamSink(this);
 	if (sink)
 	{
-		sink->SetSubtitleMute(muted || mSubtitlesMutedForAd.load());
+		mSubtitleMuteApplied = muted;
+		sink->SetSubtitleMute(muted);
 	}
 }
 
 /**
- * @brief Hide subtitles while a stitched VOD ad plays
+ * @brief Decide whether subtitles should currently be hidden
  */
-void PrivateInstanceAAMP::UpdateSubtitleMuteForAd(bool inAd)
+bool PrivateInstanceAAMP::SubtitlesMuted(long long positionMs)
 {
-	if (mSubtitlesMutedForAd.exchange(inAd) != inAd)
+	if (video_muted.load() || subtitles_muted.load())
 	{
-		AAMPLOG_MIL("[CDAI-VOD] %s subtitles for ad, video_muted %d subtitles_muted %d",
-		            inAd ? "Muting" : "Restoring", video_muted.load(), subtitles_muted.load());
-		SetSubtitleMuteInternal(video_muted.load() || subtitles_muted.load());
+		return true;
 	}
+	CDAIObjectMPD *cdaiMpd = dynamic_cast<CDAIObjectMPD *>(mCdaiObject);
+	PrivateCDAIObjectMPD *cdaiPriv = cdaiMpd ? cdaiMpd->GetPrivateCDAIObjectMPD() : nullptr;
+	if (cdaiPriv && cdaiPriv->mVodManifestStitched)
+	{
+		if (positionMs < 0)
+		{
+			positionMs = GetPositionMilliseconds();
+		}
+		return cdaiPriv->IsVodStitchedAdPosition(AampTime(AampTicks(positionMs, AampTime::milli)));
+	}
+	return false;
 }
 
 /**
@@ -12709,8 +12725,10 @@ void PrivateInstanceAAMP::SetCCStatusInternal(void)
 	if (mpStreamAbstractionAAMP)
 	{
 		// Mute subtitles if either video is muted or subtitles are muted
-		bool mute_subtitles_applied = video_muted.load() || subtitles_muted.load();
 		bool isGstSubtecEnabled = ISCONFIGSET_PRIV(eAAMPConfig_GstSubtecEnabled);
+		// In-band CC is handled by PlayerCCManager and is not hidden for stitched ads
+		bool mute_subtitles_applied = (mIsInbandCC || !isGstSubtecEnabled) ?
+										(video_muted.load() || subtitles_muted.load()) : SubtitlesMuted();
 		AAMPLOG_INFO("mIsInbandCC %d GstSubtecEnabled %d mute_subtitles_applied %d video_muted %d subtitles_muted %d",
 					  mIsInbandCC, isGstSubtecEnabled, mute_subtitles_applied, video_muted.load(), subtitles_muted.load());
 

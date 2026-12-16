@@ -331,13 +331,15 @@ entry so events fire again as breaks are crossed.
     cues between the splice and the next text boundary would never be shown. The
     straddling segment therefore appears in both slices, and the cues before the
     splice are not shown a second time because of the ad mute below.
-  - Ad periods normally carry no text, so on each progress tick `UpdateSubtitleMuteForAd()`
-    mutes the subtitle sink while the position is inside a stitched ad
-    (`IsVodStitchedAdPosition()`) and restores the application's mute state
-    afterwards. Cues of the straddling segment therefore do not show against the
-    ad. The mute does not check whether the ad has its own text track, so
-    subtitles belonging to an ad would also be hidden. The mute follows the
-    progress tick, so it can lag a boundary by up to one tick.
+  - Ad periods normally carry no text, so subtitles are muted while the position is
+    inside a stitched ad (`IsVodStitchedAdPosition()`). `SubtitlesMuted()` combines this
+    with the application's and video mute states, and is used wherever the sink mute is
+    set (`SetSubtitleMute()`, `SetCCStatusInternal()` and the progress tick), so turning
+    subtitles on during an ad does not show them. Cues of the straddling segment
+    therefore do not show against the ad. The mute does not check whether the ad has
+    its own text track, so subtitles belonging to an ad would also be hidden. It is
+    applied to the gst subtitle sink only (not in-band CC) and follows the progress
+    tick, so it can lag a boundary by up to one tick.
 - **Side-loaded or single-file text** (one VTT/TTML file per period via `BaseURL`)
   is not trimmed. Every content slice references the whole file with the original
   period-relative timing, so subtitles after the first break would be mistimed.
