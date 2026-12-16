@@ -146,6 +146,11 @@ function aampcli_install_build_darwin_fn()
             rm -f CMakeCache.txt
         fi
     fi
+    local SANITIZER_CMAKE_OPTION=()
+    if [[ -n "${OPTION_ADDRESS_SANITIZER:-}" ]]; then
+        SANITIZER_CMAKE_OPTION=("-DSANITIZER_ENABLED=${OPTION_ADDRESS_SANITIZER}")
+    fi
+
     PKG_CONFIG_PATH=${PKG_CONFIG}:${PKG_CONFIG_PATH} cmake \
         -DCMAKE_BUILD_TYPE=Debug \
         -DCOVERAGE_ENABLED=${OPTION_COVERAGE} \
@@ -155,6 +160,7 @@ function aampcli_install_build_darwin_fn()
         -DCMAKE_OSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-26.0}" \
         -DCMAKE_XCODE_ATTRIBUTE_SYMROOT="${AAMP_DIR}/build/XcodeDerivedData" \
         -DCMAKE_XCODE_ATTRIBUTE_OBJROOT="${AAMP_DIR}/build/XcodeDerivedData" \
+        "${SANITIZER_CMAKE_OPTION[@]}" \
         ${OPTION_BUILD_ARGS} \
         -G Xcode ../
 
@@ -213,7 +219,7 @@ function aampcli_install_build_linux_fn
 
     # Always build the simulator version (default, fast, no protobuf/Rialto build required).
     # The real-Rialto build follows below when OPTION_RIALTO_BUILD is set.
-    PKG_CONFIG_PATH="${PKG_CONFIG}" cmake --no-warn-unused-cli -DSANITIZER_ENABLED=${OPTION_UBUNTU_SANITIZER} -DCMAKE_INSTALL_PREFIX="${LOCAL_DEPS_BUILD_DIR}" -DCMAKE_PLATFORM_UBUNTU=1 -DCMAKE_LIBRARY_PATH="${LOCAL_DEPS_BUILD_DIR}/lib" -DCMAKE_EXPORT_COMPILE_COMMANDS:BOOL=TRUE -DCOVERAGE_ENABLED=${OPTION_COVERAGE} -DUTEST_ENABLED=ON -DCMAKE_INBUILT_AAMP_DEPENDENCIES=1 -DCMAKE_BUILD_TYPE:STRING=Debug -DCMAKE_ENABLE_PTS_RESTAMP:BOOL=TRUE -DCMAKE_C_COMPILER:FILEPATH=/usr/bin/gcc -DCMAKE_CXX_COMPILER:FILEPATH=/usr/bin/g++ ${OPTION_BUILD_ARGS} -DRIALTO_FORCE_SIMULATOR=ON -S$PWD -B"${AAMP_DIR}/build" -G "Unix Makefiles"
+    PKG_CONFIG_PATH="${PKG_CONFIG}" cmake --no-warn-unused-cli -DSANITIZER_ENABLED=${OPTION_ADDRESS_SANITIZER:-OFF} -DCMAKE_INSTALL_PREFIX="${LOCAL_DEPS_BUILD_DIR}" -DCMAKE_PLATFORM_UBUNTU=1 -DCMAKE_LIBRARY_PATH="${LOCAL_DEPS_BUILD_DIR}/lib" -DCMAKE_EXPORT_COMPILE_COMMANDS:BOOL=TRUE -DCOVERAGE_ENABLED=${OPTION_COVERAGE} -DUTEST_ENABLED=ON -DCMAKE_INBUILT_AAMP_DEPENDENCIES=1 -DCMAKE_BUILD_TYPE:STRING=Debug -DCMAKE_ENABLE_PTS_RESTAMP:BOOL=TRUE -DCMAKE_C_COMPILER:FILEPATH=/usr/bin/gcc -DCMAKE_CXX_COMPILER:FILEPATH=/usr/bin/g++ ${OPTION_BUILD_ARGS} -DRIALTO_FORCE_SIMULATOR=ON -S$PWD -B"${AAMP_DIR}/build" -G "Unix Makefiles"
 
    echo "Making aamp-cli..."
    cd build || { echo "Failed to change to build directory"; return 1; }
@@ -257,7 +263,7 @@ function aampcli_install_build_linux_fn
         local RIALTO_LIB_DIR="${LOCAL_DEPS_BUILD_DIR}/rialto/build/media/client/main"
         local RIALTO_INC_DIR="${LOCAL_DEPS_BUILD_DIR}/include/rialto"
         PKG_CONFIG_PATH="${PKG_CONFIG}" cmake --no-warn-unused-cli \
-            -DSANITIZER_ENABLED=${OPTION_UBUNTU_SANITIZER} \
+            -DSANITIZER_ENABLED=${OPTION_ADDRESS_SANITIZER:-OFF} \
             -DCMAKE_INSTALL_PREFIX="${LOCAL_DEPS_BUILD_DIR}-rialto" \
             -DCMAKE_PLATFORM_UBUNTU=1 \
             -DCMAKE_LIBRARY_PATH="${LOCAL_DEPS_BUILD_DIR}/lib" \
