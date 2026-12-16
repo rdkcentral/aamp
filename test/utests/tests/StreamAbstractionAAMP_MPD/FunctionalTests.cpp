@@ -77,24 +77,9 @@ protected:
 			SeekInPeriod(seekPositionSeconds, skipToEnd);
 		}
 
-		/**
-		 * @brief Refresh the manifest without performing initial tune setup.
-		 * @return Manifest refresh status.
-		 */
-		AAMPStatusType CallUpdateMPD()
-		{
-			return UpdateMPD(false);
-		}
-
-		/**
-		 * @brief Query a track's MIME type through the production locking path.
-		 * @param[in] mediaType Track to query.
-		 * @return Current MIME type, or empty when unavailable.
-		 */
-		std::string CallGetCurrentMimeType(AampMediaType mediaType)
-		{
-			return GetCurrentMimeType(mediaType);
-		}
+		/** @brief Expose MIME lookup and manifest refresh for synchronization tests. */
+		using StreamAbstractionAAMP_MPD::GetCurrentMimeType;
+		using StreamAbstractionAAMP_MPD::UpdateMPD;
 
 		/**
 		 * @brief Expose protected CalculateProducerReferenceTimeOffset for L1 testing.
@@ -1195,93 +1180,76 @@ TEST_F(FunctionalTests, DynamicToStatic_RebasedPeriodPreservesAbsoluteEnd)
 		liveAst + 150.0);
 }
 
-TEST_F(FunctionalTests, CurrentMimeTypeDuringManifestRefreshIsMemorySafe)
+TEST_F(FunctionalTests, CurrentMimeTypeWaitsForManifestIndexing)
 {
-	static const char *manifest =
-R"(<?xml version="1.0" encoding="utf-8"?>
-<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="dynamic" availabilityStartTime="2023-01-01T00:00:00Z" publishTime="2023-01-01T00:01:00Z" minimumUpdatePeriod="PT2S" timeShiftBufferDepth="PT1M" minBufferTime="PT2S">
+	static const char *manifest = R"(
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="dynamic"
+	availabilityStartTime="2023-01-01T00:00:00Z" minBufferTime="PT2S">
 	<Period id="p0" start="PT0S">
-		<AdaptationSet id="0" contentType="video">
-			<Representation id="v0" mimeType="video/mp4" codecs="avc1.640028" bandwidth="800000" width="640" height="360" frameRate="25">
-				<SegmentTemplate timescale="1" initialization="video_init.mp4" media="video_$Number$.m4s">
-					<SegmentTimeline><S t="0" d="2" r="29"/></SegmentTimeline>
-				</SegmentTemplate>
-			</Representation>
-		</AdaptationSet>
-		<AdaptationSet id="1" contentType="audio" lang="eng">
-			<Representation id="a0" mimeType="audio/mp4" codecs="mp4a.40.2" bandwidth="128000" audioSamplingRate="48000">
-				<SegmentTemplate timescale="1" initialization="audio_init.mp4" media="audio_$Number$.m4s">
-					<SegmentTimeline><S t="0" d="2" r="29"/></SegmentTimeline>
-				</SegmentTemplate>
-			</Representation>
-		</AdaptationSet>
-		<AdaptationSet id="2" contentType="text" lang="eng">
-			<Representation id="s0" mimeType="application/mp4" codecs="stpp" bandwidth="400">
-				<SegmentTemplate timescale="1" initialization="text_init.mp4" media="text_$Number$.m4s">
+		<AdaptationSet contentType="video">
+			<Representation id="v0" mimeType="video/mp4"
+				codecs="avc1.640028" bandwidth="800000">
+				<SegmentTemplate timescale="1" initialization="init.mp4"
+					media="$Number$.m4s">
 					<SegmentTimeline><S t="0" d="2" r="29"/></SegmentTimeline>
 				</SegmentTemplate>
 			</Representation>
 		</AdaptationSet>
 	</Period>
-</MPD>
-)";
-	mBoolConfigSettings[eAAMPConfig_GstSubtecEnabled] = true;
+</MPD>)";
 	g_mockAampUtils = std::make_shared<StrictMock<MockAampUtils>>();
 	EXPECT_CALL(*g_mockAampUtils, aamp_GetCurrentTimeMS())
 		.WillRepeatedly(Return(1672531260000LL));
-	EXPECT_CALL(*g_mockAampUtils, Getiso639map_NormalizeLanguageCode("eng", _))
-		.WillRepeatedly(Return("eng"));
-	EXPECT_CALL(*g_mockMediaStreamContext, CacheFragment(_, _, _, _, _, true, _, _, _))
+	EXPECT_CALL(*g_mockMediaStreamContext,
+		CacheFragment(_, _, _, _, _, true, _, _, _))
 		.WillRepeatedly(Return(true));
 	EXPECT_CALL(*g_mockPrivateInstanceAAMP, SetLLDashChunkMode(_));
 	ASSERT_EQ(InitializeMPD(manifest), eAAMPSTATUS_OK);
-
-	auto *stream = static_cast<TestableFunctionalStreamAbstractionAAMP_MPD *>(mStreamAbstractionAAMP_MPD);
-
-	auto refreshedResponse = GetManifestForMPDDownloader();
-	ASSERT_NE(refreshedResponse->mMPDInstance, nullptr);
-
+	auto *stream = static_cast<TestableFunctionalStreamAbstractionAAMP_MPD *>(
+		mStreamAbstractionAAMP_MPD);
+	auto response = GetManifestForMPDDownloader();
+	ASSERT_NE(response->mMPDInstance, nullptr);
 	EXPECT_CALL(*g_mockAampMPDDownloader, GetManifest(_, _, _))
-		.WillOnce(Return(refreshedResponse));
-	std::promise<void> refreshPaused;
-	auto refreshPausedFuture = refreshPaused.get_future();
-	std::promise<void> resumeRefresh;
-	auto resumeRefreshFuture = resumeRefresh.get_future();
-	// Skip the pre-refresh DAI check, then pause after manifest replacement,
-	// before track re-indexing.
+		.WillOnce(Return(response));
+
+	std::promise<void> beforeIndexing, resumeRefresh;
+	auto beforeIndexingFuture = beforeIndexing.get_future();
+	auto resumeFuture = resumeRefresh.get_future();
+	// The second DAI check is after manifest replacement, before indexing.
 	EXPECT_CALL(*g_mockAampConfig, IsConfigSet(eAAMPConfig_EnableClientDai))
 		.WillOnce(Return(false))
 		.WillOnce(Invoke([&]()
 		{
-			refreshPaused.set_value();
-			resumeRefreshFuture.wait();
+			beforeIndexing.set_value();
+			resumeFuture.wait();
 			return false;
 		}))
 		.RetiresOnSaturation();
-
-	auto refresh = std::async(std::launch::async, [&]() { return stream->CallUpdateMPD(); });
-	const auto pausedStatus = refreshPausedFuture.wait_for(std::chrono::seconds(5));
-	EXPECT_EQ(pausedStatus, std::future_status::ready);
-	if (pausedStatus != std::future_status::ready)
+	auto refresh = std::async(std::launch::async,
+		[&]() { return stream->UpdateMPD(); });
+	const auto paused =
+		beforeIndexingFuture.wait_for(std::chrono::seconds(5));
+	EXPECT_EQ(paused, std::future_status::ready);
+	if (paused != std::future_status::ready)
 	{
 		resumeRefresh.set_value();
 		refresh.get();
 		return;
 	}
+
 	std::promise<void> queryStarted;
-	auto queryStartedFuture = queryStarted.get_future();
-	auto query = std::async(std::launch::async, [&]()
+	auto started = queryStarted.get_future();
+	auto mime = std::async(std::launch::async, [&]()
 	{
 		queryStarted.set_value();
-		stream->CallGetCurrentMimeType(eMEDIATYPE_SUBTITLE);
+		return stream->GetCurrentMimeType(eMEDIATYPE_VIDEO);
 	});
-	queryStartedFuture.wait();
-	// Allow the lookup to run while indexing is paused; ASan is the oracle
-	// for invalid representation access, not the MIME value or wait status.
-	query.wait_for(std::chrono::milliseconds(100));
+	started.wait();
+	EXPECT_EQ(mime.wait_for(std::chrono::milliseconds(100)),
+		std::future_status::timeout);
 	resumeRefresh.set_value();
 	EXPECT_EQ(refresh.get(), eAAMPSTATUS_OK);
-	query.get();
+	EXPECT_EQ(mime.get(), "video/mp4");
 }
 
 /**
