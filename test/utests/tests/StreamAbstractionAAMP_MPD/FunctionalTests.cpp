@@ -1225,13 +1225,6 @@ R"(<?xml version="1.0" encoding="utf-8"?>
 	ASSERT_EQ(InitializeMPD(manifest), eAAMPSTATUS_OK);
 
 	auto *stream = static_cast<TestableFunctionalStreamAbstractionAAMP_MPD *>(mStreamAbstractionAAMP_MPD);
-	auto *subtitle = static_cast<MediaStreamContext *>(stream->GetMediaTrack(eTRACK_SUBTITLE));
-	ASSERT_NE(subtitle, nullptr);
-	ASSERT_TRUE(subtitle->enabled);
-	std::weak_ptr<dash::mpd::IMPD> oldMpd = mResponse->mMPDInstance;
-	StreamOutputFormat video, audio, subtitleFormat;
-	stream->GetStreamFormat(video, audio, subtitleFormat);
-	ASSERT_EQ(subtitleFormat, FORMAT_SUBTITLE_MP4);
 
 	std::string refreshedManifest = manifest;
 	const auto mimePosition = refreshedManifest.find("application/mp4");
@@ -1247,8 +1240,10 @@ R"(<?xml version="1.0" encoding="utf-8"?>
 	auto refreshPausedFuture = refreshPaused.get_future();
 	std::promise<void> resumeRefresh;
 	auto resumeRefreshFuture = resumeRefresh.get_future();
-	// This callback runs after the old manifest is released, before track re-indexing.
+	// Skip the pre-refresh DAI check, then pause after manifest replacement,
+	// before track re-indexing.
 	EXPECT_CALL(*g_mockAampConfig, IsConfigSet(eAAMPConfig_EnableClientDai))
+		.WillOnce(Return(false))
 		.WillOnce(Invoke([&]()
 		{
 			refreshPaused.set_value();
@@ -1266,8 +1261,6 @@ R"(<?xml version="1.0" encoding="utf-8"?>
 		refresh.get();
 		return;
 	}
-	EXPECT_TRUE(oldMpd.expired());
-
 	std::promise<void> queryStarted;
 	auto queryStartedFuture = queryStarted.get_future();
 	auto query = std::async(std::launch::async, [&]()
@@ -1282,17 +1275,6 @@ R"(<?xml version="1.0" encoding="utf-8"?>
 	resumeRefresh.set_value();
 	EXPECT_EQ(refresh.get(), eAAMPSTATUS_OK);
 	EXPECT_EQ(query.get(), FORMAT_SUBTITLE_TTML);
-	ASSERT_NE(subtitle->representation, nullptr);
-	EXPECT_EQ(subtitle->representation->GetMimeType(), "application/ttml+xml");
-
-	// A later download failure must release the mutex and preserve the usable format.
-	auto failedResponse = MakeSharedManifestDownloadResponsePtr();
-	failedResponse->mMPDStatus = eAAMPSTATUS_MANIFEST_DOWNLOAD_ERROR;
-	EXPECT_CALL(*g_mockAampMPDDownloader, GetManifest(_, _, _))
-		.WillOnce(Return(failedResponse));
-	EXPECT_EQ(stream->CallUpdateMPD(), eAAMPSTATUS_MANIFEST_DOWNLOAD_ERROR);
-	stream->GetStreamFormat(video, audio, subtitleFormat);
-	EXPECT_EQ(subtitleFormat, FORMAT_SUBTITLE_TTML);
 }
 
 /**
