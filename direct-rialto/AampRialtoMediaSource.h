@@ -476,6 +476,17 @@ public:
 	virtual int64_t firstPtsMs() const;
 
 	/**
+	 * @brief Returns whether any sample was accepted by the pipeline since
+	 *        the previous call, and clears the flag.
+	 *
+	 * Set when addSegment() returns OK.  Injection runs synchronously
+	 * inside processDataFragment(), so callers consume the flag right
+	 * after each fragment.  A fragment that is empty, fails to attach or
+	 * is aborted mid-batch leaves the flag unset.
+	 */
+	virtual bool consumeSampleAccepted();
+
+	/**
 	 * @brief Signal end-of-stream for this source.
 	 */
 	void signalEos(firebolt::rialto::IMediaPipeline *pipeline);
@@ -580,6 +591,9 @@ protected:
 	/// compare-exchange after addSegment(OK) in injectOneSample().
 	/// kFirstPtsNotSet = not set.
 	std::atomic<int64_t> m_firstPtsMs{kFirstPtsNotSet};
+
+	/// Set when addSegment() returns OK; cleared by consumeSampleAccepted().
+	std::atomic<bool> m_sampleAccepted{false};
 
 private:
 	// -----------------------------------------------------------------

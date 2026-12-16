@@ -789,6 +789,27 @@ TEST_F(AampRialtoPlayerTest, SendSample_AudioCodecOnVideoSlot_ReachesAudioSource
 }
 
 /**
+ * @test The sample path reports the first-buffer notification only when the
+ *       source accepted a sample, and only once per tune.
+ */
+TEST_F(AampRialtoPlayerTest, SendSample_FirstAcceptedSample_LogsFirstBufferOnce)
+{
+	Configure(FORMAT_AUDIO_ES_AAC, FORMAT_INVALID);
+	auto *audioSource = m_mockSources[eMEDIATYPE_AUDIO];
+	ASSERT_NE(audioSource, nullptr);
+
+	EXPECT_CALL(*audioSource, injectSingleSample(_, _, _)).WillRepeatedly(Return(true));
+	EXPECT_CALL(*audioSource, consumeSampleAccepted())
+		.WillOnce(Return(false))
+		.WillRepeatedly(Return(true));
+	EXPECT_CALL(m_mockNotifiable, LogFirstBuffer()).Times(1);
+
+	EXPECT_TRUE(m_player->SendSample(eMEDIATYPE_VIDEO, MakeSample()));
+	EXPECT_TRUE(m_player->SendSample(eMEDIATYPE_VIDEO, MakeSample()));
+	EXPECT_TRUE(m_player->SendSample(eMEDIATYPE_VIDEO, MakeSample()));
+}
+
+/**
  * @test The first VIDEO sample must resolve the pending position through the
  *       audio source, which is the only source that can supply a PTS.
  */
@@ -6938,12 +6959,34 @@ TEST_F(AampRialtoPlayerWithDemuxTest,
 // ===========================================================================
 
 /**
- * @test The first-buffer notification fires once per tune, after the first
- *       fragment is accepted by the pipeline, and not again for later
- *       fragments of the same tune.
+ * @test A fragment that returns true without any accepted sample (for
+ *       example an empty batch, failed attachment or mid-batch abort) must
+ *       not consume the once-per-tune first-buffer notification.
  */
 TEST_F(AampRialtoPlayerTest,
-	SendCopy_FirstAcceptedFragment_LogsFirstBufferOnce)
+	SendCopy_FragmentWithNoAcceptedSample_DoesNotLogFirstBuffer)
+{
+	Configure(FORMAT_INVALID, FORMAT_ISO_BMFF);
+	m_player->SetStreamCaps(eMEDIATYPE_AUDIO, MakeAudioAacCodecInfo());
+
+	EXPECT_CALL(*m_mockSources[eMEDIATYPE_AUDIO],
+		processDataFragment(_, _, _, _, _, _))
+		.WillOnce(Return(true));
+	EXPECT_CALL(*m_mockSources[eMEDIATYPE_AUDIO], consumeSampleAccepted())
+		.WillOnce(Return(false));
+	EXPECT_CALL(m_mockNotifiable, LogFirstBuffer()).Times(0);
+
+	std::vector<uint8_t> fragment = {0x01, 0x02, 0x03, 0x04};
+	ASSERT_TRUE(m_player->SendCopy(eMEDIATYPE_AUDIO, std::move(fragment),
+		/*fpts=*/1.0, /*fdts=*/1.0, /*fDuration=*/0.1));
+}
+
+/**
+ * @test The notification fires on the first accepted sample only, and not
+ *       again for later accepted samples of the same tune.
+ */
+TEST_F(AampRialtoPlayerTest,
+	SendCopy_FirstAcceptedSample_LogsFirstBufferOnce)
 {
 	Configure(FORMAT_INVALID, FORMAT_ISO_BMFF);
 	m_player->SetStreamCaps(eMEDIATYPE_AUDIO, MakeAudioAacCodecInfo());
@@ -6951,38 +6994,16 @@ TEST_F(AampRialtoPlayerTest,
 	EXPECT_CALL(*m_mockSources[eMEDIATYPE_AUDIO],
 		processDataFragment(_, _, _, _, _, _))
 		.WillRepeatedly(Return(true));
-	EXPECT_CALL(m_mockNotifiable, LogFirstBuffer()).Times(1);
-
-	std::vector<uint8_t> first = {0x01, 0x02, 0x03, 0x04};
-	ASSERT_TRUE(m_player->SendCopy(eMEDIATYPE_AUDIO, std::move(first),
-		/*fpts=*/1.0, /*fdts=*/1.0, /*fDuration=*/0.1));
-
-	std::vector<uint8_t> second = {0x05, 0x06, 0x07, 0x08};
-	ASSERT_TRUE(m_player->SendCopy(eMEDIATYPE_AUDIO, std::move(second),
-		/*fpts=*/1.1, /*fdts=*/1.1, /*fDuration=*/0.1));
-}
-
-/**
- * @test A rejected fragment must not count as the first buffer; the
- *       notification is deferred until a fragment is actually accepted.
- */
-TEST_F(AampRialtoPlayerTest,
-	SendCopy_RejectedFragment_DoesNotLogFirstBuffer)
-{
-	Configure(FORMAT_INVALID, FORMAT_ISO_BMFF);
-	m_player->SetStreamCaps(eMEDIATYPE_AUDIO, MakeAudioAacCodecInfo());
-
-	EXPECT_CALL(*m_mockSources[eMEDIATYPE_AUDIO],
-		processDataFragment(_, _, _, _, _, _))
+	EXPECT_CALL(*m_mockSources[eMEDIATYPE_AUDIO], consumeSampleAccepted())
 		.WillOnce(Return(false))
-		.WillOnce(Return(true));
+		.WillOnce(Return(true))
+		.WillRepeatedly(Return(true));
 	EXPECT_CALL(m_mockNotifiable, LogFirstBuffer()).Times(1);
 
-	std::vector<uint8_t> rejected = {0x01, 0x02, 0x03, 0x04};
-	EXPECT_FALSE(m_player->SendCopy(eMEDIATYPE_AUDIO, std::move(rejected),
-		/*fpts=*/1.0, /*fdts=*/1.0, /*fDuration=*/0.1));
-
-	std::vector<uint8_t> accepted = {0x05, 0x06, 0x07, 0x08};
-	ASSERT_TRUE(m_player->SendCopy(eMEDIATYPE_AUDIO, std::move(accepted),
-		/*fpts=*/1.1, /*fdts=*/1.1, /*fDuration=*/0.1));
+	for (int i = 0; i < 3; ++i)
+	{
+		std::vector<uint8_t> fragment = {0x01, 0x02, 0x03, 0x04};
+		ASSERT_TRUE(m_player->SendCopy(eMEDIATYPE_AUDIO, std::move(fragment),
+			/*fpts=*/1.0 + i, /*fdts=*/1.0 + i, /*fDuration=*/0.1));
+	}
 }

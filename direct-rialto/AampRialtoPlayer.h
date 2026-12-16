@@ -581,8 +581,9 @@ private:
 	void MaybeFlushForPendingPosition(AampMediaType mediaType, double position);
 
 	/// Forward LogFirstBuffer() to the notifiable once per tune, after the
-	/// first media fragment has been accepted by the pipeline.
-	void NotifyFirstBufferPushed();
+	/// first sample is accepted by the pipeline.  Must be called after every
+	/// processDataFragment() on @p source to consume its acceptance flag.
+	void NotifyFirstBufferPushed(AampRialtoMediaSource &source);
 
 	/// Cached subtitle mute state.  Set by SetSubtitleMute() and re-applied
 	/// via m_pipeline->setMute() whenever the subtitle source first attaches.

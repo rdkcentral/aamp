@@ -76,5 +76,7 @@ public:
 
 	MOCK_METHOD(int64_t, firstPtsMs, (), (const, override));
 
+	MOCK_METHOD(bool, consumeSampleAccepted, (), (override));
+
 	MOCK_METHOD(bool, isInbandCC, (), (const, override));
 };

@@ -299,6 +299,11 @@ int64_t AampRialtoMediaSource::firstPtsMs() const
 	return m_firstPtsMs.load(std::memory_order_relaxed);
 }
 
+bool AampRialtoMediaSource::consumeSampleAccepted()
+{
+	return m_sampleAccepted.exchange(false, std::memory_order_acq_rel);
+}
+
 bool AampRialtoMediaSource::waitForAttach()
 {
 	if (isAttached())
@@ -835,6 +840,7 @@ void AampRialtoMediaSource::handleAddSegmentCompletion(
 {
 	if (addStatus == firebolt::rialto::AddSegmentStatus::OK)
 	{
+		m_sampleAccepted.store(true, std::memory_order_release);
 		const int64_t ptsMs = static_cast<int64_t>(samplePts * 1000.0);
 		int64_t expected = kFirstPtsNotSet;
 		if (m_firstPtsMs.compare_exchange_strong(

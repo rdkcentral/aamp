@@ -1042,9 +1042,11 @@ bool AampRialtoPlayer::SendCopy(
 		auto sharedBuffer =
 			std::make_shared<std::vector<uint8_t>>(std::move(buffer));
 		MaybeFlushForPendingPosition(mediaType, fpts);
-		if (!source->processDataFragment(
+		const bool processed = source->processDataFragment(
 					*m_pipeline, std::move(sharedBuffer),
-					fpts, fdts, fDuration, 0.0))
+					fpts, fdts, fDuration, 0.0);
+		NotifyFirstBufferPushed(*source);
+		if (!processed)
 		{
 			AAMPLOG_WARN("processDataFragment failed for mediaType=%d",
 				static_cast<int>(mediaType));
@@ -1052,7 +1054,6 @@ bool AampRialtoPlayer::SendCopy(
 		else
 		{
 			success = true;
-			NotifyFirstBufferPushed();
 		}
 	}
 
@@ -1120,15 +1121,13 @@ bool AampRialtoPlayer::SendTransfer(
 	else if (m_pipeline)
 	{
 		MaybeFlushForPendingPosition(mediaType, fpts);
-		if (!source->processDataFragment(
+		const bool processed = source->processDataFragment(
 				*m_pipeline, std::move(sharedBuffer),
-				fpts, fdts, fDuration, fragmentPTSoffset))
+				fpts, fdts, fDuration, fragmentPTSoffset);
+		NotifyFirstBufferPushed(*source);
+		if (!processed)
 		{
 			result = false;
-		}
-		else
-		{
-			NotifyFirstBufferPushed();
 		}
 	}
 
@@ -1136,9 +1135,11 @@ bool AampRialtoPlayer::SendTransfer(
 	return result;
 }
 
-void AampRialtoPlayer::NotifyFirstBufferPushed()
+void AampRialtoPlayer::NotifyFirstBufferPushed(AampRialtoMediaSource &source)
 {
-	if (m_notifiable && !m_firstBufferPushed.exchange(true, std::memory_order_acq_rel))
+	const bool accepted = source.consumeSampleAccepted();
+	if (accepted && m_notifiable &&
+	    !m_firstBufferPushed.exchange(true, std::memory_order_acq_rel))
 	{
 		m_notifiable->LogFirstBuffer();
 	}
@@ -1413,6 +1414,7 @@ bool AampRialtoPlayer::SendSample(AampMediaType mediaType, AampMediaSample &&sam
 	{
 		MaybeFlushForPendingPosition(mediaType, sample.mPts);
 		result = source->injectSingleSample(*m_pipeline, std::move(sample), morePending);
+		NotifyFirstBufferPushed(*source);
 	}
 
 	AAMPLOG_TRACE("EXIT result=%d", result);
