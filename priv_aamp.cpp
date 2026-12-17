@@ -35,6 +35,17 @@
 #include "fragmentcollector_hls.h"
 #include "fragmentcollector_progressive.h"
 #include "MediaStreamContext.h"
+#include "net_trace.h"  // header-only, provides aamptrace::NetTrace and now_monotonic_s()
+
+/**
+ * @brief Network trace burst detection threshold (seconds)
+ *
+ * Purpose: Minimum idle time in curl write callbacks to trigger burst splitting.
+ * Value of 5ms chosen to distinguish network-level bursts from application buffering.
+ * Bursts separated by gaps exceeding this threshold are recorded as separate entries.
+ */
+static constexpr double kNetTraceBurstGapThresholdS = 0.005;  // 5 milliseconds
+
 #include "hdmiin_shim.h"
 #include "compositein_shim.h"
 #include "ota_shim.h"
@@ -678,6 +689,10 @@ size_t PrivateInstanceAAMP::HandleSSLWriteCallback ( char *ptr, size_t size, siz
 		size_t numBytesForBlock = size*nmemb;
 		if(ptr && numBytesForBlock > 0)
 		{
+			// Record burst timing BEFORE appending bytes; this captures ingress cadence
+			if (context->net) {
+				context->net->OnWrite(size*nmemb, aamptrace::now_monotonic_s());
+			}
 			context->buffer->AppendBytes( ptr, numBytesForBlock );
 		}
 		ret = numBytesForBlock;
@@ -4052,6 +4067,26 @@ bool PrivateInstanceAAMP::GetFile( std::string remoteUrl, AampMediaType mediaTyp
 
 		AAMPLOG_INFO("aamp url:%d,%d,%d,%f,%s", mediaTypeTelemetry, mediaType, curlInstance, fragmentDurationS, remoteUrl.c_str());
 		CurlCallbackContext context;
+
+		// Trace allocation and write-callback sampling are gated by enableNetworkPersonaLogging (default on).
+		std::unique_ptr<aamptrace::NetTrace> net_owner;
+		if (GETCONFIGVALUE_PRIV(eAAMPConfig_EnableNetworkPersonaLogging))
+		{
+			static std::atomic<uint64_t> g_req_id{1};
+			net_owner.reset(new aamptrace::NetTrace(
+				g_req_id.fetch_add(1), kNetTraceBurstGapThresholdS));
+		}
+
+		// RAII guard: nulls context.net when net_owner goes out of scope,
+		// preventing a dangling pointer on all return paths (normal and early).
+		struct NetTraceGuard {
+			aamptrace::NetTrace** ptrRef;
+			NetTraceGuard(aamptrace::NetTrace** ref, aamptrace::NetTrace* obj) : ptrRef(ref) { *ptrRef = obj; }
+			~NetTraceGuard() { *ptrRef = nullptr; }
+		};
+		NetTraceGuard netGuard(&context.net, net_owner.get());
+		// ==== End additive instrumentation ====
+
 		if (curl)
 		{
 			CURL_EASY_SETOPT_STRING(curl, CURLOPT_URL, remoteUrl.c_str());
@@ -4194,6 +4229,17 @@ bool PrivateInstanceAAMP::GetFile( std::string remoteUrl, AampMediaType mediaTyp
 				{
 					AAMPLOG_INFO("Curl Timeout detected(%d)", res);
 					res = (CURLcode)GetCurlTimeoutFailureReason(curl);
+				}
+
+				// ---- Finalize recorder immediately after the perform ----
+				if (context.net)
+				{
+					double startTransferS = 0.0;
+					long numConnects = 0;
+					curl_easy_getinfo(curl, CURLINFO_STARTTRANSFER_TIME, &startTransferS);
+					curl_easy_getinfo(curl, CURLINFO_NUM_CONNECTS, &numConnects);
+					context.net->OnCompleteBytes();
+					context.net->SetCurlTimings(startTransferS, numConnects == 0);
 				}
 
 				if(!mAampLLDashServiceData.lowLatencyMode)
@@ -4537,6 +4583,11 @@ bool PrivateInstanceAAMP::GetFile( std::string remoteUrl, AampMediaType mediaTyp
 			}
 		}
 
+		// Aggregate metrics after retry loop completion, once per GetFile call.
+		if (context.net) {
+			context.net->FlushPersona();
+		}
+
 		if (http_code == 200 || http_code == 206 || IsCurlTimeoutFailure (http_code) )
 		{
 			if ( IsCurlTimeoutFailure (http_code) && buffer->GetLen() > 0)
@@ -4773,6 +4824,7 @@ bool PrivateInstanceAAMP::GetFile( std::string remoteUrl, AampMediaType mediaTyp
 		}
 		profiler.ProfileEnd(bucketType);
 	}
+	// Note: context.net is automatically nulled by NetTraceGuard destructor
 	return ret;
 }
 
@@ -7700,6 +7752,10 @@ void PrivateInstanceAAMP::Stop( bool sendStateChangeEvent )
 	auto stopStartTime = NOW_STEADY_TS_MS;
 	// Clear all the player events in the queue and sets its state to RELEASED as everything is done
 	mEventManager->FlushPendingEvents();
+	// Clear the persona flush marker before the state becomes STOPPING so a
+	// concurrent sibling treats us as still contributing until TeardownStream
+	// flushes our downloads into the fitter.
+	mNetPersonaFlushComplete = false;
 	// Set state to STOPPING irrespective of sending state change event or not
 	SetState(eSTATE_STOPPING, sendStateChangeEvent);
 
@@ -7829,6 +7885,56 @@ void PrivateInstanceAAMP::Stop( bool sendStateChangeEvent )
 	mFirstFragmentTimeOffset = -1;
 	mProgressReportAvailabilityOffset = -1;
 	rate = 1;
+	// Log the bounded streaming network persona inline.
+	{
+		auto& fitter = aamptrace::NetPersonaFitter::GetInstance();
+		// TeardownStream above has flushed this player's downloads into the
+		// fitter; mark that so a concurrently stopping sibling knows this player
+		// has finished contributing.
+		mNetPersonaFlushComplete = true;
+		// The fitter is a process-wide singleton fed by every active player.
+		// Finalize the shared accumulators only when no other player can still
+		// contribute: a streaming sibling is active, and a stopping sibling
+		// counts until it has flushed its own downloads (so its late records are
+		// not cleared or split by this player's finalize).
+		bool otherActivePlayer = false;
+		{
+			std::lock_guard<std::mutex> guard(gMutex);
+			for (const auto& el : gActivePrivAAMPs)
+			{
+				if (el.pAAMP == this)
+				{
+					continue;
+				}
+				const AAMPPlayerState otherState = el.pAAMP->mState.load();
+				if (otherState == eSTATE_IDLE || otherState == eSTATE_STOPPED ||
+					otherState == eSTATE_ERROR || otherState == eSTATE_RELEASED)
+				{
+					continue; // terminal: cannot feed the fitter
+				}
+				if (otherState != eSTATE_STOPPING ||
+					!el.pAAMP->mNetPersonaFlushComplete.load())
+				{
+					otherActivePlayer = true;
+					break;
+				}
+			}
+		}
+		// Emit/generate/reset only at the aggregate-session boundary so an
+		// idle or stopping sibling never logs an incomplete persona while
+		// another player is still streaming.
+		if (!otherActivePlayer)
+		{
+			// Atomic, exactly-once finalize: a concurrent last-stopper that runs
+			// after the accumulators are cleared gets an empty string and emits
+			// nothing, so the NET_PERSONA line is emitted only once.
+			std::string inlinePersona = fitter.FinalizeSession(std::string{});
+			if (!inlinePersona.empty())
+			{
+				AAMPLOG_MIL("NET_PERSONA %s", inlinePersona.c_str());
+			}
+		}
+	}
 	// Set state to IDLE irrespective of sending state change event or not
 	SetState(eSTATE_IDLE, sendStateChangeEvent);
 
