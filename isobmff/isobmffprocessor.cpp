@@ -25,6 +25,7 @@
 #include "isobmffprocessor.h"
 #include "StreamAbstractionAAMP.h"
 #include <assert.h>
+#include <cmath>
 
 #define FLOATING_POINT_EPSILON 0.1 // workaround for floating point math precision issues
 #define DEFAULT_DURATION 0.0f
@@ -872,13 +873,39 @@ bool IsoBmffProcessor::scaleToNewTimeScale(uint64_t pts)
 			AAMPLOG_INFO("IsoBmffProcessor %s  startPos = %f PeerStartPos = %f trackOffsetInSecs = %lf",
 						IsoBmffProcessorTypeName[type], startPos, peerProcessor->startPos, trackOffsetInSecs);
 
+			double refSourcePtsSecs = -1.0;
+			{
+				// Single use: a wake-up without a fresh setRestampBasePTS() (abort, unpaired
+				// discontinuity) must not reuse the previous period's video reference.
+				std::lock_guard<std::mutex> guard(m_mutex);
+				refSourcePtsSecs = peerRefSourcePtsSecs;
+				peerRefSourcePtsSecs = -1.0;
+			}
+			//Now we got the basePTS for audio update the same as starting PTS value for main content processing
+			int64_t periodStartPTS = (int64_t)ceil((basePTS/(double)peerProcessor->currTimeScale)*currTimeScale);
+			// Apply the same period offset as video (as DASH does with one PTS offset per period):
+			// keep this track's source PTS offset relative to video's first fragment of the new period.
+			// HLS requires matching content in all renditions to have matching timestamps, so the
+			// source offset is applied as is.
+			if (refSourcePtsSecs >= 0.0 && currTimeScale)
+			{
+				double avDeltaSecs = ((double)pts / (double)currTimeScale) - refSourcePtsSecs;
+				periodStartPTS += llround(avDeltaSecs * currTimeScale);
+				if (periodStartPTS < 0)
+				{
+					periodStartPTS = 0;
+				}
+				AAMPLOG_MIL("IsoBmffProcessor %s firstSourcePts=%f videoFirstSourcePts=%f avDelta=%f",
+							IsoBmffProcessorTypeName[type], (double)pts / (double)currTimeScale, refSourcePtsSecs, avDeltaSecs);
+			}
+
 			if (sumPTS == 0)
 			{
-				sumPTS = ceil((basePTS/(double)peerProcessor->currTimeScale)*currTimeScale);  //Now we got the basePTS for audio update the same as starting PTS value for main content processing
+				sumPTS = (uint64_t)periodStartPTS;
 			}
 			else
 			{
-				sumPTS = ceil((basePTS/(double)peerProcessor->currTimeScale)*currTimeScale) + (trackOffsetInSecs * currTimeScale);  //Now we got the basePTS for audio update the same as starting PTS value for main content processing
+				sumPTS = (uint64_t)periodStartPTS + (trackOffsetInSecs * currTimeScale);
 			}
 			startPos = (sumPTS/(double)currTimeScale) + trackOffsetInSecs; // startpos can change when fragments skipped
 
@@ -909,14 +936,15 @@ bool IsoBmffProcessor::scaleToNewTimeScale(uint64_t pts)
 			ret = continueInjectionInSameTimeScale(pts);
 		}
 		basePTS = sumPTS;
+		double refSourcePtsSecs = currTimeScale ? ((double)pts / (double)currTimeScale) : -1.0;
 		if (peerProcessor)
 		{
-			peerProcessor->setRestampBasePTS(sumPTS);
+			peerProcessor->setRestampBasePTS(sumPTS, refSourcePtsSecs);
 		}
 		// peerSubtitleProcessor has to be enabled to signal the values. In DASH, some periods will not have subtitle track
 		if (peerSubtitleProcessor && peerSubtitleProcessor->enabled)
 		{
-			peerSubtitleProcessor->setRestampBasePTS(sumPTS);
+			peerSubtitleProcessor->setRestampBasePTS(sumPTS, refSourcePtsSecs);
 		}
 		resetRestampVariables(); //reset the video track variables
 	}
@@ -1113,6 +1141,7 @@ void IsoBmffProcessor::resetInternal()
 	std::lock_guard<std::mutex> guard(m_mutex);
 	internalResetRestampVariables();
 	basePTS = 0;
+	peerRefSourcePtsSecs = -1.0;
 	timeScale = 0;
 	processPTSComplete = false;
 	initSegmentProcessComplete = false;
@@ -1165,11 +1194,12 @@ void IsoBmffProcessor::abortInjectionWait()
 /**
  *  @brief Set restamped PTS
  */
-void IsoBmffProcessor::setRestampBasePTS(uint64_t pts)
+void IsoBmffProcessor::setRestampBasePTS(uint64_t pts, double refSourcePtsSecs)
 {
-	AAMPLOG_WARN("[%s] Base PTS (%" PRIu64 ") ",  IsoBmffProcessorTypeName[type], pts);
+	AAMPLOG_WARN("[%s] Base PTS (%" PRIu64 ") refSourcePts %f",  IsoBmffProcessorTypeName[type], pts, refSourcePtsSecs);
 	std::lock_guard<std::mutex> guard(m_mutex);
 	basePTS = pts;
+	peerRefSourcePtsSecs = refSourcePtsSecs;
 	scalingOfPTSComplete = true;
 	m_cond.notify_one();
 }
