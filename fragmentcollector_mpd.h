@@ -1166,6 +1166,7 @@ protected:
 	void SendMediaHeaders(void);
 
 	std::mutex mStreamLock;
+	std::mutex mManifestUpdateMutex;                 // Serializes manifest replacement/re-indexing with stream format queries.
 	bool abortTsbReader;
 	std::set<std::string> mLangList;
 	double seekPosition;    // Seek offset from or position at time of tuning, in seconds.
