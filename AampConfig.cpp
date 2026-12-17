@@ -370,6 +370,7 @@ static const ConfigLookupEntryBool mConfigLookupTableBool[AAMPCONFIG_BOOL_COUNT]
 	{true, "enableChunkInjection", eAAMPConfig_EnableChunkInjection, true},
 	{false, "disableWebVTT", eAAMPConfig_DisableWebVTT, false},
 	{false, "enableProducerReferenceDelay", eAAMPConfig_EnableProducerReferenceDelay, false},
+		{false, "hlsVodRealignPeriodSegments", eAAMPConfig_HlsVodRealignPeriodSegments, false},
 };
 
 #define CONFIG_INT_ALIAS_COUNT 2

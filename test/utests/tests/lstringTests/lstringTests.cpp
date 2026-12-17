@@ -231,3 +231,144 @@ TEST(lstring, test1)
 }
 
 
+
+}
+
+
+// ---- RealignVodPeriodSegments ----
+// Playlists model the HLS VOD ad-break layout: the first segment after the
+// last #EXT-X-DISCONTINUITY (seg-677) belongs to the pre-ad period, and the
+// SCTE35 tags should directly follow the discontinuity.
+
+static std::vector<uint8_t> ToBytes( const std::string &s )
+{
+	return std::vector<uint8_t>( s.begin(), s.end() );
+}
+
+static std::string ToString( const std::vector<uint8_t> &v )
+{
+	return std::string( v.begin(), v.end() );
+}
+
+static const char *kHeader =
+	"#EXTM3U\n#EXT-X-VERSION:6\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-DISCONTINUITY\n";
+static const char *kScte =
+	"#EXT-X-SCTE35:CUE=\"AAA\",CUE-OUT\n#EXT-X-SCTE35:CUE=\"BBB\",CUE-IN\n";
+static const char *kKeyMap =
+	"#EXT-X-KEY:METHOD=NONE\n#EXT-X-MAP:URI=\"init.mp4\"\n";
+
+static std::string Seg( const char *dur, const char *name )
+{
+	return std::string("#EXTINF:") + dur + ",\n" + name + "\n";
+}
+
+// video: seg-677 is in the last period, before the SCTE35 tags
+static std::string MisalignedVideo( void )
+{
+	return std::string(kHeader) + kKeyMap
+		+ Seg("2.002","seg-674") + Seg("2.002","seg-675") + Seg("2.002","seg-676")
+		+ "#EXT-X-DISCONTINUITY\n" + kKeyMap
+		+ Seg("2.002","ad-1") + Seg("2.002","ad-2")
+		+ "#EXT-X-DISCONTINUITY\n" + kKeyMap
+		+ Seg("2.995","seg-677") + kScte
+		+ Seg("2.002","seg-678") + Seg("2.002","seg-679")
+		+ "#EXT-X-ENDLIST\n";
+}
+
+// video as it should be: seg-677 ends the pre-ad period, SCTE35 right after the discontinuity
+static std::string AlignedVideo( void )
+{
+	return std::string(kHeader) + kKeyMap
+		+ Seg("2.002","seg-674") + Seg("2.002","seg-675") + Seg("2.002","seg-676")
+		+ Seg("2.995","seg-677")
+		+ "#EXT-X-DISCONTINUITY\n" + kKeyMap
+		+ Seg("2.002","ad-1") + Seg("2.002","ad-2")
+		+ "#EXT-X-DISCONTINUITY\n" + kScte + kKeyMap
+		+ Seg("2.002","seg-678") + Seg("2.002","seg-679")
+		+ "#EXT-X-ENDLIST\n";
+}
+
+static std::string Audio( const char *lastPreAdDuration )
+{
+	return std::string(kHeader) + kKeyMap
+		+ Seg("2.002","a-674") + Seg("2.002","a-675") + Seg("2.002","a-676")
+		+ Seg(lastPreAdDuration,"a-677")
+		+ "#EXT-X-DISCONTINUITY\n" + kKeyMap
+		+ Seg("2.002","a-ad-1") + Seg("2.002","a-ad-2")
+		+ "#EXT-X-DISCONTINUITY\n" + kScte + kKeyMap
+		+ Seg("2.002","a-678") + Seg("2.002","a-679")
+		+ "#EXT-X-ENDLIST\n";
+}
+
+TEST(RealignVodPeriodSegments, MovesSegmentAndScteTags)
+{
+	std::vector<uint8_t> video = ToBytes( MisalignedVideo() );
+	EXPECT_TRUE( RealignVodPeriodSegments( video, ToBytes( Audio("2.995") ) ) );
+	EXPECT_EQ( ToString( video ), AlignedVideo() );
+}
+
+TEST(RealignVodPeriodSegments, DurationWithinToleranceStillMoves)
+{
+	// 12 ms difference is inside the 100 ms tolerance
+	std::vector<uint8_t> video = ToBytes( MisalignedVideo() );
+	EXPECT_TRUE( RealignVodPeriodSegments( video, ToBytes( Audio("3.007") ) ) );
+	EXPECT_EQ( ToString( video ), AlignedVideo() );
+}
+
+TEST(RealignVodPeriodSegments, DurationOutsideToleranceUnchanged)
+{
+	std::vector<uint8_t> video = ToBytes( MisalignedVideo() );
+	EXPECT_FALSE( RealignVodPeriodSegments( video, ToBytes( Audio("3.300") ) ) );
+	EXPECT_EQ( ToString( video ), MisalignedVideo() );
+}
+
+TEST(RealignVodPeriodSegments, AlreadyAlignedUnchanged)
+{
+	std::vector<uint8_t> video = ToBytes( AlignedVideo() );
+	EXPECT_FALSE( RealignVodPeriodSegments( video, ToBytes( Audio("2.995") ) ) );
+	EXPECT_EQ( ToString( video ), AlignedVideo() );
+}
+
+TEST(RealignVodPeriodSegments, SecondRunIsNoOp)
+{
+	std::vector<uint8_t> video = ToBytes( MisalignedVideo() );
+	const std::vector<uint8_t> audio = ToBytes( Audio("2.995") );
+	EXPECT_TRUE( RealignVodPeriodSegments( video, audio ) );
+	EXPECT_FALSE( RealignVodPeriodSegments( video, audio ) );
+	EXPECT_EQ( ToString( video ), AlignedVideo() );
+}
+
+TEST(RealignVodPeriodSegments, AudioAgainstOriginalVideoUnchanged)
+{
+	std::vector<uint8_t> audio = ToBytes( Audio("2.995") );
+	EXPECT_FALSE( RealignVodPeriodSegments( audio, ToBytes( MisalignedVideo() ) ) );
+	EXPECT_EQ( ToString( audio ), Audio("2.995") );
+}
+
+TEST(RealignVodPeriodSegments, LivePlaylistUnchanged)
+{
+	std::string live = MisalignedVideo();
+	live.erase( live.find("#EXT-X-ENDLIST\n") );
+	std::vector<uint8_t> video = ToBytes( live );
+	EXPECT_FALSE( RealignVodPeriodSegments( video, ToBytes( Audio("2.995") ) ) );
+	EXPECT_EQ( ToString( video ), live );
+}
+
+TEST(RealignVodPeriodSegments, PeriodCountMismatchUnchanged)
+{
+	std::string audio = Audio("2.995");
+	audio.insert( audio.find("#EXT-X-ENDLIST"), "#EXT-X-DISCONTINUITY\n" + Seg("2.002","extra") );
+	std::vector<uint8_t> video = ToBytes( MisalignedVideo() );
+	EXPECT_FALSE( RealignVodPeriodSegments( video, ToBytes( audio ) ) );
+	EXPECT_EQ( ToString( video ), MisalignedVideo() );
+}
+
+TEST(RealignVodPeriodSegments, EmptyInputsUnchanged)
+{
+	std::vector<uint8_t> empty;
+	EXPECT_FALSE( RealignVodPeriodSegments( empty, empty ) );
+	EXPECT_TRUE( empty.empty() );
+	std::vector<uint8_t> video = ToBytes( MisalignedVideo() );
+	EXPECT_FALSE( RealignVodPeriodSegments( video, empty ) );
+	EXPECT_EQ( ToString( video ), MisalignedVideo() );
+}
