@@ -1521,7 +1521,12 @@ public:
                 JSStringRef prop;
 
 		prop = JSStringCreateWithUTF8CString("sessionHandle");
-                JSObjectSetProperty(p_obj->_ctx, jsEventObj, prop, JSValueMakeNumber(p_obj->_ctx, evt->getSessionHandle()), kJSPropertyAttributeReadOnly, NULL);
+		JSValueRef sessionHandle = evt->isSessionHandleString()
+			? aamp_CStringToJSValue(p_obj->_ctx,
+				evt->getSessionHandleString().c_str())
+			: JSValueMakeNumber(p_obj->_ctx, evt->getSessionHandle());
+		JSObjectSetProperty(p_obj->_ctx, jsEventObj, prop, sessionHandle,
+			kJSPropertyAttributeReadOnly, NULL);
                 JSStringRelease(prop);
 
 		prop = JSStringCreateWithUTF8CString("status");

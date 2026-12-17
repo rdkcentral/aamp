@@ -228,6 +228,57 @@ No special setup required. If failing:
 2. Check key acquisition endpoint
 3. Enable debug logging
 
+### 8.6 Content-Protection Session-ID Compatibility
+
+PLI retains both the session ID and its JSON type. Numeric SecManager IDs
+are sent back as numbers; string IDs, including UUIDs and decimal strings,
+are sent back unchanged as strings. Firebolt SDK session IDs remain strings.
+Graphic IDs, watermark buffer keys, and playback timing values stay numeric.
+
+AAMP watermark events retain numeric `sessionHandle` values for legacy
+numeric callbacks and expose string handles for UUID callbacks. Firebolt
+decimal-text watermark callbacks that fit `uint32_t` retain their legacy
+numeric event representation. This event compatibility conversion does not
+change the ID sent to the Firebolt SDK.
+
+Startup cleanup sends explicit numeric `0`. If SecManager responds but reports
+failure, PLI tries explicit empty-string close-all once. It does not retry
+after a JSON-RPC transport failure. Missing IDs are not a supported close-all
+request. Verify both startup requests through each target's JSON-RPC
+validation layer, including the no-stale-sessions case.
+
+These are source-level compatibility changes, not binary compatibility.
+Rebuild and deploy AAMP, PLI, and every affected C++ API consumer together.
+Do not replace PLI under existing unrecompiled consumers: session-ID return
+types, method signatures, callbacks, and the AAMP event layout have changed.
+No SecManager changes are part of this backport.
+
+#### Verification Status and Release Gates
+
+Both repositories' documented `test/utests/run.sh` workflows were attempted
+using Git Bash on the Windows development host. Both stopped with
+`Aborting unsupported OS detected` / `cygwin`, before building or running
+tests. No C++ compiler, CMake, or installed WSL environment was available.
+Editor diagnostics do not replace compilation, particularly where standard
+library or platform headers are missing.
+
+Added tests cover typed ID validity, integer boundaries, number/string
+distinction, UUID preservation, registry ownership, DRM callback forwarding,
+and AAMP event payloads. PLI JSON roundtrip tests use real WPE JSON and skip
+when WPEFrameworkCore is unavailable; skipped tests are not release evidence.
+Existing Firebolt tests use a fake and do not validate the production SDK path.
+
+Before production approval, build and run the suites on supported Linux/target
+toolchains, including integer `std::from_chars` and WPE Variant compatibility.
+Exercise legacy numeric and UUID services with open, update, retry reuse,
+activation, speed/window changes, individual close, restart cleanup, and
+watermark creation/palette/update/removal. Verify JavaScript number/string
+payloads, numeric-prefix UUIDs, callbacks during teardown, and exactly-once
+last-owner release. Build supported Thunder, Firebolt, and fallback variants,
+and AAMP against both supported numeric and typed PLI headers.
+
+Until these gates pass, zero-regression and production readiness are unverified.
+
 ## Network Issues
 
 ### Timeout on Fragment Download

@@ -50,7 +50,9 @@ extern MockOpenCdmSessionAdapter *g_mockOpenCdmSessionAdapter;
 class TestableDrmSessionManager : public DrmSessionManager
 {
 public:
-	TestableDrmSessionManager(int maxDrmSessions, void *player, std::function<void(uint32_t, uint32_t, const std::string&)> watermarkCallback)
+	template <typename WatermarkCallback>
+	TestableDrmSessionManager(int maxDrmSessions, void *player,
+		WatermarkCallback watermarkCallback)
 		: DrmSessionManager(maxDrmSessions, player, watermarkCallback), mMaxSessions(maxDrmSessions)
 	{
 	}

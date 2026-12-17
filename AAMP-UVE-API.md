@@ -2505,7 +2505,8 @@ Keys present only when `req` = `0` (DRM_GET_LICENSE — direct HTTP/curl path). 
 
 **Event Payload:**
 - sessionId: string Refer to [load](#load-uri_autoplay_tuneparams) API for details.
-- sessionHandle:string
+- sessionHandle: number | string. Legacy numeric sessions retain a numeric value;
+    UUID content-protection sessions carry the session ID verbatim as a string.
 - system:string Identifies the content watermarking protection provider, i.e. "fmts_asid" (FriendMTS).  Note: this is only valid when using SecManager.
 - status:string Additional information regarding security system state.  See below table:
 

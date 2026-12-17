@@ -523,6 +523,11 @@ void PrivateInstanceAAMP::SendWatermarkSessionUpdateEvent(uint32_t sessionHandle
 	return;
 }
 
+void PrivateInstanceAAMP::SendWatermarkSessionUpdateEvent(
+	const std::string &sessionHandle, uint32_t status, const std::string &system)
+{
+}
+
 void PrivateInstanceAAMP::TuneFail(bool fail)
 {
 }
