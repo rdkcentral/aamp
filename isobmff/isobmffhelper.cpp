@@ -119,6 +119,12 @@ bool IsoBmffHelper::SetPtsAndDuration(AampGrowableBuffer &buffer, uint64_t pts, 
 
 bool IsoBmffHelper::ClearMediaHeaderDuration(AampGrowableBuffer &buffer)
 {
+	AAMPLOG_INFO("vk:: clear mdhd duration begin buffer=%p len=%zu capacity=%zu",
+		static_cast<void *>(buffer.GetPtr()), buffer.GetLen(), buffer.GetAvail());
+	if (!buffer.GetPtr() || buffer.GetLen() > buffer.GetAvail())
+	{
+		AAMPLOG_WARN("vk:: invalid fragment pointer/length before mdhd parsing; existing processing continues");
+	}
 	bool retval{false};
 	IsoBmffBuffer isoBmffBuffer{};
 
@@ -126,16 +132,18 @@ bool IsoBmffHelper::ClearMediaHeaderDuration(AampGrowableBuffer &buffer)
 
 	if (!isoBmffBuffer.parseBuffer())
 	{
-		AAMPLOG_WARN("Failed to parse buffer");
+		AAMPLOG_WARN("vk:: clear mdhd duration: failed to parse buffer");
 	}
 	else if (!isoBmffBuffer.isInitSegment())
 	{
-		AAMPLOG_DEBUG("Buffer is not an initialization segment");
+		AAMPLOG_INFO("vk:: clear mdhd duration: buffer is not an initialization segment");
 	}
 	else
 	{
 		retval = isoBmffBuffer.setMediaHeaderDuration(0);
 	}
 
+	AAMPLOG_INFO("vk:: clear mdhd duration end buffer=%p len=%zu rewritten=%d",
+		static_cast<void *>(buffer.GetPtr()), buffer.GetLen(), retval);
 	return retval;
 }

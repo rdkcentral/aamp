@@ -462,6 +462,9 @@ uint32_t MdhdBox::getTimeScale()
  */
 void MdhdBox::setDuration(uint64_t dur)
 {
+	AAMPLOG_INFO("vk:: mdhd write begin box=%p size=%u version=%u duration_ptr=%p old=%" PRIu64 " new=%" PRIu64 " write_bytes=%u",
+		static_cast<void *>(getBase()), getSize(), static_cast<unsigned int>(version),
+		static_cast<void *>(duration_loc), duration, dur, version == 1 ? 8U : 4U);
 	duration = dur;
 	if (nullptr != duration_loc)
 	{
@@ -474,6 +477,12 @@ void MdhdBox::setDuration(uint64_t dur)
 			WRITE_U32(duration_loc, static_cast<uint32_t>(dur));
 		}
 	}
+	else
+	{
+		AAMPLOG_WARN("vk:: mdhd duration pointer is null; no bytes written");
+	}
+	AAMPLOG_INFO("vk:: mdhd write end box=%p duration_ptr=%p",
+		static_cast<void *>(getBase()), static_cast<void *>(duration_loc));
 }
 
 /**
@@ -491,9 +500,23 @@ uint64_t MdhdBox::getDuration()
  */
 MdhdBox* MdhdBox::constructMdhdBox(uint32_t sz, uint8_t *ptr)
 {
+	AAMPLOG_INFO("vk:: mdhd parse begin payload=%p declared_size=%u", static_cast<void *>(ptr), sz);
+	if (sz < 12)
+	{
+		AAMPLOG_WARN("vk:: mdhd declared_size=%u is too small for header/version/flags; existing parser continues", sz);
+	}
 	auto start{ptr};
 	uint8_t version = READ_VERSION(ptr);
 	uint32_t flags  = READ_FLAGS(ptr);
+	const uint32_t durationEnd = version == 1 ? 40U : 28U;
+	const uint32_t completeSize = version == 1 ? 44U : 32U;
+	AAMPLOG_INFO("vk:: mdhd layout version=%u flags=%u declared_size=%u duration_end=%u complete_size=%u",
+		static_cast<unsigned int>(version), flags, sz, durationEnd, completeSize);
+	if (version > 1 || sz < completeSize)
+	{
+		AAMPLOG_WARN("vk:: mdhd invalid layout version=%u declared_size=%u duration_fits_box=%d; existing parser continues",
+			static_cast<unsigned int>(version), sz, sz >= durationEnd);
+	}
 	uint32_t tScale;
 	uint64_t duration = 0;
 
@@ -521,6 +544,8 @@ MdhdBox* MdhdBox::constructMdhdBox(uint32_t sz, uint8_t *ptr)
 
 	FullBox fbox(sz, Box::MDHD, version, flags);
 	fbox.setBase(start);
+	AAMPLOG_INFO("vk:: mdhd parse end payload=%p duration_ptr=%p timescale=%u duration=%" PRIu64,
+		static_cast<void *>(start), static_cast<void *>(duration_loc), tScale, duration);
 	return new MdhdBox(fbox, tScale, tScale_loc, duration, duration_loc);
 }
 

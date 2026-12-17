@@ -498,6 +498,9 @@ public:
 	 */
 	uint64_t getDuration();
 
+	uint8_t getVersion() const { return version; }
+	const uint8_t *getDurationLocation() const { return duration_loc; }
+
 	/**
 	 * @fn constructMdhdBox
 	 *

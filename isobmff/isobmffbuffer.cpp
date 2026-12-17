@@ -1281,24 +1281,55 @@ bool IsoBmffBuffer::setMediaHeaderDuration(uint64_t duration)
 
 				if (mdhd != nullptr)
 				{
+					const uintptr_t bufferAddress = reinterpret_cast<uintptr_t>(buffer);
+					const uintptr_t boxAddress = reinterpret_cast<uintptr_t>(mdhd->getBase());
+					const uintptr_t durationAddress = reinterpret_cast<uintptr_t>(mdhd->getDurationLocation());
+					const size_t writeBytes = mdhd->getVersion() == 1 ? 8U : 4U;
+					const size_t expectedOffset = mdhd->getVersion() == 1 ? 32U : 24U;
+					const bool durationOffsetMatches = mdhd->getBase() && mdhd->getDurationLocation() &&
+						durationAddress >= boxAddress && durationAddress - boxAddress == expectedOffset;
+					const bool boxStartInBuffer = buffer && mdhd->getBase() &&
+						boxAddress >= bufferAddress && boxAddress - bufferAddress <= bufSize;
+					const bool boxFitsBuffer = boxStartInBuffer &&
+						mdhd->getSize() <= bufSize - (boxAddress - bufferAddress);
+					const bool durationStartInBuffer = buffer && mdhd->getDurationLocation() &&
+						durationAddress >= bufferAddress && durationAddress - bufferAddress <= bufSize;
+					const bool writeFitsBuffer = durationStartInBuffer &&
+						writeBytes <= bufSize - (durationAddress - bufferAddress);
+					const bool writeFitsBox = mdhd->getBase() && mdhd->getDurationLocation() &&
+						durationAddress >= boxAddress && durationAddress - boxAddress <= mdhd->getSize() &&
+						writeBytes <= mdhd->getSize() - (durationAddress - boxAddress);
+					AAMPLOG_INFO("vk:: mdhd rewrite bounds buffer=%p len=%zu box=%p size=%u version=%u duration_ptr=%p write_bytes=%zu expected_offset=%zu offset_matches=%d box_fits_buffer=%d write_fits_buffer=%d write_fits_box=%d",
+						static_cast<void *>(buffer), bufSize, static_cast<void *>(mdhd->getBase()), mdhd->getSize(),
+						static_cast<unsigned int>(mdhd->getVersion()),
+						static_cast<const void *>(mdhd->getDurationLocation()), writeBytes, expectedOffset, durationOffsetMatches,
+						boxFitsBuffer, writeFitsBuffer, writeFitsBox);
+					if (!durationOffsetMatches || !boxFitsBuffer || !writeFitsBuffer || !writeFitsBox || mdhd->getVersion() > 1)
+					{
+						AAMPLOG_WARN("vk:: mdhd rewrite unsafe bounds/layout detected; existing rewrite continues");
+					}
 					AAMPLOG_INFO("Setting mdhd duration from %" PRIu64 " to %" PRIu64, mdhd->getDuration(), duration);
 					mdhd->setDuration(duration);
 					retval = true;
 				}
+				else
+				{
+					AAMPLOG_WARN("vk:: mdhd rewrite skipped: mdhd box missing or unexpected box type");
+				}
 			}
 			else
 			{
-				AAMPLOG_WARN("mdia box not found in trak box");
+				AAMPLOG_WARN("vk:: mdia box not found in trak box; no duration rewrite");
 			}
 		}
 		else
 		{
-			AAMPLOG_WARN("trak box not found in moov box");
+			AAMPLOG_WARN("vk:: trak box not found in moov box; no duration rewrite");
 		}
 	}
 	else
 	{
-		AAMPLOG_WARN("No MOOV box within buffer");
+		AAMPLOG_WARN("vk:: No MOOV box within buffer; no duration rewrite");
 	}
 	return retval;
 }
