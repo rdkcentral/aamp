@@ -23,7 +23,6 @@
 
 MockStreamAbstractionAAMP *g_mockStreamAbstractionAAMP = nullptr;
 MockMediaTrack *g_mockMediaTrack = nullptr;
-BufferHealthStatus g_fakeMediaTrackBufferStatus = BUFFER_STATUS_GREEN;
 
 StreamAbstractionAAMP::StreamAbstractionAAMP(PrivateInstanceAAMP* aamp, id3_callback_t mID3Handler) : aamp(nullptr), mAudiostateChangeCount(0), mESChangeStatus(false)
 {
@@ -158,7 +157,7 @@ void MediaTrack::OnSinkBufferFull()
 
 BufferHealthStatus MediaTrack::GetBufferStatus()
 {
-	return g_fakeMediaTrackBufferStatus;
+	return BUFFER_STATUS_GREEN;
 }
 
 bool StreamAbstractionAAMP::SetTextStyle(const std::string &options)

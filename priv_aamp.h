@@ -1231,9 +1231,6 @@ public:
 	bool mDisableRateCorrection;             /**< Disable live latency correction when user pause or seek the playback **/
 	bool mAbortRateCorrection;               /**< Flag to abort rate correction thread **/
 	bool mAutoResumeTaskPending;
-	std::atomic<bool> mUnderflowBufferTaskPending{false};	/**< An underflow buffering task is queued; coalesces repeated underflows */
-	std::atomic<uint32_t> mTuneHelperCount{0};		/**< Incremented by every TuneHelper() call (tune, seek, retune, trick play) */
-	std::atomic<uint32_t> mUnderflowTuneHelperCount{0};	/**< Value of mTuneHelperCount when the latest underflow was reported */
 
 	std::string mTsbRecordingId; 				/**< Recording ID of current TSB */
 	int mthumbIndexValue;
@@ -2314,14 +2311,6 @@ public:
 	 *   @return void
 	 */
 	void ScheduleRetune(PlaybackErrorType errorType, AampMediaType trackType, bool bufferFull = false);
-
-	/**
-	 *   @fn ProcessUnderflowBuffering
-	 *   @brief Report buffer underflow and pause the pipeline if the video buffer is empty.
-	 *          Runs from the scheduler, never from the GStreamer/Rialto callback thread, as it needs mStreamLock.
-	 *   @return void
-	 */
-	void ProcessUnderflowBuffering();
 
 	/**
 	 * @brief PrivateInstanceAAMP Constructor
@@ -4359,7 +4348,6 @@ protected:
 	int  mTuneAttempts;			//To distinguish between new tune & retries with redundant over urls.
 	long long mPlayerLoadTime;
 	std::atomic<AAMPPlayerState> mState;  //Changed to atomic as there are cross thread accesses.
-	std::mutex mUnderflowTimestampMutex;
 	long long lastUnderFlowTimeMs[AAMP_TRACK_COUNT];
 	bool mbTrackDownloadsBlocked[AAMP_TRACK_COUNT];
 	DrmHelperPtr mCurrentDrm;
@@ -4414,7 +4402,6 @@ protected:
 	std::string mAuxAudioLanguage; 		/**< auxiliary audio language */
 	int mCCId;
 	AampLLDashServiceData mAampLLDashServiceData; /**< Low Latency Service Configuration Data */
-	std::atomic<bool> mLowLatencyModeSnapshot{false}; /**< Thread-safe snapshot for callback paths */
 	bool bLowLatencyServiceConfigured;
 	bool bLLDashAdjustPlayerSpeed;
 	double mLLDashCurrentPlayRate; 		/**<Low Latency Current play Rate */
