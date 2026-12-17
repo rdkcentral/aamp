@@ -213,7 +213,7 @@ void MediaTrack::MonitorBufferHealth()
 			GetContext()?GetContext()->CheckForMediaTrackInjectionStall(type):void();
 
 			lock.lock();
-			if((!aamp->mSinkPaused.load()) && aamp->IsDiscontinuityProcessPending() && discontinuityTimeoutValue)
+			if((!aamp->pipeline_paused) && aamp->IsDiscontinuityProcessPending() && discontinuityTimeoutValue)
 			{
 				aamp->CheckForDiscontinuityStall((AampMediaType)type);
 			}
@@ -305,20 +305,18 @@ void MediaTrack::UpdateSubtitleClockTask()
 					if( (!playbackStarted) && (timeSinceValidUpdateMs<warningTimeoutMs) )
 					{
 						// Underflow/paused/pts not ready/injection blocked?
-						bool isPipelinePaused = aamp->mSinkPaused.load();
-						if (!isPipelinePaused)
+						if (!aamp->pipeline_paused)
 						{
 							AAMPLOG_DEBUG("Subtitle clock update failed during startup; paused=%d, timetimeSinceValidUpdateMs=%d ms",
-							isPipelinePaused, timeSinceValidUpdateMs);
+							aamp->pipeline_paused, timeSinceValidUpdateMs);
 						}
 					}
 					else
 					{
-						bool isPipelinePaused = aamp->mSinkPaused.load();
-						if (!isPipelinePaused)
+						if (!aamp->pipeline_paused)
 						{
 							AAMPLOG_WARN("Subtitle clock failed unexpectedly; playbackStarted=%d, timeSinceValidUpdateMs=%d ms, paused=%d, mTrackInjectionBlocked. Underflow/paused/injection blocked?",
-								playbackStarted, timeSinceValidUpdateMs, isPipelinePaused);
+								playbackStarted, timeSinceValidUpdateMs, aamp->pipeline_paused);
 #ifdef SUBTEC_VARIABLE_CLOCK_UPDATE_RATE
 							if ((timeSinceValidUpdateMs<warningTimeoutMs) && (monitorIntervalMs!=fastMonitorIntervalMs) )
 							{

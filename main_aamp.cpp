@@ -721,7 +721,7 @@ void PlayerInstanceAAMP::SetRateInternal(float rate,int overshootcorrection)
 			}
 			// Special case where playback has not started due to autoplay being false and
 			// first rate is paused, set to pause with first frame shown
-			if ((AAMP_RATE_PAUSE == rate) && aamp->mSinkPaused.load() && !aamp->mbPlayEnabled && !aamp->mbDetached)
+			if ((AAMP_RATE_PAUSE == rate) && aamp->pipeline_paused && !aamp->mbPlayEnabled && !aamp->mbDetached)
 			{
 				rate = AAMP_NORMAL_PLAY_RATE;
 				aamp->SetPauseOnStartPlayback(true);
@@ -731,7 +731,7 @@ void PlayerInstanceAAMP::SetRateInternal(float rate,int overshootcorrection)
 				aamp->SetPauseOnStartPlayback(false);
 			}
 
-			if(!(aamp->mbPlayEnabled) && aamp->mSinkPaused.load() && (AAMP_RATE_PAUSE != rate) && (aamp->mbSeeked || !aamp->mbDetached))
+			if(!(aamp->mbPlayEnabled) && aamp->pipeline_paused && (AAMP_RATE_PAUSE != rate) && (aamp->mbSeeked || !aamp->mbDetached))
 			{
 				AAMPLOG_WARN("PLAYER[%d] Player %s=>%s.", aamp->mPlayerId, STRBGPLAYER, STRFGPLAYER );
 				aamp->mbPlayEnabled = true;
@@ -747,7 +747,7 @@ void PlayerInstanceAAMP::SetRateInternal(float rate,int overshootcorrection)
 						aamp->mpStreamAbstractionAAMP->StartInjection();
 						sink->Stream();
 					}
-					aamp->mSinkPaused = false;
+					aamp->pipeline_paused = false;
 					aamp->mbSeeked = false;
 					return;
 				}
@@ -771,11 +771,10 @@ void PlayerInstanceAAMP::SetRateInternal(float rate,int overshootcorrection)
 			}
 
 			// If input rate is same as current playback rate, skip duplicate operation
-			// Additional check for mSinkPaused is because of 0(PAUSED) -> 1(PLAYING), where aamp->rate == 1.0 in PAUSED state
-			bool isPipelinePaused = aamp->mSinkPaused.load();
-			if ((!isPipelinePaused && rate == aamp->rate && !aamp->GetPauseOnFirstVideoFrameDisp()) || (rate == 0 && isPipelinePaused))
+			// Additional check for pipeline_paused is because of 0(PAUSED) -> 1(PLAYING), where aamp->rate == 1.0 in PAUSED state
+			if ((!aamp->pipeline_paused && rate == aamp->rate && !aamp->GetPauseOnFirstVideoFrameDisp()) || (rate == 0 && aamp->pipeline_paused))
 			{
-				AAMPLOG_WARN("Already running at playback rate(%f) mSinkPaused(%d), hence skipping set rate for (%f)", aamp->rate, isPipelinePaused, rate);
+				AAMPLOG_WARN("Already running at playback rate(%f) pipeline_paused(%d), hence skipping set rate for (%f)", aamp->rate, aamp->pipeline_paused, rate);
 				return;
 			}
 
@@ -804,12 +803,12 @@ void PlayerInstanceAAMP::SetRateInternal(float rate,int overshootcorrection)
 			//Skip this logic for either going to paused to coming out of paused scenarios with HLS
 			//What we would like to avoid here is the update of seek_pos_seconds because gstreamer position will report proper position
 			//Check for 1.0 -> 0.0 and 0.0 -> 1.0 usecase and avoid below logic
-			if (!((aamp->rate == AAMP_NORMAL_PLAY_RATE && rate == 0) || (aamp->mSinkPaused.load() && rate == AAMP_NORMAL_PLAY_RATE)))
+			if (!((aamp->rate == AAMP_NORMAL_PLAY_RATE && rate == 0) || (aamp->pipeline_paused && rate == AAMP_NORMAL_PLAY_RATE)))
 			{
 				// when switching from trick to play mode only
 				// only do this when overshootcorrection is specified by the application
 				if ((overshootcorrection > 0) &&
-					(aamp->rate && ( AAMP_SLOWMOTION_RATE == rate || rate == AAMP_NORMAL_PLAY_RATE) && !aamp->mSinkPaused.load()))
+					(aamp->rate && ( AAMP_SLOWMOTION_RATE == rate || rate == AAMP_NORMAL_PLAY_RATE) && !aamp->pipeline_paused))
 				{
 					const auto seek_pos_seconds_copy = aamp->seek_pos_seconds;	//ensure the same value of seek_pos_seconds used in the check is logged
 					if(!SeekInfo.isPositionValid(seek_pos_seconds_copy))
@@ -893,12 +892,12 @@ void PlayerInstanceAAMP::SetRateInternal(float rate,int overshootcorrection)
 
 			AAMPLOG_WARN("aamp_SetRate (%f)overshoot(%d) ProgressReportDelta:(%d) ", rate, overshootcorrection, timeDeltaFromProgReport);
 			AAMPLOG_WARN("aamp_SetRate rate(%f)->(%f) cur pipeline: %s. Adj position: %f Play/Pause Position:%lld",
-					aamp->rate, rate,aamp->mSinkPaused.load() ? "paused" : "playing", formattedSeekPos, (static_cast<long long int>(formattedCurrPos)));
+					aamp->rate, rate,aamp->pipeline_paused ? "paused" : "playing", formattedSeekPos, (static_cast<long long int>(formattedCurrPos)));
 			
 			if (!aamp->mSeekFromPausedState && (rate == aamp->rate) && !aamp->mbDetached)
 			{ // no change in desired play rate
 				// no deferring for playback resume
-				if (aamp->mSinkPaused.load() && rate != 0)
+				if (aamp->pipeline_paused && rate != 0)
 				{
 					AAMPLOG_INFO("Resuming Playback at Position '%lld'.", aamp->GetPositionMilliseconds());
 					// Resuming payback from pause
@@ -910,7 +909,7 @@ void PlayerInstanceAAMP::SetRateInternal(float rate,int overshootcorrection)
 						aamp->SetState(eSTATE_SEEKING);
 						aamp->seek_pos_seconds = aamp->GetPositionSeconds();
 						aamp->rate = AAMP_NORMAL_PLAY_RATE;
-						aamp->mSinkPaused = false;
+						aamp->pipeline_paused = false;
 						{
 							PrivateInstanceAAMP::SetRateProtect setRateLock(aamp);
 							aamp->TuneHelper(eTUNETYPE_SEEK, false);
@@ -947,7 +946,7 @@ void PlayerInstanceAAMP::SetRateInternal(float rate,int overshootcorrection)
 							}
 							// Part of the same transaction: once the lock is released the first frame callback may publish PLAYING,
 							// and a listener calling SetRate(0) must then not be dropped by the "already paused" check.
-							aamp->mSinkPaused = false;
+							aamp->pipeline_paused = false;
 							aamp->ResumeDownloads();
 						}
 						if(!bufferingSet && !firstFrameDeferral)
@@ -961,19 +960,19 @@ void PlayerInstanceAAMP::SetRateInternal(float rate,int overshootcorrection)
 			}
 			else if (rate == 0)
 			{
-				if (!aamp->mSinkPaused.load())
+				if (!aamp->pipeline_paused)
 				{
 					{
-						// Re-arming the pause and committing mSinkPaused must be one transaction with respect to
+						// Re-arming the pause and committing pipeline_paused must be one transaction with respect to
 						// NotifyFirstVideoFrameDisplayed(). Otherwise the callback can pause the sink, publish PAUSED and a
-						// listener can resume before mSinkPaused = true is written, which would then be a stale value.
+						// listener can resume before pipeline_paused = true is written, which would then be a stale value.
 						auto cachingLock = aamp->LockFragmentCaching();
 						// A resume may have cancelled the pause on first frame of a seek while paused; keep the latest pause intent.
 						firstFrameDeferral = aamp->RearmPauseOnFirstVideoFrame();
 						if (firstFrameDeferral)
 						{
 							deferredNotifyRate = 0;
-							aamp->mSinkPaused = true;
+							aamp->pipeline_paused = true;
 						}
 					}
 					if (firstFrameDeferral)
@@ -993,7 +992,7 @@ void PlayerInstanceAAMP::SetRateInternal(float rate,int overshootcorrection)
 						{
 							retValue = sink->Pause(true, false);
 						}
-						aamp->mSinkPaused = true;
+						aamp->pipeline_paused = true;
 					}
 
 					if(aamp->GetLLDashServiceData()->lowLatencyMode)
@@ -1029,7 +1028,7 @@ void PlayerInstanceAAMP::SetRateInternal(float rate,int overshootcorrection)
 					aamp->mJumpToLiveFromPause = false;
 				}
 				aamp->rate = rate;
-				aamp->mSinkPaused = false;
+				aamp->pipeline_paused = false;
 				aamp->mSeekFromPausedState = false;
 				/* Clear setting playerrate flag */
 				aamp->mSetPlayerRateAfterFirstframe=false;
@@ -1047,14 +1046,14 @@ void PlayerInstanceAAMP::SetRateInternal(float rate,int overshootcorrection)
 				// Do not update state if fragments caching is ongoing and pipeline not paused,
 				// target state will be updated once caching completed.
 				// Likewise leave the state to NotifyFirstVideoFrameDisplayed() if a seek while paused is still prerolling.
-				const float notifyRate = firstFrameDeferral ? deferredNotifyRate : (aamp->mSinkPaused.load() ? 0 : aamp->rate);
+				const float notifyRate = firstFrameDeferral ? deferredNotifyRate : (aamp->pipeline_paused ? 0 : aamp->rate);
 				if (firstFrameDeferral)
 				{
 					// Only the player state transition is deferred; subtitle pause/resume must still follow the request
 					aamp->ApplySpeedChangeEffects(notifyRate);
 				}
 				aamp->NotifySpeedChanged(notifyRate,
-										 !firstFrameDeferral && (!aamp->IsFragmentCachingRequired() || aamp->mSinkPaused.load()));
+										 !firstFrameDeferral && (!aamp->IsFragmentCachingRequired() || aamp->pipeline_paused));
 			}
 		}
 		else
@@ -1102,7 +1101,7 @@ void PlayerInstanceAAMP::PauseAtInternal(double position)
 
 		if (position >= 0)
 		{
-			if (!aamp->mSinkPaused.load())
+			if (!aamp->pipeline_paused)
 			{
 				aamp->StartPausePositionMonitoring(static_cast<long long>(position * 1000));
 			}
@@ -1156,12 +1155,12 @@ static gboolean SeekAfterPrepared(gpointer ptr)
 		}
 	}
 
-	if ((aamp->mbPlayEnabled) && aamp->mSinkPaused.load())
+	if ((aamp->mbPlayEnabled) && aamp->pipeline_paused)
 	{
 		// resume downloads and clear paused flag for foreground instance. state change will be done
 		// on streamSink configuration.
 		AAMPLOG_WARN("paused state, so resume downloads");
-		aamp->mSinkPaused = false;
+		aamp->pipeline_paused = false;
 		aamp->ResumeDownloads();
 		sentSpeedChangedEv = true;
 	}
@@ -1348,10 +1347,10 @@ void PlayerInstanceAAMP::SeekInternal(double secondsRelativeToTuneTime, bool kee
 			}
 
 			bool seekWhilePause = false;
-			// For autoplay false, mSinkPaused will be true, which denotes a non-playing state
-			// as the GST pipeline is not yet created, avoid setting mSinkPaused to false here
+			// For autoplay false, pipeline_paused will be true, which denotes a non-playing state
+			// as the GST pipeline is not yet created, avoid setting pipeline_paused to false here
 			// which might mess up future SetRate call for BG->FG
-			if (aamp->mbPlayEnabled && aamp->mSinkPaused.load())
+			if (aamp->mbPlayEnabled && aamp->pipeline_paused)
 			{
 
 				if(keepPaused && aamp->mMediaFormat != eMEDIAFORMAT_PROGRESSIVE)
@@ -1365,7 +1364,7 @@ void PlayerInstanceAAMP::SeekInternal(double secondsRelativeToTuneTime, bool kee
 				if (!seekWhilePause)
 				{
 					AAMPLOG_WARN("Clearing paused flag");
-					aamp->mSinkPaused = false;
+					aamp->pipeline_paused = false;
 					sentSpeedChangedEv = true;
 				}
 				// Resume downloads
@@ -1474,10 +1473,10 @@ void PlayerInstanceAAMP::SetSlowMotionPlayRate( float rate )
 
 		if (aamp->mpStreamAbstractionAAMP)
 		{
-			if (aamp->mbPlayEnabled && aamp->mSinkPaused.load())
+			if (aamp->mbPlayEnabled && aamp->pipeline_paused)
 			{
 				//Clear pause state flag & resume download
-				aamp->mSinkPaused = false;
+				aamp->pipeline_paused = false;
 				aamp->ResumeDownloads();
 			}
 
@@ -1549,7 +1548,7 @@ void PlayerInstanceAAMP::SetRateAndSeek(int rate, double secondsRelativeToTuneTi
 			aamp->ReleaseStreamLock();
 			if(rate == 0)
 			{
-				if (!aamp->mSinkPaused.load())
+				if (!aamp->pipeline_paused)
 				{
 					AAMPLOG_WARN("Pausing Playback at Position '%lld'.", aamp->GetPositionMilliseconds());
 					aamp->mpStreamAbstractionAAMP->NotifyPlaybackPaused(true);
@@ -1559,7 +1558,7 @@ void PlayerInstanceAAMP::SetRateAndSeek(int rate, double secondsRelativeToTuneTi
 					{
 						(void)sink->Pause(true, false);
 					}
-					aamp->mSinkPaused = true;
+					aamp->pipeline_paused = true;
 				}
 			}
 		}
@@ -2226,7 +2225,7 @@ int PlayerInstanceAAMP::GetAudioVolume(void)
 int PlayerInstanceAAMP::GetPlaybackRate(void)
 {
 	int ret = 0;
-	if( aamp && !aamp->mSinkPaused.load() )
+	if( aamp && !aamp->pipeline_paused )
 	{
 		ret = aamp->rate;
 	}
