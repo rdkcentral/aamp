@@ -1363,6 +1363,7 @@ TEST_F(PrivAampTests, MonitorProgressBeginningOfTSBDetected)
 }
 
 /**
+<<<<<<< HEAD
  * @brief Regression test: MonitorProgress() must not call PlayFromTsbStart()
  * while the instance is detached.
  *
@@ -1416,6 +1417,8 @@ TEST_F(PrivAampTests, MonitorProgressRewindToBeginningOfTSB_SkipsPlayFromTsbStar
 }
 
 /**
+=======
+>>>>>>> parent of 8bd2fd2d (VPAAMP-1765: Media Progress events missing after post AdBreakComplete on VOD rewind (#2246))
  * @brief Regression test for VPLAY-13206 / PR #1345.
  *
  * When rewinding reaches BoS during VoD ad playback, JSPP relies on the order
