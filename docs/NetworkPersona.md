@@ -19,9 +19,9 @@ be produced directly at session end:
 
 ## How it is emitted
 
-Set `enableNetworkPersonaLogging` to `true` to collect network metrics and log
+`enableNetworkPersonaLogging` (default `true`) collects network metrics and logs
 the persona as a single JSON line when the last active player in the process
-stops. It defaults to `false`; downloads made while it is disabled are not
+stops. Set it to `false` to opt out; downloads made while it is disabled are not
 collected.
 
 ```cpp

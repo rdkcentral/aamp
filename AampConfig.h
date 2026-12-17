@@ -215,7 +215,7 @@ typedef enum
 	eAAMPConfig_EnableChunkInjection,					/**< Config to enable chunk injection for low latency DASH */
 	eAAMPConfig_DisableWebVTT,					/**< Config to disable/exclude WebVTT tracks (default: WebVTT enabled) */
 	eAAMPConfig_EnableProducerReferenceDelay,		/**< Add PRT-derived encoder delay (from CalculateProducerReferenceTimeOffset) to DASH live latency calculation; default false */
-	eAAMPConfig_EnableNetworkPersonaLogging,	/**< Collect network metrics and log the JSON persona on Stop. Default: false */
+	eAAMPConfig_EnableNetworkPersonaLogging,	/**< Collect network metrics and log the JSON persona on Stop. Default: true */
 	eAAMPConfig_BoolMaxValue				/**< Max value of bool config always last element */	
 
 } AAMPConfigSettingBool;

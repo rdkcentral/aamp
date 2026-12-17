@@ -4068,7 +4068,7 @@ bool PrivateInstanceAAMP::GetFile( std::string remoteUrl, AampMediaType mediaTyp
 		AAMPLOG_INFO("aamp url:%d,%d,%d,%f,%s", mediaTypeTelemetry, mediaType, curlInstance, fragmentDurationS, remoteUrl.c_str());
 		CurlCallbackContext context;
 
-		// Trace allocation and write-callback sampling are opt-in.
+		// Trace allocation and write-callback sampling are gated by enableNetworkPersonaLogging (default on).
 		std::unique_ptr<aamptrace::NetTrace> net_owner;
 		if (GETCONFIGVALUE_PRIV(eAAMPConfig_EnableNetworkPersonaLogging))
 		{

@@ -82,16 +82,16 @@ TEST_F(AampConfigTests, configStringToBool)
 	EXPECT_FALSE(ConfigLookup::ConfigStringValueToBool(nullptr));
 }
 
-TEST_F(AampConfigTests, NetworkPersonaLoggingDefaultsOffAndCanBeEnabled)
+TEST_F(AampConfigTests, NetworkPersonaLoggingDefaultsOnAndCanBeDisabled)
 {
-	EXPECT_FALSE(mAampConfig->GetConfigValue(eAAMPConfig_EnableNetworkPersonaLogging));
+	EXPECT_TRUE(mAampConfig->GetConfigValue(eAAMPConfig_EnableNetworkPersonaLogging));
 
 	ConfigLookup lookup;
-	std::string enabled("true");
+	std::string disabled("false");
 	lookup.Process(mAampConfig.get(), AAMP_DEFAULT_SETTING,
-		"enableNetworkPersonaLogging", enabled);
+		"enableNetworkPersonaLogging", disabled);
 
-	EXPECT_TRUE(mAampConfig->GetConfigValue(eAAMPConfig_EnableNetworkPersonaLogging));
+	EXPECT_FALSE(mAampConfig->GetConfigValue(eAAMPConfig_EnableNetworkPersonaLogging));
 }
 
 TEST_F(AampConfigTests, Process)
