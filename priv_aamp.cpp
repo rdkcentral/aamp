@@ -4038,6 +4038,7 @@ void PrivateInstanceAAMP::TuneFail(bool fail)
 	{
 		bool eventAvailStatus = IsEventListenerAvailable(AAMP_EVENT_TUNE_TIME_METRICS);
 		profiler.TuneEnd(mTuneMetrics, mAppName,(mbPlayEnabled?STRFGPLAYER:STRBGPLAYER), mPlayerId, mPlayerPreBuffered, durationSeconds, activeInterfaceWifi, mFailureReason, eventAvailStatus ? &mTuneTimeMetricData : NULL);
+		AAMPLOG_WARN("VPAAMP_1872 LiveLatencyCorrection: %s", mConfig->IsConfigSet(eAAMPConfig_EnableLiveLatencyRateCorrection) ? "enabled" : "disabled");
 		mTuneMetricDataPending.store(eventAvailStatus);
 		// Send the tune time metrics event as the progress event will not fire here.
 		SendTuneMetricsEvent();
@@ -4067,6 +4068,7 @@ void PrivateInstanceAAMP::LogTuneComplete(void)
 	if(mManifestUrl != FAKE_TUNE_URL)
 	{
 		profiler.TuneEnd(mTuneMetrics,mAppName,(mbPlayEnabled?STRFGPLAYER:STRBGPLAYER), mPlayerId, mPlayerPreBuffered, durationSeconds, activeInterfaceWifi, mFailureReason, eventAvailStatus ? &mTuneTimeMetricData : NULL);
+		AAMPLOG_WARN("VPAAMP_1872 LiveLatencyCorrection: %s", mConfig->IsConfigSet(eAAMPConfig_EnableLiveLatencyRateCorrection) ? "enabled" : "disabled");
 		mTuneMetricDataPending.store(eventAvailStatus);
 		// Tune Metrics event will be sent as part of progress event, as this guarantees the event
 		// is sent after state=PLAYING whose timing is critical for upstream components.
