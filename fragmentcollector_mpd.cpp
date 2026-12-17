@@ -11476,7 +11476,6 @@ void StreamAbstractionAAMP_MPD::GetEarlyAvailablePeriods(std::vector<IPeriod*>& 
  */
 AAMPStatusType StreamAbstractionAAMP_MPD::UpdateMPD(bool init)
 {
-	std::lock_guard<std::mutex> lock(mManifestUpdateMutex);
 	AAMPStatusType ret = AAMPStatusType::eAAMPSTATUS_MANIFEST_DOWNLOAD_ERROR;
 
 	if(mIsLiveManifest)
@@ -11497,6 +11496,7 @@ AAMPStatusType StreamAbstractionAAMP_MPD::UpdateMPD(bool init)
 				{
 					mCdaiObject->WaitForAdFulfilmentIdle();
 				}
+				std::lock_guard<std::mutex> manifestLock(mManifestUpdateMutex);
 				// Exclude ABR profile changes while updating the current period.
 				auto lock = LockAbrMediaStreamContext();
 				mManifestDnldRespPtr = std::move(tmpManifestDnldRespPtr);
