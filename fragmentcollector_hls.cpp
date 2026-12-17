@@ -2318,6 +2318,27 @@ int TrackState::GetDefaultDurationBetweenPlaylistUpdates()
 }
 
 /**
+* @brief Realign a VOD HLS playlist held in a growable buffer against a reference playlist
+* @return true if the target buffer was rewritten
+*/
+static bool RealignPlaylistBuffer(AampGrowableBuffer &target, const AampGrowableBuffer &ref)
+{
+	if (!target.GetLen() || !ref.GetLen())
+	{
+		return false;
+	}
+	std::vector<uint8_t> targetData(target.GetPtr(), target.GetPtr() + target.GetLen());
+	const std::vector<uint8_t> refData(ref.GetPtr(), ref.GetPtr() + ref.GetLen());
+	if (!RealignVodPeriodSegments(targetData, refData))
+	{
+		return false;
+	}
+	target.Clear();
+	target.AppendBytes(targetData.data(), targetData.size());
+	return true;
+}
+
+/**
 * @brief Function to Parse/Index playlist after being downloaded.
 */
 void TrackState::ProcessPlaylist(AampGrowableBuffer& newPlaylist, int http_error)
@@ -2335,6 +2356,15 @@ void TrackState::ProcessPlaylist(AampGrowableBuffer& newPlaylist, int http_error
 		// Free previous playlist buffer and load with new one
 		playlist.Free();
 		playlist.Replace( &newPlaylist );
+
+		// A refreshed video playlist (e.g. after an ABR profile switch) is realigned like the one loaded in Init
+		const TrackState *audioTrack = context->trackState[eTRACK_AUDIO];
+		if (eTRACK_VIDEO == type && ISCONFIGSET(eAAMPConfig_HlsVodRealignPeriodSegments)
+			&& audioTrack && audioTrack->enabled
+			&& RealignPlaylistBuffer(playlist, audioTrack->playlist))
+		{
+			AAMPLOG_WARN("Video playlist realigned to audio period durations");
+		}
 
 		AampTime culled{};
 		IndexPlaylist(true, culled);
@@ -3632,6 +3662,22 @@ AAMPStatusType StreamAbstractionAAMP_HLS::Init(TuneType tuneType)
 		{
 			AAMPLOG_ERR("StreamAbstractionAAMP_HLS::Audio Playlist download failed");
 			return eAAMPSTATUS_PLAYLIST_AUDIO_DOWNLOAD_ERROR;
+		}
+
+		if (ISCONFIGSET(eAAMPConfig_HlsVodRealignPeriodSegments) && video && video->enabled && audio->enabled)
+		{
+			// each playlist is checked against the other's original, so one fix cannot feed into the other
+			AampGrowableBuffer originalVideo("original-video-playlist");
+			originalVideo.AppendBytes(video->playlist.GetPtr(), video->playlist.GetLen());
+			if (RealignPlaylistBuffer(video->playlist, audio->playlist))
+			{
+				AAMPLOG_WARN("Video playlist realigned to audio period durations");
+			}
+			// audio is not refreshed on ABR switches, so this is only needed here
+			if (RealignPlaylistBuffer(audio->playlist, originalVideo))
+			{
+				AAMPLOG_WARN("Audio playlist realigned to video period durations");
+			}
 		}
 
 		if (rate != AAMP_NORMAL_PLAY_RATE)

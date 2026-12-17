@@ -773,3 +773,58 @@ TEST_F(IsoBmffProcessorPTMTests, passThroughTests1)
 
 	buffer.Free();
 }
+// Reaches checkForPTSAfterDiscontinuity through the audio scale path: the audio
+// processor must already hold firstPTSAfterDiscontinuity from a previous scale pass.
+TEST_F(IsoBmffProcessorTests, checkForPTSAfterDiscontinuity_VideoAheadReducesAudioSumPTS)
+{
+	// Same timescale for both tracks: threshold is 100 ticks and no rescaling is involved.
+	uint32_t tScale = 1000;
+	Box *box = (Box*)(0xdeadbeef);
+
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, ProcessID3Metadata(_, _, _)).Times(AnyNumber());
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, SendStreamCopy(_, _, _, _, _)).WillRepeatedly(Return(true));
+
+	auto sendInit = [&](IsoBmffProcessor *p, bool discontinuous)
+	{
+		std::vector<uint8_t> buffer;
+		bool ptsError = false;
+		// Parse counts vary with processor state, so the mocks are not call-count constrained.
+		EXPECT_CALL(*g_mockIsoBmffBuffer, isInitSegment()).WillRepeatedly(Return(true));
+		EXPECT_CALL(*g_mockIsoBmffBuffer, getTimeScale(_)).WillRepeatedly(DoAll(SetArgReferee<0>(tScale), Return(true)));
+		p->sendSegment(std::move(buffer), 0, 0, 0.0, discontinuous, true, mProcessorFn, ptsError);
+	};
+
+	auto sendMedia = [&](IsoBmffProcessor *p, double position, uint64_t pts, uint64_t dur)
+	{
+		std::vector<uint8_t> buffer;
+		bool ptsError = false;
+		EXPECT_CALL(*g_mockIsoBmffBuffer, isInitSegment()).WillRepeatedly(Return(false));
+		EXPECT_CALL(*g_mockIsoBmffBuffer, getFirstPTS(_)).WillRepeatedly(DoAll(SetArgReferee<0>(pts), Return(true)));
+		EXPECT_CALL(*g_mockIsoBmffBuffer, getBox(_, TypedEq<size_t&>(0))).WillRepeatedly(DoAll(SetArgReferee<1>(0), Return(box)));
+		EXPECT_CALL(*g_mockIsoBmffBuffer, getSampleDuration(_,_)).WillRepeatedly(SetArgReferee<1>(dur));
+		p->sendSegment(std::move(buffer), position, dur / (double)tScale, 0.0, false, false, mProcessorFn, ptsError);
+	};
+
+	// Pass 1: initial timeline, then a discontinuity scale.
+	// Video must go first: audio's first media blocks until video provides basePTS.
+	sendInit(mIsoBmffProcessor, false);
+	sendMedia(mIsoBmffProcessor, 10.0, 10000, 1000);
+	sendInit(mAudIsoBmffProcessor, false);
+	sendMedia(mAudIsoBmffProcessor, 10.0, 10000, 1000);
+	sendInit(mAudIsoBmffProcessor, true);
+	sendInit(mIsoBmffProcessor, true);
+	sendMedia(mIsoBmffProcessor, 10.0, 10000, 1000);
+	sendMedia(mAudIsoBmffProcessor, 15.0, 15000, 1000);
+
+	// Pass 2: video scales first (video sumPTS = 2000 and firstPTSAfterDiscontinuity = 20000),
+	// then audio arrives at 19000. vpts - apts = 1000 > 100 threshold and <= audio sumPTS,
+	// so audio sumPTS is reduced by 1000.
+	sendInit(mAudIsoBmffProcessor, true);
+	sendInit(mIsoBmffProcessor, true);
+	sendMedia(mIsoBmffProcessor, 20.0, 20000, 1000);
+	const uint64_t videoSumPTS = mIsoBmffProcessor->getSumPTS();
+	sendMedia(mAudIsoBmffProcessor, 19.0, 19000, 1000);
+
+	// Without the adjustment audio would equal videoSumPTS (both start at 2000, +1000 duration).
+	EXPECT_EQ(mAudIsoBmffProcessor->getSumPTS(), videoSumPTS - 1000);
+}

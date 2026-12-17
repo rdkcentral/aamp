@@ -29,6 +29,8 @@
 #include <stddef.h>
 #include <assert.h>
 #include <string>
+#include <cstdint>
+#include <vector>
 
 const char CHAR_CR = '\r'; // 0x0d
 const char CHAR_LF = '\n'; // 0x0a
@@ -324,6 +326,26 @@ public:
 		return ( len == c.len && ptr == c.ptr );
 	}
 };
+
+/**
+ * @brief Realign segments between the periods (#EXT-X-DISCONTINUITY separated) of an HLS VOD playlist.
+ *
+ * The first segment of a period is moved to the end of an earlier period when
+ * all of the following hold (tolerance 100 ms):
+ *   - the period is longer than the same period of the reference playlist by about that segment,
+ *   - an SCTE35 tag follows that segment, before the next one, and
+ *   - an earlier period is shorter than the reference by the same amount.
+ * The SCTE35 tags that followed the moved segment are placed directly after the
+ * period's #EXT-X-DISCONTINUITY.
+ *
+ * Both playlists must be VOD (#EXT-X-ENDLIST) with the same number of periods;
+ * otherwise nothing is changed.
+ *
+ * @param[in,out] targetPlaylist Playlist to realign; rewritten only if a segment was moved
+ * @param[in]     refPlaylist    Playlist whose period durations are the reference
+ * @return true if targetPlaylist was modified
+ */
+bool RealignVodPeriodSegments(std::vector<uint8_t> &targetPlaylist, const std::vector<uint8_t> &refPlaylist);
 
 #endif // __LSTRING_H__
 
