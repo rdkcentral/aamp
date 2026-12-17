@@ -102,24 +102,10 @@ TEST_F(AampEventManagerTest, CallSendEventAsyncTest1)
     eventData = std::make_shared<AAMPEventObject>(AAMP_EVENT_TUNED, session_id);
     handler->CallSendEventASync(eventData);
 }
-TEST_F(AampEventManagerTest, CallSendEventAsyncTest2)
-{
-    AAMPEventPtr eventData;
-    eventData = std::make_shared<AAMPEventObject>(AAMP_EVENT_TUNED, session_id);
-    handler->SetPlayerState(eSTATE_RELEASED);
-    handler->CallSendEventASync(eventData);
-}
 TEST_F(AampEventManagerTest, CallSendEventsyncTest1)
 {
     AAMPEventPtr eventData;
     eventData = std::make_shared<AAMPEventObject>(AAMP_EVENT_TUNED, session_id);
-    handler->CallSendEventSync(eventData);
-}
-TEST_F(AampEventManagerTest, CallSendEventsyncTest2)
-{
-    AAMPEventPtr eventData;
-    eventData = std::make_shared<AAMPEventObject>(AAMP_EVENT_TUNED, session_id);
-    handler->SetPlayerState(eSTATE_RELEASED);
     handler->CallSendEventSync(eventData);
 }
 
@@ -163,47 +149,35 @@ TEST_F(AampEventManagerTest, SetAsyncTuneStateTest2)
 	// Act: call the SetAsyncTuneState function
 	handler->SetAsyncTuneState(false);
 }
-TEST_F(AampEventManagerTest, SetPlayerStateTest)
-{
-	//Arrange: varible declaration
-	for(int i= eSTATE_IDLE ; i<= eSTATE_BLOCKED ;i++)
-	{
-	//Act: call the SetPlayerState function
-	handler->SetPlayerState(AAMPPlayerState(i));
-	// Assert:check for the equality
-	EXPECT_EQ(i,i);
-	}
-}
-
-TEST_F(AampEventManagerTest,AddListenerForAllEventsTest1)
+TEST_F(AampEventManagerTest,AddRawListenerForAllEventsTest1)
 {
 	//Arrange:declare the variable with size
-	handler->AddListenerForAllEvents(eventListener.get());
+	handler->AddEventListener(AAMP_EVENT_ALL_EVENTS, eventListener.get());
 }
-TEST_F(AampEventManagerTest,AddListenerForAllEventsTest2)
+TEST_F(AampEventManagerTest,AddRawListenerForAllEventsTest2)
 {
-	handler->AddListenerForAllEvents(&abstractlistener);
+	handler->AddEventListener(AAMP_EVENT_ALL_EVENTS, &abstractlistener);
 }
 TEST_F(AampEventManagerTest,AddEventListenerTest)
 {
 	handler->AddEventListener(AAMP_EVENT_ALL_EVENTS,eventListener);
 }
 
-TEST_F(AampEventManagerTest, RemoveListenerForAllEventsTest1)
+TEST_F(AampEventManagerTest, RemoveRawListenerForAllEventsTest1)
 {
 	//Act: call the removeEventlistener function
     eventListener = nullptr;
-	handler->RemoveListenerForAllEvents(eventListener.get());
+	handler->RemoveEventListener(AAMP_EVENT_ALL_EVENTS, eventListener.get());
 }
-TEST_F(AampEventManagerTest, RemoveListenerForAllEventsTest2)
+TEST_F(AampEventManagerTest, RemoveRawListenerForAllEventsTest2)
 { 
-	handler->RemoveListenerForAllEvents(&abstractlistener);
+	handler->RemoveEventListener(AAMP_EVENT_ALL_EVENTS, &abstractlistener);
 }
 TEST_F(AampEventManagerTest,FlushPendingEventsTest)
 {
 
     //Arrange:declare the variable with size
-    handler->AddListenerForAllEvents(eventListener.get());
+    handler->AddEventListener(AAMP_EVENT_ALL_EVENTS, eventListener.get());
 
     for(int i= AAMP_EVENT_ALL_EVENTS ; i< AAMP_MAX_NUM_EVENTS ;i++)
     {
@@ -236,14 +210,13 @@ TEST_F(AampEventManagerTest, SendEventTest_1)
 TEST_F(AampEventManagerTest, SendEventTest_2)
 {
     AAMPEventPtr evntPtr= std::make_shared<AAMPEventObject>(AAMP_EVENT_EOS, session_id);
-    handler->SetPlayerState(eSTATE_PLAYING);
     handler->SendEvent(evntPtr,(AAMPEventMode)4);
 }
 
-TEST_F(AampEventManagerTest, RemoveListenerForAllEventsTest_1)
+TEST_F(AampEventManagerTest, RemoveRawListenerForAllEventsTest_1)
 {
     //Act: call the removeEventlistener function
-    handler->RemoveListenerForAllEvents(eventListener.get());
+    handler->RemoveEventListener(AAMP_EVENT_ALL_EVENTS, eventListener.get());
 
     for(int i= AAMP_EVENT_ALL_EVENTS ; i< AAMP_MAX_NUM_EVENTS ;i++)
     {
@@ -262,4 +235,50 @@ TEST_F(AampEventManagerTest, IsSpecificEventListenerAvailableTest_1)
     // Assert:check for the bool value
     EXPECT_FALSE(val);
     }
+}
+
+class RecordingEventListener : public EventListener
+{
+public:
+    RecordingEventListener(int id, std::vector<int> &log) : mId(id), mLog(log) {}
+    void SendEvent(const AAMPEventPtr &event) override { mLog.push_back(mId); }
+private:
+    int mId;
+    std::vector<int> &mLog;
+};
+
+TEST_F(AampEventManagerTest, SendEventSyncDispatchOrderAndRemoval)
+{
+    std::vector<int> log;
+    RecordingEventListener all1(1, log), all2(2, log), specific3(3, log), other4(4, log);
+    auto specific5 = std::make_shared<RecordingEventListener>(5, log);
+
+    handler->AddEventListener(AAMP_EVENT_ALL_EVENTS, &all1);
+    handler->AddEventListener(AAMP_EVENT_EOS, &specific3);
+    handler->AddEventListener(AAMP_EVENT_ALL_EVENTS, &all2);
+    handler->AddEventListener(AAMP_EVENT_EOS, specific5);
+    handler->AddEventListener(AAMP_EVENT_TUNED, &other4);
+    EXPECT_TRUE(handler->IsSpecificEventListenerAvailable(AAMP_EVENT_EOS));
+    EXPECT_FALSE(handler->IsSpecificEventListenerAvailable(AAMP_EVENT_PROGRESS));
+    EXPECT_TRUE(handler->IsEventListenerAvailable(AAMP_EVENT_PROGRESS));
+
+    AAMPEventPtr eos = std::make_shared<AAMPEventObject>(AAMP_EVENT_EOS, session_id);
+    handler->CallSendEventSync(eos);
+    // "all events" listeners first, then type-specific, each in registration order
+    EXPECT_EQ(log, (std::vector<int>{1, 2, 3, 5}));
+
+    // Removal only affects the given event type and removes one registration
+    log.clear();
+    handler->AddEventListener(AAMP_EVENT_EOS, &specific3);
+    handler->RemoveEventListener(AAMP_EVENT_ALL_EVENTS, &specific3);
+    handler->RemoveEventListener(AAMP_EVENT_EOS, &specific3);
+    handler->RemoveEventListener(AAMP_EVENT_EOS, specific5);
+    handler->RemoveEventListener(AAMP_EVENT_ALL_EVENTS, &all1);
+    handler->CallSendEventSync(eos);
+    EXPECT_EQ(log, (std::vector<int>{2, 3}));
+
+    handler->RemoveEventListener(AAMP_EVENT_ALL_EVENTS, &all2);
+    handler->RemoveEventListener(AAMP_EVENT_EOS, &specific3);
+    handler->RemoveEventListener(AAMP_EVENT_TUNED, &other4);
+    EXPECT_FALSE(handler->IsEventListenerAvailable(AAMP_EVENT_EOS));
 }

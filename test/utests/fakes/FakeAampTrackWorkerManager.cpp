@@ -160,14 +160,4 @@ namespace aamp
 	void AampTrackWorkerManager::ResetWorker(AampMediaType mediaType)
 	{
 	}
-
-	/**
-	 * @brief Gets the count of workers.
-	 *
-	 * @return The number of workers.
-	 */
-	size_t AampTrackWorkerManager::GetWorkerCount()
-	{
-		return 0;
-	}
 } // namespace aamp
