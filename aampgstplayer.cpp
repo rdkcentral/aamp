@@ -842,12 +842,15 @@ void AAMPGstPlayer::EndOfStreamReached(AampMediaType type)
  */
 void AAMPGstPlayer::Stop(bool keepLastFrame)
 {
+	AAMPLOG_INFO("vk:: player stop begin gst_player=%p player=%p interface=%p keep_last_frame=%d",
+		static_cast<void *>(this), static_cast<void *>(aamp), static_cast<void *>(playerInstance), keepLastFrame);
 	AAMPLOG_MIL("entering AAMPGstPlayer_Stop keepLastFrame %d", keepLastFrame);
 	StopMonitorAvTimer();
 	playerInstance->Stop(keepLastFrame);
 
 	aamp->seiTimecode.assign("");
 	AAMPLOG_MIL("exiting AAMPGstPlayer_Stop");
+	AAMPLOG_INFO("vk:: player stop end gst_player=%p player=%p", static_cast<void *>(this), static_cast<void *>(aamp));
 }
 
 

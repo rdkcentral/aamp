@@ -49,6 +49,8 @@ void AampGrowableBuffer::Free( void )
 {
 	if( ptr )
 	{
+		AAMPLOG_INFO("vk:: AAMP free begin buffer=%p data=%p len=%zu capacity=%zu",
+			static_cast<void *>(this), ptr, len, avail);
 		NETMEMORY_MINUS();
         if( gbEnableLogging )
         {
@@ -56,6 +58,7 @@ void AampGrowableBuffer::Free( void )
         }
 		g_free(ptr);
 		ptr = NULL;
+		AAMPLOG_INFO("vk:: AAMP free end buffer=%p", static_cast<void *>(this));
 	}
 	len = 0;
 	avail = 0;
@@ -79,6 +82,11 @@ void AampGrowableBuffer::ReserveBytes( size_t numBytes )
 void AampGrowableBuffer::AppendBytes( const void *srcPtr, size_t srcLen )
 {
 	size_t required = len + srcLen;
+	if (required < len || len > avail || (!srcPtr && srcLen != 0))
+	{
+		AAMPLOG_WARN("vk:: append invalid input buffer=%p data=%p len=%zu capacity=%zu source=%p source_len=%zu required=%zu; existing append continues",
+			static_cast<void *>(this), ptr, len, avail, srcPtr, srcLen, required);
+	}
 	if( avail < required )
 	{ // more memory needed - grow
 		size_t numBytes = avail*2; // first try doubling size of existing reserved memory
@@ -86,7 +94,16 @@ void AampGrowableBuffer::AppendBytes( const void *srcPtr, size_t srcLen )
 		{ // if still not enough, reallocate based on required
 			numBytes = required*2;
 		}
+		if (numBytes < required)
+		{
+			AAMPLOG_WARN("vk:: realloc requested size overflow buffer=%p required=%zu requested=%zu; existing realloc continues",
+				static_cast<void *>(this), required, numBytes);
+		}
+		AAMPLOG_INFO("vk:: realloc begin buffer=%p data=%p len=%zu capacity=%zu requested=%zu",
+			static_cast<void *>(this), ptr, len, avail, numBytes);
 		gpointer mem = g_realloc(ptr, numBytes );
+		AAMPLOG_INFO("vk:: realloc end buffer=%p new_data=%p requested=%zu",
+			static_cast<void *>(this), mem, numBytes);
 		if( mem )
 		{
 			if( !ptr )
@@ -107,6 +124,11 @@ void AampGrowableBuffer::AppendBytes( const void *srcPtr, size_t srcLen )
 	}
 	if( ptr )
 	{
+		if (len > avail || srcLen > avail - len || required > avail)
+		{
+			AAMPLOG_WARN("vk:: append write exceeds capacity buffer=%p data=%p len=%zu capacity=%zu source_len=%zu required=%zu; existing memcpy continues",
+				static_cast<void *>(this), ptr, len, avail, srcLen, required);
+		}
 		memcpy( len + (char *)ptr, srcPtr, srcLen);
 		len = required;
 	}
@@ -189,6 +211,8 @@ void AampGrowableBuffer::Replace( AampGrowableBuffer *src )
  */
 void AampGrowableBuffer::Transfer( void )
 {
+	AAMPLOG_INFO("vk:: AAMP detach buffer=%p data=%p len=%zu capacity=%zu; no free",
+		static_cast<void *>(this), ptr, len, avail);
 	assert( ptr );
 	if( ptr )
 	{

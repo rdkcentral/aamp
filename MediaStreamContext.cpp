@@ -33,6 +33,11 @@
 void MediaStreamContext::InjectFragmentInternal(CachedFragment* cachedFragment, bool &fragmentDiscarded,bool isDiscontinuity)
 {
 	assert(!aamp->GetLLDashChunkMode());
+	AAMPLOG_INFO("vk:: inject begin player=%p track=%d cached=%p data=%p len=%zu capacity=%zu processor=%p init=%d discontinuity=%d position=%f duration=%f",
+		static_cast<void *>(aamp), static_cast<int>(type), static_cast<void *>(cachedFragment),
+		static_cast<void *>(cachedFragment->fragment.GetPtr()), cachedFragment->fragment.GetLen(),
+		cachedFragment->fragment.GetAvail(), static_cast<void *>(playContext.get()),
+		cachedFragment->initFragment, isDiscontinuity, cachedFragment->position, cachedFragment->duration);
 
 	if(playContext)
 	{
@@ -50,6 +55,9 @@ void MediaStreamContext::InjectFragmentInternal(CachedFragment* cachedFragment, 
 		cachedFragment->position, cachedFragment->position, cachedFragment->duration, cachedFragment->PTSOffsetSec, cachedFragment->initFragment, cachedFragment->discontinuity);
 	}
 
+	AAMPLOG_INFO("vk:: inject end player=%p track=%d cached=%p remaining_data=%p remaining_len=%zu",
+		static_cast<void *>(aamp), static_cast<int>(type), static_cast<void *>(cachedFragment),
+		static_cast<void *>(cachedFragment->fragment.GetPtr()), cachedFragment->fragment.GetLen());
 	fragmentDiscarded = false;
 } // InjectFragmentInternal
 
@@ -142,7 +150,14 @@ bool MediaStreamContext::CacheFragment(std::string fragmentUrl, unsigned int cur
 			}
 			if (ret)
 			{
+				AAMPLOG_INFO("vk:: downloaded fragment copy begin player=%p track=%d init=%d source=%p len=%zu capacity=%zu cached=%p",
+					static_cast<void *>(aamp), static_cast<int>(type), initSegment,
+					static_cast<void *>(mTempFragment->GetPtr()), mTempFragment->GetLen(),
+					mTempFragment->GetAvail(), static_cast<void *>(cachedFragment));
 				cachedFragment->fragment = *mTempFragment;
+				AAMPLOG_INFO("vk:: downloaded fragment copy end cached=%p data=%p len=%zu capacity=%zu; freeing download buffer",
+					static_cast<void *>(cachedFragment), static_cast<void *>(cachedFragment->fragment.GetPtr()),
+					cachedFragment->fragment.GetLen(), cachedFragment->fragment.GetAvail());
 				mTempFragment->Free();
 			}
 		}
@@ -442,6 +457,10 @@ bool MediaStreamContext::CacheFragment(std::string fragmentUrl, unsigned int cur
 		else
 		{
 			// Update buffer index after fetch for injection
+			AAMPLOG_INFO("vk:: fragment enqueue player=%p track=%d cached=%p data=%p len=%zu capacity=%zu init=%d position=%f duration=%f",
+				static_cast<void *>(aamp), static_cast<int>(type), static_cast<void *>(cachedFragment),
+				static_cast<void *>(cachedFragment->fragment.GetPtr()), cachedFragment->fragment.GetLen(),
+				cachedFragment->fragment.GetAvail(), initSegment, cachedFragment->position, cachedFragment->duration);
 			UpdateTSAfterFetch(initSegment);
 
 			// With AAMP TSB enabled, the chunk cache is used for any content type (SLD or LLD)

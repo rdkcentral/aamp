@@ -7824,22 +7824,39 @@ bool PrivateInstanceAAMP::SendStreamCopy(AampMediaType mediaType, const void *pt
 void PrivateInstanceAAMP::SendStreamTransfer(AampMediaType mediaType, AampGrowableBuffer* buffer, double fpts, double fdts, double fDuration, double fragmentPTSoffset, bool initFragment, bool discontinuity)
 {
 	StreamSink *sink = AampStreamSinkManager::GetInstance().GetStreamSink(this);
+	AAMPLOG_INFO("vk:: transfer begin player=%p sink=%p type=%d buffer=%p data=%p len=%zu capacity=%zu init=%d discontinuity=%d pts=%f duration=%f",
+		static_cast<void *>(this), static_cast<void *>(sink), static_cast<int>(mediaType),
+		static_cast<void *>(buffer), static_cast<void *>(buffer->GetPtr()),
+		buffer->GetLen(), buffer->GetAvail(), initFragment, discontinuity, fpts, fDuration);
+	if (!buffer->GetPtr() || buffer->GetLen() == 0 || buffer->GetLen() > buffer->GetAvail())
+	{
+		AAMPLOG_WARN("vk:: transfer invalid buffer pointer/length; existing transfer continues");
+	}
 	if (sink)
 	{
 		if( sink->SendTransfer(mediaType, buffer->GetPtr(), buffer->GetLen(), fpts, fdts, fDuration, fragmentPTSoffset, initFragment, discontinuity) )
 		{
+			AAMPLOG_INFO("vk:: transfer ownership handed to sink player=%p type=%d buffer=%p; clearing AAMP pointer without freeing",
+				static_cast<void *>(this), static_cast<int>(mediaType), static_cast<void *>(buffer));
 			buffer->Transfer();
 		}
 		else
 		{ // unable to transfer - free up the buffer we were passed.
+			AAMPLOG_INFO("vk:: transfer rejected by sink player=%p type=%d buffer=%p; AAMP frees allocation",
+				static_cast<void *>(this), static_cast<int>(mediaType), static_cast<void *>(buffer));
 			buffer->Free();
 		}
 		//memset(buffer, 0x00, sizeof(AampGrowableBuffer));
 	}
 	else
 	{
+		AAMPLOG_WARN("vk:: transfer no sink player=%p type=%d buffer=%p; AAMP frees allocation",
+			static_cast<void *>(this), static_cast<int>(mediaType), static_cast<void *>(buffer));
 		buffer->Free();
 	}
+	AAMPLOG_INFO("vk:: transfer end player=%p type=%d buffer=%p remaining_data=%p remaining_len=%zu",
+		static_cast<void *>(this), static_cast<int>(mediaType), static_cast<void *>(buffer),
+		static_cast<void *>(buffer->GetPtr()), buffer->GetLen());
 }
 
 /**

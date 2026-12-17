@@ -394,6 +394,7 @@ void AampStreamSinkManager::DeactivatePlayer(PrivateInstanceAAMP *aamp, bool sto
 
 void AampStreamSinkManager::ActivatePlayer(PrivateInstanceAAMP *aamp)
 {
+	AAMPLOG_INFO("vk:: activate begin manager=%p player=%p", static_cast<void *>(this), static_cast<void *>(aamp));
 	// N.B. GetPositionMs() must be called before locking the StreamSink mutex, to avoid deadlock.
 	// This is because PrivateInstanceAAMP::GetPositionRelativeToSeekMilliseconds() calls
 	// GetStreamSink, which also locks mStreamSinkMutex.
@@ -422,6 +423,9 @@ void AampStreamSinkManager::ActivatePlayer(PrivateInstanceAAMP *aamp)
 	AAMPLOG_INFO("flushPosition:%lf, position:%lf", flushPosition, position);
 
 	std::lock_guard<std::mutex> lock(mStreamSinkMutex);
+	AAMPLOG_INFO("vk:: activate locked manager=%p player=%p pipeline_mode=%d active_players=%zu gst_player=%p",
+		static_cast<void *>(this), static_cast<void *>(aamp), static_cast<int>(mPipelineMode),
+		mActiveGstPlayersMap.size(), static_cast<void *>(mGstPlayer));
 	
 	switch(mPipelineMode)
 	{
@@ -480,6 +484,8 @@ void AampStreamSinkManager::ActivatePlayer(PrivateInstanceAAMP *aamp)
 
 void AampStreamSinkManager::SetActive(PrivateInstanceAAMP *aamp, double position)
 {
+	AAMPLOG_INFO("vk:: set active begin manager=%p player=%p gst_player=%p position=%f",
+		static_cast<void *>(this), static_cast<void *>(aamp), static_cast<void *>(mGstPlayer), position);
 	AAMPLOG_INFO("AampStreamSinkManager(%p) Setting PLAYER[%d] active, position(%f)", this, aamp->mPlayerId, position);
 
 	mGstPlayer->ChangeAamp(aamp, mInactiveGstPlayersMap[aamp]->GetID3MetadataHandler());
@@ -491,6 +497,7 @@ void AampStreamSinkManager::SetActive(PrivateInstanceAAMP *aamp, double position
 	{
 		mGstPlayer->ResetFirstFrame();
 	}
+	AAMPLOG_INFO("vk:: set active end manager=%p player=%p", static_cast<void *>(this), static_cast<void *>(aamp));
 }
 
 /**

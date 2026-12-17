@@ -1479,6 +1479,8 @@ void InterfacePlayerRDK::TearDownStream(int type)
 void InterfacePlayerRDK::Stop(bool keepLastFrame)
 {
 	std::lock_guard<std::mutex> lock(mMutex);
+	MW_LOG_INFO("vk:: pipeline stop begin interface=%p keep_last_frame=%d",
+		static_cast<void *>(this), keepLastFrame);
 	/*  make the execution of this function more deterministic and
 	 *  reduce scope for potential pipeline lockups*/
 
@@ -1529,7 +1531,10 @@ void InterfacePlayerRDK::Stop(bool keepLastFrame)
 		}
 
 		interfacePlayerPriv->gstPrivateContext->buffering_in_progress = false;   /* stopping pipeline, don't want to change state if GST_MESSAGE_ASYNC_DONE message comes in */
+		MW_LOG_INFO("vk:: pipeline state NULL begin interface=%p pipeline=%p",
+			static_cast<void *>(this), static_cast<void *>(interfacePlayerPriv->gstPrivateContext->pipeline));
 		SetStateWithWarnings(interfacePlayerPriv->gstPrivateContext->pipeline, GST_STATE_NULL);
+		MW_LOG_INFO("vk:: pipeline state NULL end interface=%p", static_cast<void *>(this));
 		MW_LOG_MIL(" InterfacePlayerRDK: Pipeline state set to null");
 	}
 	if(PlayerExternalsInterface::IsPlayerExternalsInterfaceInstanceActive())
@@ -1541,7 +1546,10 @@ void InterfacePlayerRDK::Stop(bool keepLastFrame)
 	{
 		TearDownStream((int(i)));
 	}
+	MW_LOG_INFO("vk:: pipeline destroy begin interface=%p pipeline=%p",
+		static_cast<void *>(this), static_cast<void *>(interfacePlayerPriv->gstPrivateContext->pipeline));
 	DestroyPipeline();
+	MW_LOG_INFO("vk:: pipeline destroy end interface=%p", static_cast<void *>(this));
 	interfacePlayerPriv->gstPrivateContext->rate = GST_NORMAL_PLAY_RATE;
 	interfacePlayerPriv->gstPrivateContext->lastKnownPTS = 0;
 	interfacePlayerPriv->gstPrivateContext->segmentStart = 0;
@@ -1552,6 +1560,7 @@ void InterfacePlayerRDK::Stop(bool keepLastFrame)
 	interfacePlayerPriv->gstPrivateContext->videoMuted = false;
 	interfacePlayerPriv->gstPrivateContext->subtitleMuted = false;
 	interfacePlayerPriv->gstPrivateContext->audioVolume = 1.0;
+	MW_LOG_INFO("vk:: pipeline stop end interface=%p", static_cast<void *>(this));
 }
 
 
@@ -3249,6 +3258,8 @@ void InterfacePlayerRDK::SetPlayerName(std::string name)
  */
 bool InterfacePlayerRDK::SendHelper(int type, const void *ptr, size_t len, double fpts, double fdts, double fDuration, double fragmentPTSoffset, bool copy, bool initFragment, bool &discontinuity, bool &notifyFirstBufferProcessed, bool &sendNewSegmentEvent, bool &resetTrickUTC, bool &firstBufferPushed)
 {
+	MW_LOG_INFO("vk:: gst send begin interface=%p type=%d data=%p len=%zu copy=%d init=%d discontinuity=%d pts=%f duration=%f",
+		static_cast<void *>(this), type, ptr, len, copy, initFragment, discontinuity, fpts, fDuration);
 	GstMediaType mediaType = static_cast<GstMediaType>(type);
 	GstClockTime pts = (GstClockTime)(fpts * GST_SECOND);
 	GstClockTime dts = (GstClockTime)(fdts * GST_SECOND);
@@ -3271,6 +3282,10 @@ bool InterfacePlayerRDK::SendHelper(int type, const void *ptr, size_t len, doubl
 	// Make sure source element is present before data is injected
 	// If format is FORMAT_INVALID, we don't know what we are doing here
 	pthread_mutex_lock(&stream->sourceLock);
+	MW_LOG_INFO("vk:: gst send source interface=%p type=%d source=%p configured=%d format=%d paused=%d first=%d use_mp4_demux=%d",
+		static_cast<void *>(this), type, static_cast<void *>(stream->source),
+		stream->sourceConfigured, static_cast<int>(stream->format), mPauseInjector,
+		isFirstBuffer, m_gstConfigParam->useMp4Demux);
 
 	if (!stream->sourceConfigured && stream->format != GST_FORMAT_INVALID)
 	{
@@ -3278,6 +3293,8 @@ bool InterfacePlayerRDK::SendHelper(int type, const void *ptr, size_t len, doubl
 
 		if (mPauseInjector || !status)
 		{
+			MW_LOG_WARN("vk:: gst send rejected before wrapping interface=%p type=%d data=%p setup_ok=%d paused=%d",
+				static_cast<void *>(this), type, ptr, status, mPauseInjector);
 			pthread_mutex_unlock(&stream->sourceLock);
 			return false;
 		}
@@ -3330,7 +3347,16 @@ bool InterfacePlayerRDK::SendHelper(int type, const void *ptr, size_t len, doubl
 			if (buffer)
 			{
 				GstMapInfo map;
-				gst_buffer_map(buffer, &map, GST_MAP_WRITE);
+				const bool mapped = gst_buffer_map(buffer, &map, GST_MAP_WRITE);
+				if (!mapped)
+				{
+					MW_LOG_ERR("vk:: gst copy map failed type=%d data=%p len=%zu; existing memcpy continues", type, ptr, len);
+				}
+				else if (len > map.size)
+				{
+					MW_LOG_ERR("vk:: gst copy exceeds mapped size type=%d data=%p len=%zu mapped_size=%zu; existing memcpy continues",
+						type, ptr, len, map.size);
+				}
 				memcpy(map.data, ptr, len);
 				gst_buffer_unmap(buffer, &map);
 				GST_BUFFER_PTS(buffer) = pts;
@@ -3350,6 +3376,8 @@ bool InterfacePlayerRDK::SendHelper(int type, const void *ptr, size_t len, doubl
 		else
 		{ // transfer
 			buffer = gst_buffer_new_wrapped((gpointer)ptr,(gsize)len);
+			MW_LOG_INFO("vk:: gst wrap interface=%p type=%d data=%p len=%zu gst_buffer=%p",
+				static_cast<void *>(this), type, ptr, len, static_cast<void *>(buffer));
 
 			if (buffer)
 			{
@@ -3385,8 +3413,12 @@ bool InterfacePlayerRDK::SendHelper(int type, const void *ptr, size_t len, doubl
 					mp4Demux = new Mp4Demux();
 					m_mp4Demux[mediaType] = mp4Demux;
 				}
+				MW_LOG_INFO("vk:: alternate mp4 demux parse begin interface=%p type=%d data=%p len=%zu",
+					static_cast<void *>(this), type, ptr, len);
 				mp4Demux->Parse(ptr,len);
 				int count = mp4Demux->count();
+				MW_LOG_INFO("vk:: alternate mp4 demux interface=%p type=%d data=%p len=%zu samples=%d",
+					static_cast<void *>(this), type, ptr, len, count);
 				if( count>0 )
 				{ // media segment
 					for( int i=0; i<count; i++ )
@@ -3422,12 +3454,19 @@ bool InterfacePlayerRDK::SendHelper(int type, const void *ptr, size_t len, doubl
 				}
 				if( !copy )
 				{
+					MW_LOG_INFO("vk:: alternate mp4 demux frees wrapped data interface=%p type=%d data=%p gst_buffer=%p",
+						static_cast<void *>(this), type, ptr, static_cast<void *>(buffer));
 					g_free((gpointer)ptr);
 				}
 			}
 			else
 			{
+				MW_LOG_INFO("vk:: gst push begin interface=%p type=%d source=%p data=%p len=%zu gst_buffer=%p init=%d",
+					static_cast<void *>(this), type, static_cast<void *>(stream->source),
+					ptr, len, static_cast<void *>(buffer), initFragment);
 				GstFlowReturn ret = gst_app_src_push_buffer(GST_APP_SRC(stream->source), buffer);
+				MW_LOG_INFO("vk:: gst push end interface=%p type=%d flow=%d(%s); appsrc owns passed GstBuffer even on flow error",
+					static_cast<void *>(this), type, static_cast<int>(ret), gst_flow_get_name(ret));
 				
 				if (ret != GST_FLOW_OK)
 				{
@@ -3480,18 +3519,22 @@ bool InterfacePlayerRDK::SendHelper(int type, const void *ptr, size_t len, doubl
 	{
 		interfacePlayerPriv->gstPrivateContext->numberOfVideoBuffersSent++;
 	}
+	MW_LOG_INFO("vk:: gst send end interface=%p type=%d transfer_result=%d",
+		static_cast<void *>(this), type, bPushBuffer);
 	return bPushBuffer;
 }
 
 void InterfacePlayerRDK::PauseInjector()
 {
 	std::unique_lock<std::mutex> lock(mSourceSetupMutex);
+	MW_LOG_INFO("vk:: injector pause interface=%p", static_cast<void *>(this));
 	mPauseInjector = true;
 }
 
 void InterfacePlayerRDK::ResumeInjector()
 {
 	std::unique_lock<std::mutex> lock(mSourceSetupMutex);
+	MW_LOG_INFO("vk:: injector resume interface=%p", static_cast<void *>(this));
 	mPauseInjector = false;
 	mSourceSetupCV.notify_all();
 }
