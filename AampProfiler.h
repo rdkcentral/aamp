@@ -434,6 +434,16 @@ public:
 	void ProfilePerformed(ProfilerBucketType type);
 
 	/**
+	 * @fn ProfilePerformed
+	 * @brief Mark a bucket performed at a previously captured time
+	 *
+	 * @param[in] type - Bucket type
+	 * @param[in] steadyTsMs - Steady-clock time (ms) of the event
+	 * @return void
+	 */
+	void ProfilePerformed(ProfilerBucketType type, long long steadyTsMs);
+
+	/**
 	 * @fn SetTuneFailCode
 	 *
 	 * @param[in] tuneFailCode - tune Fail Code

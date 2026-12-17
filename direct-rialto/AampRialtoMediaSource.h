@@ -39,6 +39,7 @@
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -476,15 +477,17 @@ public:
 	virtual int64_t firstPtsMs() const;
 
 	/**
-	 * @brief Returns whether any sample was accepted by the pipeline since
-	 *        the previous call, and clears the flag.
+	 * @brief Register a callback invoked on every successful addSegment(),
+	 *        before the batch's haveData() is sent.
 	 *
-	 * Set when addSegment() returns OK.  Injection runs synchronously
-	 * inside processDataFragment(), so callers consume the flag right
-	 * after each fragment.  A fragment that is empty, fails to attach or
-	 * is aborted mid-batch leaves the flag unset.
+	 * The callback receives the steady-clock time (ms) captured right after
+	 * addSegment() returned OK.  It runs on the injecting thread, so it must
+	 * be cheap and must be set before injection starts.
 	 */
-	virtual bool consumeSampleAccepted();
+	void setSampleAcceptedCallback(std::function<void(long long)> cb)
+	{
+		m_sampleAcceptedCb = std::move(cb);
+	}
 
 	/**
 	 * @brief Signal end-of-stream for this source.
@@ -592,8 +595,8 @@ protected:
 	/// kFirstPtsNotSet = not set.
 	std::atomic<int64_t> m_firstPtsMs{kFirstPtsNotSet};
 
-	/// Set when addSegment() returns OK; cleared by consumeSampleAccepted().
-	std::atomic<bool> m_sampleAccepted{false};
+	/// Invoked with a steady-clock ms timestamp when addSegment() returns OK.
+	std::function<void(long long)> m_sampleAcceptedCb;
 
 private:
 	// -----------------------------------------------------------------

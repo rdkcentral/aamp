@@ -75,7 +75,7 @@ public:
 	void NotifyFirstBufferProcessed(const std::string &videoRectangle) override;
 	void NotifyFirstVideoFrameDisplayed() override;
 	void LogFirstFrame() override;
-	void LogFirstBuffer() override;
+	void LogFirstBuffer(long long steadyTsMs) override;
 	void LogTuneComplete() override;
 	void NotifyEOSReached() override;
 	void MonitorProgress(bool sync, bool beginningOfStream) override;

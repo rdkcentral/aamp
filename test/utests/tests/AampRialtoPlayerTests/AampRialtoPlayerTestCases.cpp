@@ -789,8 +789,8 @@ TEST_F(AampRialtoPlayerTest, SendSample_AudioCodecOnVideoSlot_ReachesAudioSource
 }
 
 /**
- * @test The sample path reports the first-buffer notification only when the
- *       source accepted a sample, and only once per tune.
+ * @test The first accepted sample reports the first-buffer notification with
+ *       the accept timestamp, and only once per tune.
  */
 TEST_F(AampRialtoPlayerTest, SendSample_FirstAcceptedSample_LogsFirstBufferOnce)
 {
@@ -798,13 +798,13 @@ TEST_F(AampRialtoPlayerTest, SendSample_FirstAcceptedSample_LogsFirstBufferOnce)
 	auto *audioSource = m_mockSources[eMEDIATYPE_AUDIO];
 	ASSERT_NE(audioSource, nullptr);
 
-	EXPECT_CALL(*audioSource, injectSingleSample(_, _, _)).WillRepeatedly(Return(true));
-	EXPECT_CALL(*audioSource, consumeSampleAccepted())
-		.WillOnce(Return(false))
-		.WillRepeatedly(Return(true));
-	EXPECT_CALL(m_mockNotifiable, LogFirstBuffer()).Times(1);
+	EXPECT_CALL(*audioSource, injectSingleSample(_, _, _))
+		.WillRepeatedly([audioSource](auto &, auto &&, bool) {
+			audioSource->fireSampleAccepted(1234);
+			return true;
+		});
+	EXPECT_CALL(m_mockNotifiable, LogFirstBuffer(1234)).Times(1);
 
-	EXPECT_TRUE(m_player->SendSample(eMEDIATYPE_VIDEO, MakeSample()));
 	EXPECT_TRUE(m_player->SendSample(eMEDIATYPE_VIDEO, MakeSample()));
 	EXPECT_TRUE(m_player->SendSample(eMEDIATYPE_VIDEO, MakeSample()));
 }
@@ -6972,9 +6972,7 @@ TEST_F(AampRialtoPlayerTest,
 	EXPECT_CALL(*m_mockSources[eMEDIATYPE_AUDIO],
 		processDataFragment(_, _, _, _, _, _))
 		.WillOnce(Return(true));
-	EXPECT_CALL(*m_mockSources[eMEDIATYPE_AUDIO], consumeSampleAccepted())
-		.WillOnce(Return(false));
-	EXPECT_CALL(m_mockNotifiable, LogFirstBuffer()).Times(0);
+	EXPECT_CALL(m_mockNotifiable, LogFirstBuffer(_)).Times(0);
 
 	std::vector<uint8_t> fragment = {0x01, 0x02, 0x03, 0x04};
 	ASSERT_TRUE(m_player->SendCopy(eMEDIATYPE_AUDIO, std::move(fragment),
@@ -6993,12 +6991,11 @@ TEST_F(AampRialtoPlayerTest,
 
 	EXPECT_CALL(*m_mockSources[eMEDIATYPE_AUDIO],
 		processDataFragment(_, _, _, _, _, _))
-		.WillRepeatedly(Return(true));
-	EXPECT_CALL(*m_mockSources[eMEDIATYPE_AUDIO], consumeSampleAccepted())
-		.WillOnce(Return(false))
-		.WillOnce(Return(true))
-		.WillRepeatedly(Return(true));
-	EXPECT_CALL(m_mockNotifiable, LogFirstBuffer()).Times(1);
+		.WillRepeatedly([this](auto &&...) {
+			m_mockSources[eMEDIATYPE_AUDIO]->fireSampleAccepted(777);
+			return true;
+		});
+	EXPECT_CALL(m_mockNotifiable, LogFirstBuffer(777)).Times(1);
 
 	for (int i = 0; i < 3; ++i)
 	{

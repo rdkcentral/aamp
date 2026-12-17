@@ -153,7 +153,7 @@ TEST_F(PrivateInstanceAAMPNotifiableTest,
 			return 1;
 		});
 
-	m_notifiable->LogFirstBuffer();
+	m_notifiable->LogFirstBuffer(1234);
 }
 
 TEST_F(PrivateInstanceAAMPNotifiableTest,

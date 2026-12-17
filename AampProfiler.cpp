@@ -486,6 +486,22 @@ void ProfileEventAAMP::ProfilePerformed(ProfilerBucketType type)
 }
 
 /**
+ *  @brief Method to mark the end of a bucket at a previously captured time
+ */
+void ProfileEventAAMP::ProfilePerformed(ProfilerBucketType type, long long steadyTsMs)
+{
+	AAMPLOG_INFO("ProfilePerformed: ProfilerBucketType: %d ts=%lld", type, steadyTsMs);
+	struct ProfilerBucket *bucket = &buckets[type];
+	if (!bucket->complete && (0 == bucket->tStart))
+	{
+		bucket->tStart = (unsigned int)(steadyTsMs - tuneStartMonotonicBase);
+		bucket->tFinish = bucket->tStart;
+		bucket->profileStarted = true;
+	}
+	bucket->complete = true;
+}
+
+/**
  *  @brief Method to set Failure code and Bucket Type used for microevents
  */
 void ProfileEventAAMP::SetTuneFailCode(int tuneFailCode, ProfilerBucketType failBucketType)
