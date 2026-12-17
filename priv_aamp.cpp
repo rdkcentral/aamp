@@ -8483,6 +8483,7 @@ bool PrivateInstanceAAMP::SubtitlesMuted(long long positionMs)
 	{
 		return true;
 	}
+	// Subtitles are muted while a VOD stitched CDAI ad is playing, as ad periods carry no subtitles
 	CDAIObjectMPD *cdaiMpd = dynamic_cast<CDAIObjectMPD *>(mCdaiObject);
 	PrivateCDAIObjectMPD *cdaiPriv = cdaiMpd ? cdaiMpd->GetPrivateCDAIObjectMPD() : nullptr;
 	if (cdaiPriv && cdaiPriv->mVodManifestStitched)
