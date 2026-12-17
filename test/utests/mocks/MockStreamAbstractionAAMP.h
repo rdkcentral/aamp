@@ -52,6 +52,8 @@ public:
 };
 
 extern MockMediaTrack *g_mockMediaTrack;
+// Value returned by the (non-virtual) MediaTrack::GetBufferStatus() fake; tests that change it must restore BUFFER_STATUS_GREEN
+extern BufferHealthStatus g_fakeMediaTrackBufferStatus;
 
 class MockStreamAbstractionAAMP : public StreamAbstractionAAMP
 {
