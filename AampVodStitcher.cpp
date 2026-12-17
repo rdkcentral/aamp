@@ -383,8 +383,9 @@ static size_t GetTimelineFloorIndex(const std::vector<uint64_t> &samples,
 	size_t idx = 0;
 	for (size_t i = 0; i + 1 < samples.size(); i++)
 	{
-		const AampTime boundary(AampTicks(static_cast<int64_t>(samples[i]) - static_cast<int64_t>(pto),
-		                                  static_cast<uint32_t>(timescale)));
+		AampTicks boundaryTicks(static_cast<int64_t>(samples[i]) - static_cast<int64_t>(pto),
+		                        static_cast<uint32_t>(timescale));
+		const AampTime boundary(boundaryTicks);
 		if (boundary > limit)
 		{
 			break;

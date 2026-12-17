@@ -8486,7 +8486,8 @@ bool PrivateInstanceAAMP::SubtitlesMuted(long long positionMs)
 		{
 			positionMs = GetPositionMilliseconds();
 		}
-		return cdaiPriv->IsVodStitchedAdPosition(AampTime(AampTicks(positionMs, AampTime::milli)));
+		AampTicks positionTicks(positionMs, AampTime::milli);
+		return cdaiPriv->IsVodStitchedAdPosition(AampTime(positionTicks));
 	}
 	return false;
 }

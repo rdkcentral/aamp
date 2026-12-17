@@ -379,7 +379,7 @@ TEST_F(VodStitchedAdEventsTests, Reset_AllFlagsCleared_EventsRefireAfterReset)
 TEST_F(VodStitchedAdEventsTests, IsVodStitchedAdPosition_OnlyInsideAdWindows)
 {
     // Positions are built from whole milliseconds so the edges are exact
-    auto at = [](int64_t ms) { return AampTime(AampTicks(ms, AampTime::milli)); };
+    auto at = [](int64_t ms) { AampTicks ticks(ms, AampTime::milli); return AampTime(ticks); };
 
     EXPECT_FALSE(mCdai->IsVodStitchedAdPosition(at(15000)));
 
