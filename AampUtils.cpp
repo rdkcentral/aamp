@@ -289,11 +289,11 @@ std::string aamp_getHostFromURL(std::string url)
 bool aamp_IsLocalHost ( std::string Hostname )
 {
 	bool isLocalHost = false;
-	if( std::string::npos != Hostname.find("127.0.0.1") || \
-		std::string::npos != Hostname.find("localhost") )
-	{
-		isLocalHost = true;
-	}
+	//if( std::string::npos != Hostname.find("127.0.0.1") || \
+	//	std::string::npos != Hostname.find("localhost") )
+	//{
+	//	isLocalHost = true;
+	//}
 
 	return isLocalHost;
 }
@@ -429,7 +429,7 @@ double ISO8601DateTimeToUTCSeconds(const char *ptr)
 		//Convert input string to time
 		const char *msString = strptime(ptr, "%Y-%m-%dT%H:%M:%S.", &timeObj);
 		timeSeconds = timegm(&timeObj) - offsetFromUTC;
-		
+
 		if( msString && *msString )
 		{ // at least one character following decimal point
 			double ms = atof(msString-1); // back up and parse as float
@@ -454,12 +454,12 @@ std::string aamp_PostJsonRPC( std::string id, std::string method, std::string pa
 	inpData->sCustomHeaders["Content-Type:"] = std::vector<std::string> {"application/json"};
 	T1.Initialize(inpData);
 	T1.Download(remoteUrl, respData);
-	
+
 	AAMPLOG_WARN("JSONRPC data: %s", inpData->postData.c_str() );
 	AAMPLOG_WARN("HTTP %d", respData->iHttpRetValue);
 	std::string response = std::string( respData->mDownloadData.begin(), respData->mDownloadData.end());
 	return response;
-	
+
 }
 
 /**
@@ -634,9 +634,9 @@ struct timespec aamp_GetTimespec(int timeInMs)
 	return tspec;
 }
 
-/** 
+/**
  * @enum HarvestConfigType
- * @brief Harvest Configuration type 
+ * @brief Harvest Configuration type
  */
 enum HarvestConfigType
 {
@@ -673,7 +673,7 @@ static inline void createdir(const char *dirpath)
 	{
 		if(mkdir(dirpath, 0777) == -1)
 		{
-			
+
 			AAMPLOG_ERR("Error :  %s",strerror(errno));
 		}
 	}
@@ -694,7 +694,7 @@ int getHarvestConfigForMedia(AampMediaType mediaType)
 	{
 		case eMEDIATYPE_VIDEO:
 			harvestType = eHARVEST_ENABLE_VIDEO;
-			break; 
+			break;
 
 		case eMEDIATYPE_INIT_VIDEO:
 			harvestType = eHARVEST_ENABLE_INIT_VIDEO;
@@ -702,59 +702,59 @@ int getHarvestConfigForMedia(AampMediaType mediaType)
 
 		case eMEDIATYPE_AUDIO:
 			harvestType = eHARVEST_ENABLE_AUDIO;
-			break; 
-		
+			break;
+
 		case eMEDIATYPE_INIT_AUDIO:
 			harvestType = eHARVEST_ENABLE_INIT_AUDIO;
-			break; 
-		
+			break;
+
 		case eMEDIATYPE_SUBTITLE:
 			harvestType = eHARVEST_ENABLE_SUBTITLE;
-			break; 
+			break;
 
 		case eMEDIATYPE_INIT_SUBTITLE:
 			harvestType = eHARVEST_ENABLE_INIT_SUBTITLE;
-			break; 
+			break;
 
 		case eMEDIATYPE_MANIFEST:
 			harvestType = eHARVEST_ENABLE_MANIFEST;
-			break; 
+			break;
 
 		case eMEDIATYPE_LICENCE:
 			harvestType = eHARVEST_ENABLE_LICENCE;
-			break; 
+			break;
 
 		case eMEDIATYPE_IFRAME:
 			harvestType = eHARVEST_ENABLE_IFRAME;
-			break; 
-		
+			break;
+
 		case eMEDIATYPE_INIT_IFRAME:
 			harvestType = eHARVEST_ENABLE_INIT_IFRAME;
 			break;
 
 		case eMEDIATYPE_PLAYLIST_VIDEO:
 			harvestType = eHARVEST_ENABLE_PLAYLIST_VIDEO;
-			break; 
+			break;
 
 		case eMEDIATYPE_PLAYLIST_AUDIO:
 			harvestType = eHARVEST_ENABLE_PLAYLIST_AUDIO;
-			break; 
+			break;
 
 		case eMEDIATYPE_PLAYLIST_SUBTITLE:
 			harvestType = eHARVEST_ENABLE_PLAYLIST_SUBTITLE;
-			break; 
-		
+			break;
+
 		case eMEDIATYPE_PLAYLIST_IFRAME:
 			harvestType = eHARVEST_ENABLE_PLAYLIST_IFRAME;
-			break;  
+			break;
 
-		case eMEDIATYPE_DSM_CC: 
+		case eMEDIATYPE_DSM_CC:
 			harvestType = eHARVEST_ENABLE_DSM_CC;
-			break; 
+			break;
 
 		default:
 			harvestType = eHARVEST_DISABLE_DEFAULT;
-			break; 
+			break;
 	}
 	return (int)harvestType;
 }
@@ -788,9 +788,9 @@ static bool IsTraversalFreePath(const std::string &path)
  */
 bool aamp_WriteFile(std::string fileName, const char* data, size_t len, AampMediaType mediaType, unsigned int count,const char *prefix)
 {
-	bool retVal=false;	
+	bool retVal=false;
 	{
-		//check if query parameter(s) present if yes then remove it.This is creating problem for file / folder path 
+		//check if query parameter(s) present if yes then remove it.This is creating problem for file / folder path
 		std::size_t queryParamStartPos = fileName.find_first_of('?');
 		if( queryParamStartPos != std::string::npos )
 		{
@@ -801,7 +801,7 @@ bool aamp_WriteFile(std::string fileName, const char* data, size_t len, AampMedi
 		if( pos != std::string::npos )
 		{
 			fileName = fileName.substr(pos+3); // strip off leading http://
-		
+
 			/* Avoid chance of overwriting , in case of manifest and playlist, name will be always same */
 			if(mediaType == eMEDIATYPE_PLAYLIST_AUDIO
 			|| mediaType == eMEDIATYPE_PLAYLIST_IFRAME || mediaType == eMEDIATYPE_PLAYLIST_SUBTITLE || mediaType == eMEDIATYPE_PLAYLIST_VIDEO )
@@ -817,7 +817,7 @@ bool aamp_WriteFile(std::string fileName, const char* data, size_t len, AampMedi
 					return retVal;
 				}
 				std::string ext = fileName.substr(extPos);
-				fileName = fileName.substr(0,manifestPos+1); 
+				fileName = fileName.substr(0,manifestPos+1);
 				fileName = fileName + "manifest" + ext +  "." + std::to_string(count);
 			}
 
@@ -826,7 +826,7 @@ bool aamp_WriteFile(std::string fileName, const char* data, size_t len, AampMedi
 				AAMPLOG_ERR("Rejected unsafe harvest path. prefix = %s file = %s", prefix ? prefix : "(null)", fileName.c_str());
 				return retVal;
 			}
-			
+
 			// create subdirectories lazily as needed, preserving CDN folder structure
 			std::string dirpath = std::string(prefix);
 			const char *subdir = fileName.c_str();
@@ -1105,11 +1105,11 @@ double GetNetworkTime(const std::string& remoteUrl, int *http_error , std::strin
 	inpData->iStartTimeout = 2; // 2sec
 	inpData->iDownloadTimeout = 3; // 3sec
 	inpData->proxyName = std::move(NetworkProxy);
-	
+
 	inpData->bNeedDownloadMetrics = true;
 	T1.Initialize(std::move(inpData));
 	T1.Download(remoteUrl, respData);
-	
+
 	if ((respData->iHttpRetValue == 204) || (respData->iHttpRetValue == 200))
 	{
 		std::string dataStr =  std::string( respData->mDownloadData.begin(), respData->mDownloadData.end());
@@ -1127,13 +1127,13 @@ double GetNetworkTime(const std::string& remoteUrl, int *http_error , std::strin
 	{
 		AAMPLOG_ERR("Http Error Returned [%d]", respData->iHttpRetValue);
 	}
-	
+
 	if(http_error)
 	{
 		*http_error = respData->iHttpRetValue;
 	}
 	return retValue;
-	
+
 }
 
 //Multiply two ints without overflow
@@ -1363,7 +1363,7 @@ std::string aamp_GetConfigPath( const std::string &filename )
 #elif defined(AAMP_CPC)
 	char *env_aamp_enable_opt = getenv("AAMP_ENABLE_OPT_OVERRIDE");
 	/*
-	 * defined(AAMP_CPC) 
+	 * defined(AAMP_CPC)
 	 * AAMP_ENABLE_OPT_OVERRIDE set         returns filename E.G /opt/aamp.cfg
 	 * AAMP_ENABLE_OPT_OVERRIDE not set     returns "" E.G no .cfg file is read
 	 */
