@@ -2755,6 +2755,15 @@ public:
 	void SendWatermarkSessionUpdateEvent(uint32_t sessionHandle, uint32_t status, const std::string &system);
 
 	/**
+	 * @brief Send a watermark update with an opaque string session handle.
+	 * @param[in] sessionHandle Content-protection session ID.
+	 * @param[in] status Status of the watermark session.
+	 * @param[in] system Watermarking protection provider.
+	 */
+	void SendWatermarkSessionUpdateEvent(const std::string &sessionHandle,
+		uint32_t status, const std::string &system);
+
+	/**
 	 *   @fn IsTuneCompleted
 	 *
 	 *   @return true, if tune completed.

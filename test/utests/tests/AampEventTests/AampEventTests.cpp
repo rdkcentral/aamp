@@ -1000,15 +1000,54 @@ protected:
     std::string system;
 };
 
+/** @brief Numeric watermark handles keep the legacy payload and type. */
 TEST_F(WatermarkSessionUpdateEventTest, WatermarkSessionTestMethod)
 {
-    
-    WatermarkSessionUpdateEvent event(sessionHandle, status, system, session_id);
+	WatermarkSessionUpdateEvent event(sessionHandle, status, system, session_id);
 
-    
-    EXPECT_EQ(event.getSessionHandle(), sessionHandle);
+	EXPECT_EQ(event.getSessionHandle(), sessionHandle);
+	EXPECT_FALSE(event.isSessionHandleString());
+	EXPECT_TRUE(event.getSessionHandleString().empty());
+	EXPECT_EQ(event.getStatus(), status);
+	EXPECT_EQ(event.getSystem(), system);
+}
+
+/** @brief UUID handles retain their text and never become numeric handles. */
+TEST_F(WatermarkSessionUpdateEventTest, StringHandle_PreservesUuidPayload)
+{
+    const std::string uuid{"f26d4792-8acd-4a05-a4ea-f8e451ed1737"};
+    WatermarkSessionUpdateEvent event(uuid, status, system, session_id);
+
+    EXPECT_TRUE(event.isSessionHandleString());
+    EXPECT_EQ(event.getSessionHandleString(), uuid);
+    EXPECT_EQ(event.getSessionHandle(), 0u);
     EXPECT_EQ(event.getStatus(), status);
     EXPECT_EQ(event.getSystem(), system);
+    EXPECT_EQ(event.getType(), AAMP_EVENT_WATERMARK_SESSION_UPDATE);
+}
+
+/** @brief Empty and decimal string handles remain explicitly string-backed. */
+TEST_F(WatermarkSessionUpdateEventTest, StringHandle_DoesNotInferNumericType)
+{
+    for (const std::string &handle : {std::string{}, std::string{"123"}})
+    {
+        WatermarkSessionUpdateEvent event(handle, status, system, session_id);
+        EXPECT_TRUE(event.isSessionHandleString());
+        EXPECT_EQ(event.getSessionHandleString(), handle);
+        EXPECT_EQ(event.getSessionHandle(), 0u);
+    }
+}
+
+/** @brief Legacy handles preserve the full uint32 range, including zero. */
+TEST_F(WatermarkSessionUpdateEventTest, NumericHandle_PreservesUint32Boundaries)
+{
+    for (const uint32_t handle : {uint32_t{0}, UINT32_MAX})
+    {
+        WatermarkSessionUpdateEvent event(handle, status, system, session_id);
+        EXPECT_FALSE(event.isSessionHandleString());
+        EXPECT_EQ(event.getSessionHandle(), handle);
+        EXPECT_TRUE(event.getSessionHandleString().empty());
+    }
 }
 
 class ContentProtectionDataEventTest : public testing::Test {

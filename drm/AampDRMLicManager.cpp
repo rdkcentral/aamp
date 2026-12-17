@@ -34,6 +34,7 @@
 #include "AampConfig.h"
 #include "PlayerUtils.h"
 #include "PlayerSecInterface.h"
+#include <type_traits>
 
 #include "AAMPAnomalyMessageType.h"
 #include "AuthTokenErrors.h"
@@ -115,7 +116,33 @@ AampDRMLicenseManager::AampDRMLicenseManager(int maxDrmSessions, PrivateInstance
 		aampInstance(aamp), mDrmSessionManager(NULL), accessToken()
 {
     aampInstance = aamp; 
-	std::function<void(uint32_t,uint32_t,const std::string&)> waterMarkSessionUpdateCB = std::bind(&PrivateInstanceAAMP::SendWatermarkSessionUpdateEvent, aampInstance, std::placeholders::_1, std::placeholders::_2, std::placeholders::_3);
+	auto waterMarkSessionUpdateCB = [aamp](const auto &sessionId,
+		uint32_t status, const std::string &system)
+	{
+		using SessionId = std::decay_t<decltype(sessionId)>;
+		if constexpr (std::is_arithmetic_v<SessionId>)
+		{
+			aamp->SendWatermarkSessionUpdateEvent(
+				static_cast<uint32_t>(sessionId), status, system);
+		}
+		else if constexpr (std::is_same_v<SessionId, std::string>)
+		{
+			aamp->SendWatermarkSessionUpdateEvent(sessionId, status, system);
+		}
+		else
+		{
+			if (sessionId.IsString())
+			{
+				aamp->SendWatermarkSessionUpdateEvent(
+					sessionId.String(), status, system);
+			}
+			else
+			{
+				aamp->SendWatermarkSessionUpdateEvent(
+					static_cast<uint32_t>(sessionId.Number()), status, system);
+			}
+		}
+	};
     mDrmSessionManager = new DrmSessionManager(maxDrmSessions ,aampInstance, std::move(waterMarkSessionUpdateCB));
     registerCb(this, mDrmSessionManager);
     getConfigs(mDrmSessionManager, aampInstance);

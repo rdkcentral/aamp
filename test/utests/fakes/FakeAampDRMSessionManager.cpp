@@ -22,7 +22,8 @@
 #include "MockAampDRMSessionManager.h"
 std::shared_ptr<MockDRMSessionManager> g_mockDRMSessionManager{};
 
-DrmSessionManager::DrmSessionManager(int maxDrmSessions, void *player, std::function<void(uint32_t, uint32_t, const std::string&)> watermarkSessionUpdateCallback) 
+DrmSessionManager::DrmSessionManager(int maxDrmSessions, void *player,
+	decltype(mPlayerSendWatermarkSessionUpdateEventCB) watermarkSessionUpdateCallback)
 {
 }
 

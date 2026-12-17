@@ -27,6 +27,15 @@
 #include "_base64.h"
 #include <inttypes.h> // For PRId64
 #include <uuid/uuid.h>
+#include <type_traits>
+#include <utility>
+
+using SessionId = decltype(
+	std::declval<ContentSecurityManagerSession>().getSessionID());
+using SessionIdParam = std::conditional_t<
+	std::is_arithmetic_v<SessionId>, SessionId, const SessionId&>;
+using WatermarkCallback = std::remove_reference_t<
+	decltype(ContentSecurityManager::getWatermarkSessionEvent_CB())>;
 
 static ContentSecurityManager *Instance = nullptr; /**< singleton instance*/
 
@@ -70,7 +79,7 @@ bool ContentSecurityManager::getSessionToken(std::string &token)
 /**
  * @brief To update session state to SecManager
  */
-bool ContentSecurityManager::UpdateSessionState(int64_t sessionId, bool active)
+bool ContentSecurityManager::UpdateSessionState(SessionIdParam sessionId, bool active)
 {
 	return false;
 }
@@ -78,7 +87,7 @@ bool ContentSecurityManager::UpdateSessionState(int64_t sessionId, bool active)
 /**
  * @brief To update session state to SecManager
  */
-bool ContentSecurityManager::setVideoWindowSize(int64_t sessionId, int64_t video_width, int64_t video_height)
+bool ContentSecurityManager::setVideoWindowSize(SessionIdParam sessionId, int64_t video_width, int64_t video_height)
 {
        return false;
 }
@@ -86,7 +95,7 @@ bool ContentSecurityManager::setVideoWindowSize(int64_t sessionId, int64_t video
 /**
  * @brief To set Playback Speed State to SecManager
  */
-bool ContentSecurityManager::setPlaybackSpeedState(int64_t sessionId, int64_t playback_speed, int64_t playback_position)
+bool ContentSecurityManager::setPlaybackSpeedState(SessionIdParam sessionId, int64_t playback_speed, int64_t playback_position)
 {
        return false;
 }
@@ -94,7 +103,7 @@ bool ContentSecurityManager::setPlaybackSpeedState(int64_t sessionId, int64_t pl
 /**
  * @brief To notify SecManager to release a session
  */
-void ContentSecurityManager::ReleaseSession(int64_t sessionId)
+void ContentSecurityManager::ReleaseSession(SessionIdParam sessionId)
 {
 	return;
 }
@@ -102,7 +111,7 @@ void ContentSecurityManager::ReleaseSession(int64_t sessionId)
 /**
  * @brief To set Watermark Session callback
  */
-void ContentSecurityManager::setWatermarkSessionEvent_CB(const std::function<void(uint32_t, uint32_t, const std::string&)>& callback)
+void ContentSecurityManager::setWatermarkSessionEvent_CB(const WatermarkCallback& callback)
 {
 	return;
 }
@@ -110,9 +119,9 @@ void ContentSecurityManager::setWatermarkSessionEvent_CB(const std::function<voi
 /**
  * @brief To set Watermark Session callback
  */
-std::function<void(uint32_t, uint32_t, const std::string&)>& ContentSecurityManager::getWatermarkSessionEvent_CB( )
+WatermarkCallback& ContentSecurityManager::getWatermarkSessionEvent_CB( )
 {
-	static std::function<void(uint32_t, uint32_t, const std::string&)> callback = nullptr;
+	static WatermarkCallback callback = nullptr;
 	return callback;
 }
 

@@ -10297,6 +10297,17 @@ void PrivateInstanceAAMP::SendWatermarkSessionUpdateEvent(uint32_t sessionHandle
 	SendEvent(event,AAMP_EVENT_ASYNC_MODE);
 }
 
+void PrivateInstanceAAMP::SendWatermarkSessionUpdateEvent(
+	const std::string &sessionHandle, uint32_t status, const std::string &system)
+{
+	AAMPLOG_INFO("Sending WatermarkSessionUpdateEvent status %u system %s "
+		"GetSessionId() %s",
+		status, system.c_str(), GetSessionId().c_str());
+	auto event = std::make_shared<WatermarkSessionUpdateEvent>(
+		sessionHandle, status, system, GetSessionId());
+	SendEvent(event, AAMP_EVENT_ASYNC_MODE);
+}
+
 /**
  * @brief  Check if tune completed or not.
  */

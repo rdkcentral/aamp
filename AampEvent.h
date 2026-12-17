@@ -2324,6 +2324,8 @@ public:
 class WatermarkSessionUpdateEvent: public AAMPEventObject
 {
 	uint32_t mSessionHandle; /**< Playback session handle used to track and manage sessions  */
+	std::string mSessionHandleString;
+	bool mSessionHandleIsString;
 	uint32_t mStatus; 	 /**< Provides the status of the watermark session.  */
 	std::string mSystem; 	 /**< Describes content watermarking protection provider  */
 public:
@@ -2337,7 +2339,27 @@ public:
 	 * @param[in]  status - Status of the watermark session
 	 * @param[in]  system - Watermarking protection provider
 	 */
-	WatermarkSessionUpdateEvent(uint32_t sessionHandle, uint32_t status, const std::string &system, std::string sid) : AAMPEventObject(AAMP_EVENT_WATERMARK_SESSION_UPDATE, std::move(sid = {})) , mSessionHandle(sessionHandle), mStatus(status), mSystem(system)
+	WatermarkSessionUpdateEvent(uint32_t sessionHandle, uint32_t status,
+		const std::string &system, std::string sid)
+		: AAMPEventObject(AAMP_EVENT_WATERMARK_SESSION_UPDATE,
+			std::move(sid = {})), mSessionHandle(sessionHandle),
+		  mSessionHandleString(), mSessionHandleIsString(false),
+		  mStatus(status), mSystem(system)
+	{}
+
+	/**
+	 * @brief Construct a watermark event with a string session handle.
+	 * @param[in] sessionHandle Opaque content-protection session ID.
+	 * @param[in] status Status of the watermark session.
+	 * @param[in] system Watermarking protection provider.
+	 * @param[in] sid Player session ID.
+	 */
+	WatermarkSessionUpdateEvent(const std::string &sessionHandle,
+		uint32_t status, const std::string &system, std::string sid)
+		: AAMPEventObject(AAMP_EVENT_WATERMARK_SESSION_UPDATE,
+			std::move(sid)),
+		  mSessionHandle(0), mSessionHandleString(sessionHandle),
+		  mSessionHandleIsString(true), mStatus(status), mSystem(system)
 	{}
 
 	/**
@@ -2348,9 +2370,19 @@ public:
 	/**
 	 * @brief Get session handle
 	 *
-	 * @return session handle
+	 * @return Numeric session handle, or 0 for a string-backed event.
+	 * String handles are never parsed or converted to numbers.
 	 */
 	uint32_t getSessionHandle() const { return mSessionHandle; }
+
+	/// @brief Return whether the session handle is string-backed.
+	bool isSessionHandleString() const { return mSessionHandleIsString; }
+
+	/// @brief Return the string handle, or an empty string for numeric events.
+	const std::string &getSessionHandleString() const
+	{
+		return mSessionHandleString;
+	}
 
 	/**
 	 * @brief Get session status 

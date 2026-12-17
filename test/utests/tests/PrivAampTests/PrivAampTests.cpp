@@ -3838,9 +3838,45 @@ TEST_F(PrivAampTests,SendBlockedEventTest)
 	p_aamp->SendBlockedEvent("SAMPLE","streamCheck");
 }
 
+/** @brief Numeric watermark updates retain the legacy event payload. */
 TEST_F(PrivAampTests,SendWatermarkSessionUpdateEventTest)
 {
-	p_aamp->SendWatermarkSessionUpdateEvent(100,200,"SystemString");
+	EXPECT_CALL(*g_mockAampEventManager,
+		SendEvent(AnEventOfType(AAMP_EVENT_WATERMARK_SESSION_UPDATE),
+			AAMP_EVENT_ASYNC_MODE))
+		.WillOnce(Invoke([](const AAMPEventPtr &event, AAMPEventMode)
+		{
+			auto update =
+				std::dynamic_pointer_cast<WatermarkSessionUpdateEvent>(event);
+			ASSERT_NE(update, nullptr);
+			EXPECT_FALSE(update->isSessionHandleString());
+			EXPECT_EQ(update->getSessionHandle(), 100u);
+			EXPECT_TRUE(update->getSessionHandleString().empty());
+			EXPECT_EQ(update->getStatus(), 200u);
+			EXPECT_EQ(update->getSystem(), "SystemString");
+		}));
+	p_aamp->SendWatermarkSessionUpdateEvent(100, 200, "SystemString");
+}
+
+/** @brief UUID watermark updates are dispatched asynchronously without loss. */
+TEST_F(PrivAampTests, SendWatermarkSessionUpdateEvent_StringHandle_PreservesUuid)
+{
+	const std::string uuid{"f26d4792-8acd-4a05-a4ea-f8e451ed1737"};
+	EXPECT_CALL(*g_mockAampEventManager,
+		SendEvent(AnEventOfType(AAMP_EVENT_WATERMARK_SESSION_UPDATE),
+			AAMP_EVENT_ASYNC_MODE))
+		.WillOnce(Invoke([&uuid](const AAMPEventPtr &event, AAMPEventMode)
+		{
+			auto update =
+				std::dynamic_pointer_cast<WatermarkSessionUpdateEvent>(event);
+			ASSERT_NE(update, nullptr);
+			EXPECT_TRUE(update->isSessionHandleString());
+			EXPECT_EQ(update->getSessionHandleString(), uuid);
+			EXPECT_EQ(update->getSessionHandle(), 0u);
+			EXPECT_EQ(update->getStatus(), 200u);
+			EXPECT_EQ(update->getSystem(), "SystemString");
+		}));
+	p_aamp->SendWatermarkSessionUpdateEvent(uuid, 200, "SystemString");
 }
 
 TEST_F(PrivAampTests,IsTuneCompletedTest)
