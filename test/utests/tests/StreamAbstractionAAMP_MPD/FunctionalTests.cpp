@@ -1239,17 +1239,22 @@ TEST_F(FunctionalTests, CurrentMimeTypeWaitsForManifestIndexing)
 
 	std::promise<void> queryStarted;
 	auto started = queryStarted.get_future();
-	auto mime = std::async(std::launch::async, [&]()
+	auto format = std::async(std::launch::async, [&]()
 	{
 		queryStarted.set_value();
-		return stream->GetCurrentMimeType(eMEDIATYPE_VIDEO);
+		StreamOutputFormat primaryOutputFormat = FORMAT_INVALID;
+		StreamOutputFormat audioOutputFormat = FORMAT_INVALID;
+		StreamOutputFormat subtitleOutputFormat = FORMAT_INVALID;
+		stream->GetStreamFormat(primaryOutputFormat, audioOutputFormat,
+			subtitleOutputFormat);
+		return primaryOutputFormat;
 	});
 	started.wait();
-	EXPECT_EQ(mime.wait_for(std::chrono::milliseconds(100)),
+	EXPECT_EQ(format.wait_for(std::chrono::milliseconds(100)),
 		std::future_status::timeout);
 	resumeRefresh.set_value();
 	EXPECT_EQ(refresh.get(), eAAMPSTATUS_OK);
-	EXPECT_EQ(mime.get(), "video/mp4");
+	EXPECT_EQ(format.get(), FORMAT_ISO_BMFF);
 }
 
 /**
