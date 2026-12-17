@@ -337,9 +337,13 @@ entry so events fire again as breaks are crossed.
     set (`SetSubtitleMute()`, `SetCCStatusInternal()` and the progress tick), so turning
     subtitles on during an ad does not show them. Cues of the straddling segment
     therefore do not show against the ad. The mute does not check whether the ad has
-    its own text track, so subtitles belonging to an ad would also be hidden. It is
-    applied to the gst subtitle sink only (not in-band CC) and follows the progress
-    tick, so it can lag a boundary by up to one tick.
+    its own text track, so subtitles or in-band CC belonging to an ad would also be
+    hidden. It applies to the gst subtitle sink and, through `PlayerCCManager`, to
+    in-band CC. The application's intent is `subtitles_muted`: if it is set, subtitles
+    stay hidden; otherwise they show unless video is muted or an ad is playing. Because
+    `PlayerCCManager` keeps one enabled flag, CC reads as disabled (for example in
+    `GetTextTrackInfo()`) while an ad plays. The mute follows the progress tick, so it
+    can lag a boundary by up to one tick.
 - **Side-loaded or single-file text** (one VTT/TTML file per period via `BaseURL`)
   is not trimmed. Every content slice references the whole file with the original
   period-relative timing, so subtitles after the first break would be mistimed.

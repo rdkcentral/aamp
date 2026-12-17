@@ -2580,13 +2580,18 @@ void PrivateInstanceAAMP::MonitorProgress(bool sync, bool beginningOfStream)
 				{
 					cdaiPriv->CheckVodStitchedAdEvents(position);
 					// Hide or restore subtitles as the playhead enters or leaves a stitched ad
-					if (!mIsInbandCC && ISCONFIGSET_PRIV(eAAMPConfig_GstSubtecEnabled))
+					const bool subtitlesMuted = SubtitlesMuted(static_cast<long long>(position));
+					if (subtitlesMuted != mSubtitleMuteApplied.load())
 					{
-						const bool subtitlesMuted = SubtitlesMuted(static_cast<long long>(position));
-						if (subtitlesMuted != mSubtitleMuteApplied.load())
+						AAMPLOG_INFO("[CDAI-VOD] Subtitle mute %d -> %d at pos=%.3fs, video_muted %d subtitles_muted %d",
+									mSubtitleMuteApplied.load(), subtitlesMuted, position / 1000.0, video_muted.load(), subtitles_muted.load());
+						if (mIsInbandCC || !ISCONFIGSET_PRIV(eAAMPConfig_GstSubtecEnabled))
 						{
-							AAMPLOG_INFO("[CDAI-VOD] Subtitle mute %d -> %d at pos=%.3fs, video_muted %d subtitles_muted %d",
-										mSubtitleMuteApplied.load(), subtitlesMuted, position / 1000.0, video_muted.load(), subtitles_muted.load());
+							PlayerCCManager::GetInstance()->SetStatus(!subtitlesMuted);
+							mSubtitleMuteApplied = subtitlesMuted;
+						}
+						else
+						{
 							SetSubtitleMuteInternal(subtitlesMuted);
 						}
 					}
@@ -12727,15 +12732,14 @@ void PrivateInstanceAAMP::SetCCStatusInternal(void)
 	{
 		// Mute subtitles if either video is muted or subtitles are muted
 		bool isGstSubtecEnabled = ISCONFIGSET_PRIV(eAAMPConfig_GstSubtecEnabled);
-		// In-band CC is handled by PlayerCCManager and is not hidden for stitched ads
-		bool mute_subtitles_applied = (mIsInbandCC || !isGstSubtecEnabled) ?
-										(video_muted.load() || subtitles_muted.load()) : SubtitlesMuted();
+		bool mute_subtitles_applied = SubtitlesMuted();
 		AAMPLOG_INFO("mIsInbandCC %d GstSubtecEnabled %d mute_subtitles_applied %d video_muted %d subtitles_muted %d",
 					  mIsInbandCC, isGstSubtecEnabled, mute_subtitles_applied, video_muted.load(), subtitles_muted.load());
 
 		if (mIsInbandCC || !isGstSubtecEnabled)
 		{
 			PlayerCCManager::GetInstance()->SetStatus(!mute_subtitles_applied);
+			mSubtitleMuteApplied = mute_subtitles_applied;
 		}
 		else
 		{

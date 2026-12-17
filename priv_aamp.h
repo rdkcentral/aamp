@@ -4798,9 +4798,9 @@ private:
 
 	/**
 	 *   @fn SubtitlesMuted
-	 *   @brief Decide whether subtitles should currently be hidden: the app muted them, video is muted,
-	 *          or the playhead is inside a stitched VOD ad. Ad periods carry no subtitles, so cues of a
-	 *          content text segment that straddles the ad splice would otherwise display against the ad.
+	 *   @brief Decide whether subtitles or CC should currently be hidden: the app muted them, video is
+	 *          muted, or the playhead is inside a stitched VOD ad. Ad periods carry no subtitles, so cues
+	 *          of a content text segment that straddles the ad splice would otherwise display against the ad.
 	 *
 	 *   @param[in] positionMs - playhead position in milliseconds, or -1 to query the current position
 	 *   @return true if subtitles should be muted
