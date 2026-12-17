@@ -28,6 +28,8 @@
 #include <string>
 #include "MP4Demux.h"
 
+using namespace mp4demux;
+
 // Utility: append a big-endian 32-bit value
 static void append_u32(std::vector<uint8_t>& buf, uint32_t v)
 {
@@ -232,7 +234,7 @@ TEST_F(EsdsReadLenTests, SingleOctetLength_0x7F)
     EXPECT_EQ(demux.GetLastError(), MP4_PARSE_OK);
 
     auto info = demux.GetCodecInfo();
-    EXPECT_EQ(info.mCodecFormat, GST_FORMAT_AUDIO_ES_AAC_RAW);
+    EXPECT_EQ(info.mCodecFormat, Codec::AudioAacRaw);
     EXPECT_EQ(info.mCodecData.size(), 127u) << "AudioSpecificConfig length mismatch";
 }
 
@@ -248,7 +250,7 @@ TEST_F(EsdsReadLenTests, TwoOctetLength_0x81_0x02_Value130)
     EXPECT_EQ(demux.GetLastError(), MP4_PARSE_OK);
 
     auto info = demux.GetCodecInfo();
-    EXPECT_EQ(info.mCodecFormat, GST_FORMAT_AUDIO_ES_AAC_RAW);
+    EXPECT_EQ(info.mCodecFormat, Codec::AudioAacRaw);
     EXPECT_EQ(info.mCodecData.size(), 130u);
 }
 

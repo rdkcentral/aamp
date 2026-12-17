@@ -18,58 +18,44 @@
  */
 /**
  * @file MP4Demux.h
- * @brief MP4 Demultiplexer for AAMP
+ * @brief MP4 (ISO BMFF / CMAF) demultiplexer
  *
  * This file contains the MP4 demuxer class that provides functionality to parse
  * MP4 containers, extract media samples, and handle DRM-protected content.
+ * The mp4demux library depends only on the C++ standard library; see
+ * Mp4DemuxTypes.h for its data types and Mp4DemuxLog.h for its logging hook.
  */
-#ifndef __MP4_DEMUX_H__
-#define __MP4_DEMUX_H__
+#ifndef MP4DEMUX_MP4DEMUX_H
+#define MP4DEMUX_MP4DEMUX_H
 #include <cstdint>
-#include <stddef.h>
+#include <cstddef>
+#include <memory>
 #include <vector>
 #include <stdexcept>
 #include <string>
 #include <chrono>
-#include "AampLogManager.h"
-#include "AampDemuxDataTypes.h" // for AampMediaSample
-#include "DemuxDataTypes.h"     // for MediaCodecInfo, MediaProtectionInfo
+#include "Mp4DemuxTypes.h"
+#include "Mp4DemuxLog.h"
 
-/**
- * @brief Convert multi-character constants like 'cenc' to equivalent 32 bit integer
- * @param TEXT Four character string to convert
- */
-#define MultiChar_Constant(TEXT) ( \
- (static_cast<uint32_t>(TEXT[0]) << 0x18) \
- + (static_cast<uint32_t>(TEXT[1]) << 0x10) \
- + (static_cast<uint32_t>(TEXT[2]) << 0x08) \
- + (static_cast<uint32_t>(TEXT[3]) << 0x00) )
-#define FourCCToString(FOURCC) ( \
-	std::string( \
-		{ static_cast<char>((FOURCC >> 24) & 0xFF), \
-		  static_cast<char>((FOURCC >> 16) & 0xFF), \
-		  static_cast<char>((FOURCC >> 8) & 0xFF), \
-		  static_cast<char>(FOURCC & 0xFF) } ) )
-
-/**
- * @brief MP4 logging levels
- */
-enum mp4LogLevel
+namespace mp4demux
 {
-	MP4_LOG_LEVEL_NONE = 0, /**< No logging */
-	MP4_LOG_LEVEL_ERROR = 1, /**< Error level */
-	MP4_LOG_LEVEL_WARNING = 2, /**< Warning level */
-	MP4_LOG_LEVEL_INFO = 3, /**< Info level */
-	MP4_LOG_LEVEL_DEBUG = 4, /**< Debug level */
-	MP4_LOG_LEVEL_VERBOSE = 5 /**< Verbose level */
-};
+
 /**
- * @brief MP4 logger macro
+ * @brief Convert a four character code like "cenc" to its 32 bit big-endian value
+ * @param text Four character string literal
  */
-#define MP4_LOG_WARN(...)  AAMPLOG_WARN(__VA_ARGS__)
-#define MP4_LOG_ERR(...)   AAMPLOG_ERR(__VA_ARGS__)
-#define MP4_LOG_INFO(...)  AAMPLOG_INFO(__VA_ARGS__)
-#define MP4_LOG_DEBUG(...) AAMPLOG_DEBUG(__VA_ARGS__)
+constexpr uint32_t FourCC(const char (&text)[5])
+{
+	return (static_cast<uint32_t>(static_cast<uint8_t>(text[0])) << 24)
+		| (static_cast<uint32_t>(static_cast<uint8_t>(text[1])) << 16)
+		| (static_cast<uint32_t>(static_cast<uint8_t>(text[2])) << 8)
+		| static_cast<uint32_t>(static_cast<uint8_t>(text[3]));
+}
+
+/**
+ * @brief Convert a 32 bit four character code to its four character string
+ */
+std::string FourCCToString(uint32_t fourCC);
 
 /**
  * Enum for MP4 parsing errors
@@ -110,17 +96,17 @@ private:
 };
 
 /**
- * @brief Utility function to get stream output format from FourCC code
+ * @brief Utility function to get the codec from a codec configuration or sample entry FourCC
  * @param fourCC Four character code identifier
- * @return GstStreamOutputFormat corresponding to the FourCC
+ * @return Codec corresponding to the FourCC; Codec::Unknown if not supported
  */
-GstStreamOutputFormat GetGstStreamOutputFormatFromFourCC(const uint32_t fourCC);
+Codec CodecFromFourCC(uint32_t fourCC);
 /**
- * @brief Utility function to get cipher type from FourCC code
+ * @brief Utility function to get the cipher from a protection scheme FourCC
  * @param fourCC Four character code identifier
- * @return CipherType corresponding to the FourCC
+ * @return Cipher corresponding to the FourCC; Cipher::None if not supported
  */
-CipherType GetCipherTypeFromFourCC(const uint32_t fourCC);
+Cipher CipherFromFourCC(uint32_t fourCC);
 
 /**
  * @brief MP4 Demultiplexer class
@@ -192,15 +178,15 @@ private:
 	// Media timing and samples
 	uint32_t timeScale; /**< Media timescale, from mvhd/mdhd; 0 if not present in this segment */
 	uint32_t fallbackTimeScale; /**< Manifest-declared timescale, used when timeScale is 0 (e.g. no init segment) */
-	std::vector<AampMediaSample> samples; /**< Parsed media samples */
+	std::vector<Sample> samples; /**< Parsed media samples */
 	// Encryption-specific data
 	std::vector<uint8_t> defaultKid; /**< Default key identifier */
 	bool gotAuxiliaryInformationOffset; /**< Flag for auxiliary info offset */
 	uint64_t auxiliaryInformationOffset; /**< Auxiliary information offset */
-	CipherType schemeType; /**< Encryption scheme ('cenc' or 'cbcs') */
+	Cipher schemeType; /**< Encryption scheme ('cenc' or 'cbcs') */
 	uint32_t originalMediaType; /**< Original media type before encryption */
 	std::vector<uint8_t> cencAuxInfoSizes; /**< CENC auxiliary info sizes */
-	std::vector<MediaProtectionInfo> protectionData; /**< DRM protection system data */
+	std::vector<ProtectionInfo> protectionData; /**< DRM protection system data */
 	// Parser state
 	const uint8_t *moofPtr; /**< Base address for sample data */
 	const uint8_t *ptr; /**< Current parser position */
@@ -241,7 +227,7 @@ private:
 		bool mIsKeyFrame{false}; /**< True if this is a sync/key frame (I-frame) */
 	};
 	std::vector<PendingSamplePayload> mSampleInfo; /**< sample payloads awaiting mdat bounds */
-	MediaCodecInfo codecInfo; /**< Codec information */
+	CodecInfo codecInfo; /**< Codec information */
 	Mp4ParseError parseError; /**< Current parse error state */
 
 	// Performance metrics tracking
@@ -463,11 +449,11 @@ public:
 	/** @brief Get codec information
 	 * @return Codec information with ownership transferred to caller
 	 */
-	MediaCodecInfo GetCodecInfo();
+	CodecInfo GetCodecInfo();
 	/** @brief Get protection system data
 	 * @return Protection data vector with ownership transferred to caller
 	 */
-	std::vector<MediaProtectionInfo> GetProtectionEvents();
+	std::vector<ProtectionInfo> GetProtectionEvents();
 
 	/**
 	 * @brief Return parsed media samples.
@@ -478,6 +464,9 @@ public:
 	 *
 	 * @return Media samples vector with ownership transferred to caller
 	 */
-	std::vector<AampMediaSample> GetSamples();
+	std::vector<Sample> GetSamples();
 };
-#endif /* __MP4_DEMUX_H__ */
+
+} // namespace mp4demux
+
+#endif /* MP4DEMUX_MP4DEMUX_H */

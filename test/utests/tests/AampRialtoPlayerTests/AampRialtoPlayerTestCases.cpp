@@ -101,6 +101,26 @@ static MediaCodecInfo MakeAudioAacCodecInfo(
 	return ci;
 }
 
+/// Same codec info as MakeVideoH264CodecInfo, as returned by the mp4demux library.
+static mp4demux::CodecInfo MakeDemuxedVideoH264CodecInfo()
+{
+	mp4demux::CodecInfo ci(mp4demux::Codec::VideoH264);
+	ci.mInfo.video.mWidth  = 1280;
+	ci.mInfo.video.mHeight = 720;
+	ci.mCodecData          = {0x01, 0x02, 0x03};
+	return ci;
+}
+
+/// Same codec info as MakeAudioAacCodecInfo, as returned by the mp4demux library.
+static mp4demux::CodecInfo MakeDemuxedAudioAacCodecInfo()
+{
+	mp4demux::CodecInfo ci(mp4demux::Codec::AudioAacRaw);
+	ci.mInfo.audio.mChannelCount = 2;
+	ci.mInfo.audio.mSampleRate   = 48000;
+	ci.mCodecData                = {0xAA, 0xBB};
+	return ci;
+}
+
 static MediaCodecInfo MakeSubtitleTtmlCodecInfo()
 {
 	MediaCodecInfo ci{};
@@ -555,7 +575,7 @@ protected:
 	{
 		ON_CALL(*g_mockMp4Demux, Parse(_)).WillByDefault(Return(true));
 		ON_CALL(*g_mockMp4Demux, GetCodecInfo())
-			.WillByDefault([]() { return MakeVideoH264CodecInfo(); });
+			.WillByDefault([]() { return MakeDemuxedVideoH264CodecInfo(); });
 		std::vector<uint8_t> buf = {0x00, 0x00, 0x00, 0x01};
 		m_player->SendTransfer(eMEDIATYPE_VIDEO, std::move(buf),
 			0, 0, 0, 0, /*initFragment=*/true);
@@ -567,7 +587,7 @@ protected:
 		ON_CALL(*g_mockMp4Demux, Parse(_)).WillByDefault(Return(true));
 		ON_CALL(*g_mockMp4Demux, GetCodecInfo())
 			.WillByDefault([encrypted]() {
-				MediaCodecInfo ci = MakeAudioAacCodecInfo();
+				mp4demux::CodecInfo ci = MakeDemuxedAudioAacCodecInfo();
 				ci.mIsEncrypted = encrypted;
 				return ci;
 			});
@@ -583,7 +603,7 @@ protected:
 		ON_CALL(*g_mockMp4Demux, Parse(_)).WillByDefault(Return(true));
 		ON_CALL(*g_mockMp4Demux, GetCodecInfo())
 			.WillByDefault([]() {
-				MediaCodecInfo ci = MakeAudioAacCodecInfo();
+				mp4demux::CodecInfo ci = MakeDemuxedAudioAacCodecInfo();
 				ci.mIsEncrypted = true;
 				return ci;
 			});
@@ -1113,8 +1133,8 @@ TEST_F(AampRialtoPlayerWithDemuxTest,
 
 	ON_CALL(*g_mockMp4Demux, GetSamples())
 		.WillByDefault([]() {
-			std::vector<AampMediaSample> s;
-			AampMediaSample ms{};
+			std::vector<mp4demux::Sample> s;
+			mp4demux::Sample ms{};
 			ms.mPts = 0.2; ms.mDuration = 0.033;
 			s.push_back(std::move(ms));
 			return s;
@@ -1401,8 +1421,8 @@ TEST_F(AampRialtoPlayerWithDemuxTest,
 		ON_CALL(*g_mockMp4Demux, Parse(_)).WillByDefault(Return(true));
 		ON_CALL(*g_mockMp4Demux, GetSamples())
 			.WillByDefault([]() {
-				std::vector<AampMediaSample> samples;
-				AampMediaSample s{};
+				std::vector<mp4demux::Sample> samples;
+				mp4demux::Sample s{};
 				s.mPts      = 1.0;
 				s.mDuration = 0.033;
 				samples.push_back(std::move(s));
@@ -1495,8 +1515,8 @@ TEST_F(AampRialtoPlayerWithDemuxTest,
 		ON_CALL(*g_mockMp4Demux, Parse(_)).WillByDefault(Return(true));
 		ON_CALL(*g_mockMp4Demux, GetSamples())
 			.WillByDefault([]() {
-				std::vector<AampMediaSample> samples;
-				AampMediaSample s{};
+				std::vector<mp4demux::Sample> samples;
+				mp4demux::Sample s{};
 				s.mPts      = 1.0;
 				s.mDuration = 0.033;
 				samples.push_back(std::move(s));
@@ -1563,8 +1583,8 @@ TEST_F(AampRialtoPlayerWithDemuxTest,
 		ON_CALL(*g_mockMp4Demux, Parse(_)).WillByDefault(Return(true));
 		ON_CALL(*g_mockMp4Demux, GetSamples())
 			.WillByDefault([]() {
-				std::vector<AampMediaSample> samples;
-				AampMediaSample s{};
+				std::vector<mp4demux::Sample> samples;
+				mp4demux::Sample s{};
 				s.mPts      = 1.0;
 				s.mDuration = 0.033;
 				samples.push_back(std::move(s));
@@ -1632,8 +1652,8 @@ TEST_F(AampRialtoPlayerWithDemuxTest,
 		ON_CALL(*g_mockMp4Demux, Parse(_)).WillByDefault(Return(true));
 		ON_CALL(*g_mockMp4Demux, GetSamples())
 			.WillByDefault([]() {
-				std::vector<AampMediaSample> samples;
-				AampMediaSample s{};
+				std::vector<mp4demux::Sample> samples;
+				mp4demux::Sample s{};
 				s.mPts      = 1.0;
 				s.mDuration = 0.033;
 				samples.push_back(std::move(s));
@@ -4055,8 +4075,8 @@ TEST_F(AampRialtoPlayerWithDemuxTest,
 	ON_CALL(*g_mockMp4Demux, Parse(_)).WillByDefault(Return(true));
 	ON_CALL(*g_mockMp4Demux, GetSamples())
 		.WillByDefault([]() {
-			std::vector<AampMediaSample> s;
-			AampMediaSample ms{};
+			std::vector<mp4demux::Sample> s;
+			mp4demux::Sample ms{};
 			ms.mPts = 0.1; ms.mDuration = 0.033;
 			s.push_back(std::move(ms));
 			return s;
@@ -4102,8 +4122,8 @@ TEST_F(AampRialtoPlayerWithDemuxTest,
 	ON_CALL(*g_mockMp4Demux, Parse(_)).WillByDefault(Return(true));
 	ON_CALL(*g_mockMp4Demux, GetSamples())
 		.WillByDefault([]() {
-			std::vector<AampMediaSample> s;
-			AampMediaSample ms{};
+			std::vector<mp4demux::Sample> s;
+			mp4demux::Sample ms{};
 			ms.mPts = 0.1; ms.mDuration = 0.033;
 			s.push_back(std::move(ms));
 			return s;
@@ -4190,8 +4210,8 @@ TEST_F(AampRialtoPlayerWithDemuxTest,
 	ON_CALL(*g_mockMp4Demux, Parse(_)).WillByDefault(Return(true));
 	ON_CALL(*g_mockMp4Demux, GetSamples())
 		.WillByDefault([]() {
-			std::vector<AampMediaSample> s;
-			AampMediaSample ms{};
+			std::vector<mp4demux::Sample> s;
+			mp4demux::Sample ms{};
 			ms.mPts = 0.1; ms.mDuration = 0.033;
 			s.push_back(std::move(ms));
 			return s;
@@ -4247,8 +4267,8 @@ TEST_F(AampRialtoPlayerWithDemuxTest,
 	ON_CALL(*g_mockMp4Demux, Parse(_)).WillByDefault(Return(true));
 	ON_CALL(*g_mockMp4Demux, GetSamples())
 		.WillByDefault([]() {
-			std::vector<AampMediaSample> s;
-			AampMediaSample ms{};
+			std::vector<mp4demux::Sample> s;
+			mp4demux::Sample ms{};
 			ms.mPts = 0.1; ms.mDuration = 0.033;
 			s.push_back(std::move(ms));
 			return s;

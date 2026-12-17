@@ -23,10 +23,37 @@
 # Use option: -t <seconds> to override the per-test CTest timeout (default: 60)
 # The timeout can also be set via the CTEST_TIMEOUT environment variable;
 # the -t option takes precedence over the environment variable.
+# Use --address-sanitizer=ON|OFF to override the platform default.
 
 if [[ -z "${MAKEFLAGS}" ]]; then
     export MAKEFLAGS=-j$(nproc)
 fi
+
+remaining_args=()
+SANITIZER_CMAKE_OPTION=()
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --address-sanitizer=*)
+            case "${1#*=}" in
+                ON|on|TRUE|true|1)
+                    SANITIZER_CMAKE_OPTION=(-DSANITIZER_ENABLED=ON)
+                    ;;
+                OFF|off|FALSE|false|0)
+                    SANITIZER_CMAKE_OPTION=(-DSANITIZER_ENABLED=OFF)
+                    ;;
+                *)
+                    echo "Invalid AddressSanitizer value: ${1#*=} (use ON or OFF)"
+                    exit 1
+                    ;;
+            esac
+            ;;
+        *)
+            remaining_args+=("$1")
+            ;;
+    esac
+    shift
+done
+set -- "${remaining_args[@]}"
 
 # If a test crashes or has AS trap, provide an error test report
 error_report()
@@ -142,6 +169,27 @@ if [[ "$OSTYPE" == "darwin"* ]]; then
             rm -f CMakeCache.txt
         fi
     fi
+    # The same problem applies to every other pkg-config dependency (glib,
+    # gstreamer, cjson, ...): a "brew upgrade" removes the old Cellar version,
+    # leaving cached include and library paths that no longer exist
+    # ("glib.h file not found", "library not found for -lglib-2.0").
+    if [[ -f "CMakeCache.txt" ]]; then
+        _stale_dir=""
+        while IFS= read -r _cached_dirs; do
+            IFS=';' read -ra _dirs <<< "${_cached_dirs}"
+            for _dir in "${_dirs[@]}"; do
+                if [[ -n "${_dir}" && ! -d "${_dir}" ]]; then
+                    _stale_dir="${_dir}"
+                    break 2
+                fi
+            done
+        done < <(grep -E "^[A-Za-z0-9_]+_(INCLUDE|LIBRARY)_DIRS:INTERNAL=" CMakeCache.txt | cut -d= -f2-)
+        if [[ -n "${_stale_dir}" ]]; then
+            echo "WARNING: Cached dependency path no longer exists: ${_stale_dir}"
+            echo "         A dependency was likely upgraded or moved. Removing CMakeCache.txt to re-detect."
+            rm -f CMakeCache.txt
+        fi
+    fi
     # GStreamer: prefer the macOS framework installer; fall back to Homebrew.
     # Mirrors the detection logic added to scripts/install_aampcli.sh in
     # PR #1489.  The old code unconditionally prepended the
@@ -166,9 +214,9 @@ if [[ "$OSTYPE" == "darwin"* ]]; then
             exit 1
         fi
     fi
-    PKG_CONFIG_PATH=${_GST_PKG_CONFIG}:${AAMPDIR}/.libs/lib/pkgconfig:/usr/local/lib/pkgconfig:${_ssl_prefix}/lib/pkgconfig:$PKG_CONFIG_PATH cmake -DCOVERAGE_ENABLED=ON -DCMAKE_BUILD_TYPE=Debug -DCMAKE_RDKE_TEST_RUN=$rdke_build ../
+    PKG_CONFIG_PATH=${_GST_PKG_CONFIG}:${AAMPDIR}/.libs/lib/pkgconfig:/usr/local/lib/pkgconfig:${_ssl_prefix}/lib/pkgconfig:$PKG_CONFIG_PATH cmake -DCOVERAGE_ENABLED=ON -DCMAKE_BUILD_TYPE=Debug -DCMAKE_RDKE_TEST_RUN=$rdke_build "${SANITIZER_CMAKE_OPTION[@]}" ../
 elif [[ "$OSTYPE" == "linux"* ]]; then
-    PKG_CONFIG_PATH=${AAMPDIR}/.libs/lib/pkgconfig cmake --no-warn-unused-cli -DCMAKE_INSTALL_PREFIX=${AAMPDIR}/.libs -DCMAKE_PLATFORM_UBUNTU=1 -DCOVERAGE_ENABLED=ON -DCMAKE_BUILD_TYPE=Debug -DCMAKE_LIBRARY_PATH=${AAMPDIR}/.libs/lib -DCMAKE_EXPORT_COMPILE_COMMANDS:BOOL=TRUE -DCMAKE_BUILD_TYPE:STRING=Debug -DCMAKE_C_COMPILER:FILEPATH=/usr/bin/gcc -DCMAKE_CXX_COMPILER:FILEPATH=/usr/bin/g++ -DCMAKE_RDKE_TEST_RUN=$rdke_build -S../ -B$PWD -G "Unix Makefiles"
+    PKG_CONFIG_PATH=${AAMPDIR}/.libs/lib/pkgconfig cmake --no-warn-unused-cli -DCMAKE_INSTALL_PREFIX=${AAMPDIR}/.libs -DCMAKE_PLATFORM_UBUNTU=1 -DCOVERAGE_ENABLED=ON -DCMAKE_BUILD_TYPE=Debug -DCMAKE_LIBRARY_PATH=${AAMPDIR}/.libs/lib -DCMAKE_EXPORT_COMPILE_COMMANDS:BOOL=TRUE -DCMAKE_BUILD_TYPE:STRING=Debug -DCMAKE_C_COMPILER:FILEPATH=/usr/bin/gcc -DCMAKE_CXX_COMPILER:FILEPATH=/usr/bin/g++ -DCMAKE_RDKE_TEST_RUN=$rdke_build "${SANITIZER_CMAKE_OPTION[@]}" -S../ -B$PWD -G "Unix Makefiles"
     export LD_LIBRARY_PATH=${AAMPDIR}/.libs/lib
 else
     #abort the script if its not macOS or linux
