@@ -289,11 +289,11 @@ std::string aamp_getHostFromURL(std::string url)
 bool aamp_IsLocalHost ( std::string Hostname )
 {
 	bool isLocalHost = false;
-	//if( std::string::npos != Hostname.find("127.0.0.1") || \
-	//	std::string::npos != Hostname.find("localhost") )
-	//{
-	//	isLocalHost = true;
-	//}
+	if( std::string::npos != Hostname.find("127.0.0.1") || \
+		std::string::npos != Hostname.find("localhost") )
+	{
+		isLocalHost = true;
+	}
 
 	return isLocalHost;
 }
