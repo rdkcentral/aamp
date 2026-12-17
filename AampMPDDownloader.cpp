@@ -993,10 +993,12 @@ bool AampMPDDownloader::readMPDData(ManifestDownloadResponsePtr dnldManifest)
 		// Static manifests are not refreshed, so they can never stall
 		resetManifestStallTracking();
 	}
-	else if (publishTimeMSec != 0 && publishTimeMSec != mStallPublishTimeMs)
+	else if (publishTimeMSec > mStallPublishTimeMs)
 	{
-		// A late publishTime advance must still report the stale interval that preceded it
-		checkManifestUpdateStall();
+		// Only a strictly newer publishTime (never 0, which is also the untracked value) ends the previous
+		// stale period; a different but older one, e.g. a stale cached copy, does not. The time since the
+		// last refresh is not evidence of a stall, as the refresh interval can exceed the threshold; only a
+		// refresh that does not bring a newer publishTime is checked (after each refresh in downloadMPDThread1).
 		mStallSegmentDurationSec = getManifestSegmentDurationSec(dnldManifest);
 		mStallPublishTimeMs = publishTimeMSec;
 		mStallPublishSeenAtMs = NOW_STEADY_TS_MS;
@@ -1030,17 +1032,13 @@ bool AampMPDDownloader::readMPDData(ManifestDownloadResponsePtr dnldManifest)
 
 /**
 * @fn getManifestSegmentDurationSec
-* @brief Segment duration of a live manifest: LL-DASH value when available, otherwise the first
-*        SegmentTemplate duration (timeline or fixed), falling back to MPD@maxSegmentDuration. 0 if unknown.
+* @brief Segment duration from the current live manifest's first usable SegmentTemplate (timeline or
+*        fixed, merging the Representation and AdaptationSet levels), falling back to
+*        MPD@maxSegmentDuration. Read from each manifest, as it can change
+*        during the stream (mLLDashData is only a snapshot of the first manifest). 0 if unknown.
 */
 double AampMPDDownloader::getManifestSegmentDurationSec(const ManifestDownloadResponsePtr& dnldManifest) const
 {
-	if (mIsLowLatency && std::isfinite(mLLDashData.fragmentDuration) && mLLDashData.fragmentDuration > 0.0)
-	{
-		AAMPLOG_INFO("Manifest segment duration %.3fs from LL-DASH", mLLDashData.fragmentDuration);
-		return mLLDashData.fragmentDuration;
-	}
-
 	dash::mpd::IMPD *mpd = dnldManifest->mMPDInstance.get();
 	if (mpd == nullptr)
 	{
@@ -1060,22 +1058,25 @@ double AampMPDDownloader::getManifestSegmentDurationSec(const ManifestDownloadRe
 			{
 				continue;
 			}
-			const ISegmentTemplate *segmentTemplate = adaptationSet->GetSegmentTemplate();
-			if (segmentTemplate == nullptr && !adaptationSet->GetRepresentation().empty())
+			// SegmentTemplate timing can be split between the Representation and the AdaptationSet
+			const auto &representations = adaptationSet->GetRepresentation();
+			const ISegmentTemplate *representationTemplate = nullptr;
+			if (!representations.empty() && representations.front() != nullptr)
 			{
-				segmentTemplate = adaptationSet->GetRepresentation().at(0)->GetSegmentTemplate();
+				representationTemplate = representations.front()->GetSegmentTemplate();
 			}
-			if (segmentTemplate == nullptr)
+			SegmentTemplates segmentTemplates(representationTemplate, adaptationSet->GetSegmentTemplate());
+			if (!segmentTemplates.HasSegmentTemplate())
 			{
 				continue;
 			}
-			uint32_t duration = segmentTemplate->GetDuration();
-			const ISegmentTimeline *segmentTimeline = segmentTemplate->GetSegmentTimeline();
+			uint32_t duration = segmentTemplates.GetDuration();
+			const ISegmentTimeline *segmentTimeline = segmentTemplates.GetSegmentTimeline();
 			if (segmentTimeline != nullptr && !segmentTimeline->GetTimelines().empty())
 			{
 				duration = segmentTimeline->GetTimelines().at(0)->GetDuration();
 			}
-			const uint32_t timeScale = segmentTemplate->GetTimescale();
+			const uint32_t timeScale = segmentTemplates.GetTimescale();
 			if (duration > 0 && timeScale > 0)
 			{
 				AAMPLOG_INFO("Manifest segment duration %.3fs from ComputeFragmentDuration", ComputeFragmentDuration(duration, timeScale));

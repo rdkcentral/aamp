@@ -1200,12 +1200,13 @@ TEST_F(FunctionalTests, RegisterCallback_NotInvokedWhenNoManifestPublished)
 namespace
 {
 // 0.2s segments (18000/90000) => 600ms stall threshold; availabilityTimeOffset marks the stream as LL-DASH
-std::string MakeManifestStallMpd(bool lowLatency, const char *publishTime, const char *type = "dynamic")
+std::string MakeManifestStallMpd(bool lowLatency, const char *publishTime, const char *type = "dynamic",
+								 const char *minimumUpdatePeriod = "PT0.5S")
 {
 	std::string ato = lowLatency ? " availabilityTimeOffset=\"0.8\"" : "";
 	return std::string("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
 		"<MPD xmlns=\"urn:mpeg:dash:schema:mpd:2011\" type=\"") + type + "\" profiles=\"urn:mpeg:dash:profile:isoff-live:2011\" "
-		"minBufferTime=\"PT2.000S\" minimumUpdatePeriod=\"PT0.5S\" availabilityStartTime=\"1977-05-25T18:00:00.000Z\" "
+		"minBufferTime=\"PT2.000S\" minimumUpdatePeriod=\"" + minimumUpdatePeriod + "\" availabilityStartTime=\"1977-05-25T18:00:00.000Z\" "
 		"timeShiftBufferDepth=\"PT0H0M30.000S\" publishTime=\"" + publishTime + "\">"
 		"<Period id=\"1\" start=\"PT416006H37M27.854S\">"
 		"<AdaptationSet id=\"2\" contentType=\"video\" mimeType=\"video/mp4\" segmentAlignment=\"true\" startWithSAP=\"1\">"
@@ -1225,8 +1226,11 @@ TEST_F(FunctionalTests, AampMPDDownloader_ManifestStallReportedOncePerStalePerio
 
 	std::atomic<int> stallCount(0);
 	std::atomic<uint64_t> reportedThresholdMs(0);
+	std::atomic<int> refreshCount(0);
+	std::atomic<int> refreshCountAtStall(0);
 	std::mutex stallMutex;
 	std::condition_variable stallCondition;
+	NotifyContext refreshNotifications;
 	mAampMPDDownloader->RegisterEventCallback([&](const ManifestEvent &event)
 	{
 		reportedThresholdMs = event.thresholdMs;
@@ -1235,20 +1239,29 @@ TEST_F(FunctionalTests, AampMPDDownloader_ManifestStallReportedOncePerStalePerio
 		EXPECT_EQ(event.segmentDurationMs * 3, event.thresholdMs);
 		{
 			std::lock_guard<std::mutex> lock(stallMutex);
-			stallCount++;
+			if (stallCount.fetch_add(1) == 0)
+			{
+				refreshCountAtStall = refreshCount.load();
+			}
 		}
 		stallCondition.notify_one();
 	});
 
 	// publishTime never advances
-	auto preProcessCallback = []() -> std::pair<std::string,int>
+	auto preProcessCallback = [&refreshCount]() -> std::pair<std::string,int>
 	{
+		refreshCount++;
 		return { MakeManifestStallMpd(true, "2024-11-08T12:53:09.725Z"), 200 };
 	};
 
 	mAampMPDDownloader->Initialize(inpData, appName, preProcessCallback);
+	DownloaderReleaseGuard guard{mAampMPDDownloader};
+	mAampMPDDownloader->RegisterCallback(CountingNotifyCallback, &refreshNotifications);
 	mAampMPDDownloader->Start();
-	ASSERT_TRUE(mAampMPDDownloader->GetManifest(true, 2000) != nullptr);
+	const auto manifest = mAampMPDDownloader->GetManifest(true, 2000);
+	ASSERT_NE(manifest, nullptr);
+	ASSERT_EQ(manifest->mMPDStatus, AAMPStatusType::eAAMPSTATUS_OK);
+	ASSERT_TRUE(manifest->mIsLiveManifest);
 
 	bool stallReported = false;
 	{
@@ -1257,14 +1270,24 @@ TEST_F(FunctionalTests, AampMPDDownloader_ManifestStallReportedOncePerStalePerio
 			lock, std::chrono::seconds(4),
 			[&stallCount]() { return stallCount.load() > 0; });
 	}
+	bool subsequentRefreshCompleted = false;
 	if (stallReported)
 	{
-		// Allow at least one more 500ms low-latency refresh to verify the stale period is reported only once.
-		std::this_thread::sleep_for(std::chrono::milliseconds(600));
+		// A notification beyond the refresh count at the first stall proves a later check completed.
+		const int refreshesAtStall = refreshCountAtStall.load();
+		std::unique_lock<std::mutex> lock(refreshNotifications.mtx);
+		subsequentRefreshCompleted = refreshNotifications.cv.wait_for(
+			lock, std::chrono::seconds(5),
+			[&refreshNotifications, refreshesAtStall]()
+			{
+				return refreshNotifications.count > refreshesAtStall;
+			});
 	}
+	mAampMPDDownloader->UnRegisterCallback();
 	mAampMPDDownloader->Release();
 
 	EXPECT_TRUE(stallReported);
+	EXPECT_TRUE(subsequentRefreshCompleted);
 	EXPECT_EQ(stallCount.load(), 1);
 	EXPECT_EQ(reportedThresholdMs.load(), 600u);
 }
@@ -1296,8 +1319,12 @@ TEST_F(FunctionalTests, AampMPDDownloader_ManifestStallReportedForNonLowLatencyL
 	};
 
 	mAampMPDDownloader->Initialize(inpData, appName, preProcessCallback);
+	DownloaderReleaseGuard guard{mAampMPDDownloader};
 	mAampMPDDownloader->Start();
-	ASSERT_TRUE(mAampMPDDownloader->GetManifest(true, 2000) != nullptr);
+	const auto manifest = mAampMPDDownloader->GetManifest(true, 2000);
+	ASSERT_NE(manifest, nullptr);
+	ASSERT_EQ(manifest->mMPDStatus, AAMPStatusType::eAAMPSTATUS_OK);
+	ASSERT_TRUE(manifest->mIsLiveManifest);
 
 	bool stallReported = false;
 	{
@@ -1356,6 +1383,49 @@ TEST_F(FunctionalTests, AampMPDDownloader_NoStallReportedWhenPublishTimeAdvances
 	EXPECT_EQ(refreshStatus.failingForMs, 0);
 	EXPECT_EQ(stallCount.load(), 0);
 }
+
+TEST_F(FunctionalTests, AampMPDDownloader_NoStallReportedWhenNonLowLatencyPublishTimeAdvancesAtNormalRefreshInterval)
+{
+	auto inpData = std::make_shared<ManifestDownloadConfig>(-1);
+	inpData->mTuneUrl = url1;
+	inpData->mIsLLDConfigEnabled = true;
+
+	std::atomic<int> refreshCount(0);
+	std::atomic<int> stallCount(0);
+	std::mutex refreshMutex;
+	std::condition_variable refreshCondition;
+	mAampMPDDownloader->RegisterEventCallback([&](const ManifestEvent &) { stallCount++; });
+
+	auto preProcessCallback = [&]() -> std::pair<std::string, int>
+	{
+		int refreshIndex;
+		{
+			std::lock_guard<std::mutex> lock(refreshMutex);
+			refreshIndex = refreshCount.fetch_add(1);
+		}
+		refreshCondition.notify_all();
+		const int second = 9 + refreshIndex;
+		const std::string publishTime = std::string("2024-11-08T12:53:")
+			+ (second < 10 ? "0" : "") + std::to_string(second) + ".725Z";
+		return {MakeManifestStallMpd(false, publishTime.c_str(), "dynamic", "PT3.000S"), 200};
+	};
+
+	mAampMPDDownloader->Initialize(inpData, appName, preProcessCallback);
+	mAampMPDDownloader->Start();
+	ASSERT_NE(mAampMPDDownloader->GetManifest(true, 2000), nullptr);
+
+	bool gotTwoRefreshes = false;
+	{
+		std::unique_lock<std::mutex> lock(refreshMutex);
+		gotTwoRefreshes = refreshCondition.wait_for(
+			lock, std::chrono::seconds(6), [&refreshCount] { return refreshCount.load() >= 2; });
+	}
+	mAampMPDDownloader->Release();
+
+	ASSERT_TRUE(gotTwoRefreshes);
+	EXPECT_GE(refreshCount.load(), 2);
+	EXPECT_EQ(stallCount.load(), 0);
+}
 	
 TEST_F(FunctionalTests, AampMPDDownloader_ManifestStallNotReportedForStaticManifest)
 {
@@ -1372,8 +1442,12 @@ TEST_F(FunctionalTests, AampMPDDownloader_ManifestStallNotReportedForStaticManif
 	};
 
 	mAampMPDDownloader->Initialize(inpData, appName, preProcessCallback);
+	DownloaderReleaseGuard guard{mAampMPDDownloader};
 	mAampMPDDownloader->Start();
-	ASSERT_TRUE(mAampMPDDownloader->GetManifest(true, 2000) != nullptr);
+	const auto manifest = mAampMPDDownloader->GetManifest(true, 2000);
+	ASSERT_NE(manifest, nullptr);
+	ASSERT_EQ(manifest->mMPDStatus, AAMPStatusType::eAAMPSTATUS_OK);
+	ASSERT_FALSE(manifest->mIsLiveManifest);
 
 	// Static manifests are not refreshed, so the initial parse is enough to verify no stall is reported.
 	mAampMPDDownloader->Release();
@@ -1445,15 +1519,178 @@ TEST_F(FunctionalTests, AampMPDDownloader_ManifestStallRearmedAfterPublishTimeAd
 	EXPECT_LT(reports[0].publishTimeMs, reports[1].publishTimeMs);
 }
 
-// A slow download crosses the threshold with no refresh in between; the advance must still report the stale interval.
-TEST_F(FunctionalTests, AampMPDDownloader_ManifestStallReportedWhenSlowRefreshDelaysPublishTimeAdvance)
+// Every refresh brings a newer publishTime, so nothing is stalled even though the refresh interval is longer than
+// the stall threshold: elapsed time between refreshes is not time without a publishTime advance.
+TEST_F(FunctionalTests, AampMPDDownloader_NoStallReportedWhenRefreshIntervalExceedsThreshold)
+{
+	auto inpData = std::make_shared<ManifestDownloadConfig>(-1);
+	inpData->mTuneUrl = url1;
+
+	std::atomic<int> refreshCount(0);
+	std::atomic<int> stallCount(0);
+	std::mutex refreshMutex;
+	std::condition_variable refreshCondition;
+	mAampMPDDownloader->RegisterEventCallback([&](const ManifestEvent &) { stallCount++; });
+
+	auto preProcessCallback = [&]() -> std::pair<std::string, int>
+	{
+		int refreshIndex;
+		{
+			std::lock_guard<std::mutex> lock(refreshMutex);
+			refreshIndex = refreshCount.fetch_add(1);
+		}
+		refreshCondition.notify_all();
+		const std::string publishTime = "2024-11-08T12:53:" + std::to_string(10 + refreshIndex) + ".725Z";
+		// 0.1s segments => 300ms threshold, below the 500ms minimum refresh interval
+		std::string mpd = MakeManifestStallMpd(false, publishTime.c_str());
+		const std::string segmentDuration = "d=\"18000\"";
+		mpd.replace(mpd.find(segmentDuration), segmentDuration.size(), "d=\"9000\"");
+		return {mpd, 200};
+	};
+
+	mAampMPDDownloader->Initialize(inpData, appName, preProcessCallback);
+	// Non-LL refresh defaults to 3s; a low buffer shortens it to the 500ms minimum.
+	mAampMPDDownloader->SetBufferAvailability(1500);
+	mAampMPDDownloader->Start();
+	ASSERT_NE(mAampMPDDownloader->GetManifest(true, 2000), nullptr);
+
+	{
+		std::unique_lock<std::mutex> lock(refreshMutex);
+		refreshCondition.wait_for(lock, std::chrono::seconds(5), [&refreshCount] { return refreshCount.load() >= 3; });
+	}
+	mAampMPDDownloader->Release();
+
+	EXPECT_GE(refreshCount.load(), 3);
+	EXPECT_EQ(stallCount.load(), 0);
+}
+
+// The segment duration is not fixed for the whole stream: a later manifest with different segments must set the
+// stall threshold of its own baseline, not keep the duration read from the first manifest.
+TEST_F(FunctionalTests, AampMPDDownloader_ManifestStallThresholdFollowsSegmentDurationChange)
 {
 	auto inpData = std::make_shared<ManifestDownloadConfig>(-1);
 	inpData->mTuneUrl = url1;
 	inpData->mIsLLDConfigEnabled = true;
 
-	const char *staleTime = "2024-11-08T12:53:09.725Z";
-	const char *advancedTime = "2024-11-08T12:53:10.725Z";
+	std::atomic<int> refreshCount(0);
+	std::atomic<uint64_t> reportedSegmentMs(0);
+	std::atomic<uint64_t> reportedThresholdMs(0);
+	std::atomic<int> stallCount(0);
+	std::mutex stallMutex;
+	std::condition_variable stallCondition;
+	mAampMPDDownloader->RegisterEventCallback([&](const ManifestEvent &event)
+	{
+		reportedSegmentMs = event.segmentDurationMs;
+		reportedThresholdMs = event.thresholdMs;
+		{
+			std::lock_guard<std::mutex> lock(stallMutex);
+			stallCount++;
+		}
+		stallCondition.notify_one();
+	});
+
+	auto preProcessCallback = [&]() -> std::pair<std::string, int>
+	{
+		const int refreshIndex = refreshCount.fetch_add(1);
+		// The first manifest has 0.6s segments; every later one has 0.2s segments and a frozen, newer publishTime
+		std::string mpd = MakeManifestStallMpd(true, refreshIndex == 0 ? "2024-11-08T12:53:09.725Z" : "2024-11-08T12:53:10.725Z");
+		if (refreshIndex == 0)
+		{
+			const std::string segmentDuration = "d=\"18000\"";
+			mpd.replace(mpd.find(segmentDuration), segmentDuration.size(), "d=\"54000\"");
+		}
+		return {mpd, 200};
+	};
+
+	mAampMPDDownloader->Initialize(inpData, appName, preProcessCallback);
+	mAampMPDDownloader->Start();
+	ASSERT_NE(mAampMPDDownloader->GetManifest(true, 2000), nullptr);
+
+	bool stallReported = false;
+	{
+		std::unique_lock<std::mutex> lock(stallMutex);
+		stallReported = stallCondition.wait_for(
+			lock, std::chrono::seconds(6),
+			[&stallCount]() { return stallCount.load() > 0; });
+	}
+	mAampMPDDownloader->Release();
+
+	ASSERT_TRUE(stallReported);
+	EXPECT_EQ(stallCount.load(), 1);
+	EXPECT_EQ(reportedSegmentMs.load(), 200u);
+	EXPECT_EQ(reportedThresholdMs.load(), 600u);
+}
+
+// SegmentTemplate timing can be split: timescale on the AdaptationSet, SegmentTimeline on the Representation.
+// The stall threshold must use the merged template, as the segment collector does.
+TEST_F(FunctionalTests, AampMPDDownloader_ManifestStallThresholdUsesRepresentationSegmentTimeline)
+{
+	auto inpData = std::make_shared<ManifestDownloadConfig>(-1);
+	inpData->mTuneUrl = url1;
+	inpData->mIsLLDConfigEnabled = true;
+
+	std::atomic<int> stallCount(0);
+	std::atomic<uint64_t> reportedSegmentMs(0);
+	std::atomic<uint64_t> reportedThresholdMs(0);
+	std::mutex stallMutex;
+	std::condition_variable stallCondition;
+	mAampMPDDownloader->RegisterEventCallback([&](const ManifestEvent &event)
+	{
+		reportedSegmentMs = event.segmentDurationMs;
+		reportedThresholdMs = event.thresholdMs;
+		{
+			std::lock_guard<std::mutex> lock(stallMutex);
+			stallCount++;
+		}
+		stallCondition.notify_one();
+	});
+
+	// Move the SegmentTimeline from the AdaptationSet's SegmentTemplate into the Representation's
+	std::string mpd = MakeManifestStallMpd(false, "2024-11-08T12:53:09.725Z");
+	const std::string segmentTimeline = "<SegmentTimeline><S t=\"1377581813\" d=\"18000\" r=\"14\"/></SegmentTimeline>";
+	mpd.erase(mpd.find(segmentTimeline), segmentTimeline.size());
+	const std::string representationEnd = "frameRate=\"25000/1000\"/>";
+	mpd.replace(mpd.find(representationEnd), representationEnd.size(),
+		"frameRate=\"25000/1000\"><SegmentTemplate>" + segmentTimeline + "</SegmentTemplate></Representation>");
+	ASSERT_EQ(mpd.find("maxSegmentDuration"), std::string::npos);
+
+	// publishTime never advances
+	auto preProcessCallback = [mpd]() -> std::pair<std::string, int>
+	{
+		return {mpd, 200};
+	};
+
+	mAampMPDDownloader->Initialize(inpData, appName, preProcessCallback);
+	// Non-LL refresh defaults to 3s; a low buffer shortens it to the 500ms minimum.
+	mAampMPDDownloader->SetBufferAvailability(1500);
+	mAampMPDDownloader->Start();
+	ASSERT_NE(mAampMPDDownloader->GetManifest(true, 2000), nullptr);
+
+	bool stallReported = false;
+	{
+		std::unique_lock<std::mutex> lock(stallMutex);
+		stallReported = stallCondition.wait_for(
+			lock, std::chrono::seconds(4),
+			[&stallCount]() { return stallCount.load() > 0; });
+	}
+	mAampMPDDownloader->Release();
+
+	ASSERT_TRUE(stallReported);
+	EXPECT_EQ(stallCount.load(), 1);
+	EXPECT_EQ(reportedSegmentMs.load(), 200u);
+	EXPECT_EQ(reportedThresholdMs.load(), 600u);
+}
+
+// A different publishTime is not necessarily a newer one. When cached responses alternate between two old copies of
+// the manifest, the stream is stuck although every refresh differs from the last; it must still be reported.
+TEST_F(FunctionalTests, AampMPDDownloader_ManifestStallReportedWhenPublishTimeAlternatesBetweenStaleCopies)
+{
+	auto inpData = std::make_shared<ManifestDownloadConfig>(-1);
+	inpData->mTuneUrl = url1;
+	inpData->mIsLLDConfigEnabled = true;
+
+	const char *newerCopy = "2024-11-08T12:53:10.725Z";
+	const char *olderCopy = "2024-11-08T12:53:09.725Z";
 
 	std::atomic<int> refreshCount(0);
 	std::atomic<int> stallCount(0);
@@ -1474,15 +1711,10 @@ TEST_F(FunctionalTests, AampMPDDownloader_ManifestStallReportedWhenSlowRefreshDe
 		stallCondition.notify_one();
 	});
 
+	// Every download differs from the previous one (newer, older, newer, ...) but never moves past the newer copy
 	auto preProcessCallback = [&]() -> std::pair<std::string, int>
 	{
-		const int refreshIndex = refreshCount.fetch_add(1);
-		if (refreshIndex == 1)
-		{
-			// 500ms refresh interval + 300ms slow download > 600ms threshold, with no check in between
-			std::this_thread::sleep_for(std::chrono::milliseconds(300));
-		}
-		return {MakeManifestStallMpd(true, refreshIndex == 0 ? staleTime : advancedTime), 200};
+		return {MakeManifestStallMpd(true, refreshCount++ % 2 == 0 ? newerCopy : olderCopy), 200};
 	};
 
 	mAampMPDDownloader->Initialize(inpData, appName, preProcessCallback);
@@ -1493,7 +1725,7 @@ TEST_F(FunctionalTests, AampMPDDownloader_ManifestStallReportedWhenSlowRefreshDe
 	{
 		std::unique_lock<std::mutex> lock(stallMutex);
 		stallReported = stallCondition.wait_for(
-			lock, std::chrono::seconds(5),
+			lock, std::chrono::seconds(4),
 			[&stallCount]() { return stallCount.load() > 0; });
 	}
 	mAampMPDDownloader->Release();
@@ -1502,8 +1734,51 @@ TEST_F(FunctionalTests, AampMPDDownloader_ManifestStallReportedWhenSlowRefreshDe
 	EXPECT_EQ(stallCount.load(), 1);
 	EXPECT_GE(reportedStalledMs.load(), 600);
 	EXPECT_EQ(reportedThresholdMs.load(), 600u);
-	// The report names the stale publishTime, not the one that ended the stall
-	EXPECT_EQ(reportedPublishTimeMs.load(), static_cast<uint64_t>(ISO8601DateTimeToUTCSeconds(staleTime) * 1000.0));
+	// The stall is for the newest publishTime that was ever seen, not for the older copy
+	EXPECT_EQ(reportedPublishTimeMs.load(), static_cast<uint64_t>(ISO8601DateTimeToUTCSeconds(newerCopy) * 1000.0));
+}
+
+// Without MPD@publishTime (parsed as 0) there is no progress signal to track, so nothing can be reported.
+TEST_F(FunctionalTests, AampMPDDownloader_ManifestStallNotReportedWithoutPublishTime)
+{
+	auto inpData = std::make_shared<ManifestDownloadConfig>(-1);
+	inpData->mTuneUrl = url1;
+	inpData->mIsLLDConfigEnabled = true;
+
+	std::atomic<int> refreshCount(0);
+	std::atomic<int> stallCount(0);
+	std::mutex refreshMutex;
+	std::condition_variable refreshCondition;
+	mAampMPDDownloader->RegisterEventCallback([&](const ManifestEvent &) { stallCount++; });
+
+	std::string mpd = MakeManifestStallMpd(true, "2024-11-08T12:53:09.725Z");
+	const std::string publishTimeAttribute = " publishTime=\"2024-11-08T12:53:09.725Z\"";
+	mpd.erase(mpd.find(publishTimeAttribute), publishTimeAttribute.size());
+	ASSERT_EQ(mpd.find("publishTime"), std::string::npos);
+
+	auto preProcessCallback = [&, mpd]() -> std::pair<std::string, int>
+	{
+		{
+			std::lock_guard<std::mutex> lock(refreshMutex);
+			refreshCount++;
+		}
+		refreshCondition.notify_all();
+		return {mpd, 200};
+	};
+
+	mAampMPDDownloader->Initialize(inpData, appName, preProcessCallback);
+	mAampMPDDownloader->Start();
+	ASSERT_NE(mAampMPDDownloader->GetManifest(true, 2000), nullptr);
+
+	{
+		// Three downloads span 1s at the 500ms LL refresh, longer than the 600ms stall threshold.
+		std::unique_lock<std::mutex> lock(refreshMutex);
+		refreshCondition.wait_for(lock, std::chrono::seconds(5), [&refreshCount] { return refreshCount.load() >= 3; });
+	}
+	mAampMPDDownloader->Release();
+
+	EXPECT_GE(refreshCount.load(), 3);
+	EXPECT_EQ(stallCount.load(), 0);
 }
 
 // Registering again replaces the previous callback: only the latest one receives the stall.
