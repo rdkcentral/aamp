@@ -1,25 +1,53 @@
-name: Validate Commit Message
+name: Validate Pull Request
 on:
   pull_request:
     branches:
+      - develop
       - dev_sprint_25_2
-    types: [ opened, reopened, edited, synchronize, unlocked ] 
+      - 'support/**'
+    types: [ opened, reopened, edited, synchronize ]
+
+permissions:
+  contents: read
 
 jobs:
-  validate-commit-message:
-    name: commit-template-validation
+  validate-pull-request:
+    name: pull-request-title-and-description-validation
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v3
-        with:
-            path: 'code'
-            ref: ${{ github.event.pull_request.head.sha }}
-            
-      - name: Executing Validation Script
+      - name: Validate pull request title and description
         env:
-          NEWREV: ${{ github.event.pull_request.head.sha }}
           PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+        shell: bash
         run: |
-          cd code
-          python3 .github/workflows/commit_template_validation.py --newrev "$NEWREV" --message "$PR_TITLE"
+          if [[ "$PR_TITLE" == Revert* ]]; then
+            echo "Validation skipped because the PR title starts with 'Revert'."
+            exit 0
+          fi
+
+          validation_failed=0
+
+          if [[ "$PR_TITLE" =~ ^VPAAMP-[0-9]+([^[:alnum:]_]|$) ]]; then
+            echo "PR title validation passed."
+          else
+            echo "::error::PR title must start with a VPAAMP ticket key " \
+              "(for example, VPAAMP-1234)."
+            validation_failed=1
+          fi
+
+          if [[ "$PR_BODY" == *"Reason for change"* ]]; then
+            echo "PR description includes 'Reason for change'."
+          else
+            echo "::error::Missing PR description field: Reason for change."
+            validation_failed=1
+          fi
+
+          if [[ "$PR_BODY" == *"Test Procedure"* ]]; then
+            echo "PR description includes 'Test Procedure'."
+          else
+            echo "::error::Missing PR description field: Test Procedure."
+            validation_failed=1
+          fi
+
+          exit "$validation_failed"
