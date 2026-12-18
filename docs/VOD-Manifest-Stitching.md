@@ -332,9 +332,11 @@ entry so events fire again as breaks are crossed.
     straddling segment therefore appears in both slices, and the cues before the
     splice are not shown a second time because of the ad mute below.
   - Ad periods normally carry no text, so subtitles are muted while the position is
-    inside a stitched ad (`IsVodStitchedAdPosition()`). `SubtitlesMuted()` combines this
-    with the application's and video mute states, and is used wherever the sink mute is
-    set (`SetSubtitleMute()`, `SetCCStatusInternal()` and the progress tick), so turning
+    inside a stitched ad (`IsVodStitchedAdPosition()`). Each progress tick records that
+    state in `mInVodStitchedAd`. `SubtitlesMuted()` combines it with the application's and
+    video mute states, and is used wherever the sink mute is set (`SetSubtitleMute()`,
+    `SetCCStatusInternal()` and the progress tick). Tune and seek flows use the latest
+    tick's value, because the position cannot be queried safely there, so turning
     subtitles on during an ad does not show them. Cues of the straddling segment
     therefore do not show against the ad. The mute does not check whether the ad has
     its own text track, so subtitles or in-band CC belonging to an ad would also be

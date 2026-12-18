@@ -1198,6 +1198,7 @@ public:
 												 * false while app talks to CCManager directly.
 												 * Once set to true, this flag is never reset to false. */
 	std::atomic<bool> mSubtitleMuteApplied{false}; /**< last mute state sent to the subtitle sink, used only to detect changes */
+	std::atomic<bool> mInVodStitchedAd{false}; /**< true while the playhead is in a VOD stitched ad; refreshed on each progress tick */
 	int audio_volume;
 	std::vector<std::string> subscribedTags;
 	std::vector<TimedMetadata> timedMetadata;
@@ -4799,13 +4800,14 @@ private:
 	/**
 	 *   @fn SubtitlesMuted
 	 *   @brief Decide whether subtitles or CC should currently be hidden: the app muted them, video is
-	 *          muted, or the playhead is inside a stitched VOD ad. Ad periods carry no subtitles, so cues
-	 *          of a content text segment that straddles the ad splice would otherwise display against the ad.
+	 *          muted, or a VOD stitched ad is playing. Ad periods carry no subtitles, so cues of a
+	 *          content text segment that straddles the ad splice would otherwise display against the ad.
+	 *          The stitched ad state is the one found by the latest progress tick, so this can be called
+	 *          from tune and seek flows without querying the position.
 	 *
-	 *   @param[in] positionMs - playhead position in milliseconds, or -1 to query the current position
 	 *   @return true if subtitles should be muted
 	 */
-	bool SubtitlesMuted(long long positionMs = -1);
+	bool SubtitlesMuted();
 
 	/**
 	 *   @fn SetCCStatusInternal

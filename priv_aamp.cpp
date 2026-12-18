@@ -2579,22 +2579,21 @@ void PrivateInstanceAAMP::MonitorProgress(bool sync, bool beginningOfStream)
 				if (cdaiPriv && cdaiPriv->mVodManifestStitched)
 				{
 					cdaiPriv->CheckVodStitchedAdEvents(position);
-					// Hide or restore subtitles as the playhead enters or leaves a stitched ad
-					const bool subtitlesMuted = SubtitlesMuted(static_cast<long long>(position));
+					AampTicks positionTicks(static_cast<int64_t>(position), AampTime::milli);
+					mInVodStitchedAd = cdaiPriv->IsVodStitchedAdPosition(AampTime(positionTicks));
+					// Hide or restore subtitles/CC as the playhead enters or leaves a stitched ad
+					const bool subtitlesMuted = SubtitlesMuted();
 					if (subtitlesMuted != mSubtitleMuteApplied.load())
 					{
+						std::lock_guard<std::recursive_mutex> lock(mStreamLock);
 						AAMPLOG_INFO("[CDAI-VOD] Subtitle mute %d -> %d at pos=%.3fs, video_muted %d subtitles_muted %d",
 									mSubtitleMuteApplied.load(), subtitlesMuted, position / 1000.0, video_muted.load(), subtitles_muted.load());
-						if (mIsInbandCC || !ISCONFIGSET_PRIV(eAAMPConfig_GstSubtecEnabled))
-						{
-							PlayerCCManager::GetInstance()->SetStatus(!subtitlesMuted);
-							mSubtitleMuteApplied = subtitlesMuted;
-						}
-						else
-						{
-							SetSubtitleMuteInternal(subtitlesMuted);
-						}
+						SetCCStatusInternal();
 					}
+				}
+				else
+				{
+					mInVodStitchedAd = false;
 				}
 			}
 
@@ -7406,6 +7405,7 @@ void PrivateInstanceAAMP::Tune(const char *mainManifestUrl,
 	}
 
 	SAFE_DELETE(mCdaiObject);
+	mInVodStitchedAd = false;
 
 	{
 		std::lock_guard<std::recursive_mutex> lock(mStreamLock);
@@ -8466,10 +8466,10 @@ void PrivateInstanceAAMP::SetSubtitleMute(bool muted)
  */
 void PrivateInstanceAAMP::SetSubtitleMuteInternal(bool muted)
 {
+	mSubtitleMuteApplied = muted;
 	StreamSink *sink = AampStreamSinkManager::GetInstance().GetStreamSink(this);
 	if (sink)
 	{
-		mSubtitleMuteApplied = muted;
 		sink->SetSubtitleMute(muted);
 	}
 }
@@ -8477,25 +8477,10 @@ void PrivateInstanceAAMP::SetSubtitleMuteInternal(bool muted)
 /**
  * @brief Decide whether subtitles should currently be hidden
  */
-bool PrivateInstanceAAMP::SubtitlesMuted(long long positionMs)
+bool PrivateInstanceAAMP::SubtitlesMuted()
 {
-	if (video_muted.load() || subtitles_muted.load())
-	{
-		return true;
-	}
 	// Subtitles are muted while a VOD stitched CDAI ad is playing, as ad periods carry no subtitles
-	CDAIObjectMPD *cdaiMpd = dynamic_cast<CDAIObjectMPD *>(mCdaiObject);
-	PrivateCDAIObjectMPD *cdaiPriv = cdaiMpd ? cdaiMpd->GetPrivateCDAIObjectMPD() : nullptr;
-	if (cdaiPriv && cdaiPriv->mVodManifestStitched)
-	{
-		if (positionMs < 0)
-		{
-			positionMs = GetPositionMilliseconds();
-		}
-		AampTicks positionTicks(positionMs, AampTime::milli);
-		return cdaiPriv->IsVodStitchedAdPosition(AampTime(positionTicks));
-	}
-	return false;
+	return video_muted.load() || subtitles_muted.load() || mInVodStitchedAd.load();
 }
 
 /**
@@ -9160,6 +9145,7 @@ void PrivateInstanceAAMP::Stop( bool sendStateChangeEvent )
 	}
 
 	SAFE_DELETE(mCdaiObject);
+	mInVodStitchedAd = false;
 	mPendingVodAdBreaks.clear();
 	mPendingAlternateContents.clear();
 
