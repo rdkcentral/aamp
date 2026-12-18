@@ -267,6 +267,18 @@ void PrivateInstanceAAMP::NotifySpeedChanged(float rate, bool changeState)
 {
 }
 
+void PrivateInstanceAAMP::NotifyVideoFragmentCached()
+{
+}
+
+void PrivateInstanceAAMP::NotifyVideoFragmentInjected()
+{
+}
+
+void PrivateInstanceAAMP::MarkTrickplayTransition(TrickplayTransitionStage stage)
+{
+}
+
 void PrivateInstanceAAMP::LogPlayerPreBuffered(void)
 {
 }
@@ -518,9 +530,12 @@ bool PrivateInstanceAAMP::IsTuneCompleted()
 	return false;
 }
 
-void PrivateInstanceAAMP::SendWatermarkSessionUpdateEvent(uint32_t sessionHandle, uint32_t status, const std::string &system)
+void PrivateInstanceAAMP::SendWatermarkSessionUpdateEvent(const std::string& sessionHandle, uint32_t status, const std::string &system)
 {
-	return;
+	if (g_mockPrivateInstanceAAMP != nullptr)
+	{
+		g_mockPrivateInstanceAAMP->SendWatermarkSessionUpdateEvent(sessionHandle, status, system);
+	}
 }
 
 void PrivateInstanceAAMP::TuneFail(bool fail)
@@ -705,7 +720,7 @@ void PrivateInstanceAAMP::SetContentType(const char *cType)
 }
 
 void PrivateInstanceAAMP::UpdateVideoEndMetrics(AampMediaType mediaType, BitsPerSecond bitrate,
-												int curlOrHTTPCode, const std::string &strUrl,
+												int curlOrHTTPCode, std::string &strUrl,
 												double duration, double curlDownloadTime)
 {
 }
@@ -828,7 +843,7 @@ void PrivateInstanceAAMP::UpdateRefreshPlaylistInterval(float maxIntervalSecs)
 }
 
 void PrivateInstanceAAMP::UpdateVideoEndMetrics(AampMediaType mediaType, BitsPerSecond bitrate,
-												int curlOrHTTPCode, const std::string &strUrl,
+												int curlOrHTTPCode, std::string &strUrl,
 												double duration, double curlDownloadTime,
 												bool keyChanged, bool isEncrypted,
 												ManifestData *manifestData)
@@ -840,7 +855,7 @@ void PrivateInstanceAAMP::UpdateVideoEndMetrics(AAMPAbrInfo &info)
 }
 
 void PrivateInstanceAAMP::UpdateVideoEndMetrics(AampMediaType mediaType, BitsPerSecond bitrate,
-												int curlOrHTTPCode, const std::string &strUrl,
+												int curlOrHTTPCode, std::string &strUrl,
 												double curlDownloadTime, ManifestData *manifestData)
 {
 }
@@ -1119,6 +1134,10 @@ void PrivateInstanceAAMP::LicenseRenewal(DrmHelperPtr drmHelper, void *userData)
 {
 }
 
+void PrivateInstanceAAMP::DrmSessionError(DrmSession*, const std::string&)
+{
+}
+
 void PrivateInstanceAAMP::ID3MetadataHandler(AampMediaType, const uint8_t *, size_t,
 											 const SegmentInfo_t &, const char *scheme_uri)
 {
@@ -1243,7 +1262,7 @@ bool PrivateInstanceAAMP::SignalSubtitleClock( void )
 	return false;
 }
 
-int PrivateInstanceAAMP::ScheduleAsyncTask(IdleTask task, void *arg, std::string taskName)
+int PrivateInstanceAAMP::ScheduleAsyncTask(IdleTask task, void *arg, std::string taskName, std::shared_ptr<void> owner)
 {
 	return 0;
 }

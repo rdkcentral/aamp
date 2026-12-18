@@ -20,14 +20,16 @@
 #include "DrmSessionManager.h"
 #include "DrmHelper.h"
 #include "MockAampDRMSessionManager.h"
+#include "MpiSessionIdCompat.h"
 std::shared_ptr<MockDRMSessionManager> g_mockDRMSessionManager{};
 
-DrmSessionManager::DrmSessionManager(int maxDrmSessions, void *player, std::function<void(uint32_t, uint32_t, const std::string&)> watermarkSessionUpdateCallback, DrmSessionCreator creator) 
+DrmSessionManager::DrmSessionManager(int maxDrmSessions, void *player, MpiWatermarkSessionCallback watermarkSessionUpdateCallback, DrmSessionCreator creator)
 {
 	if (g_mockDRMSessionManager)
 	{
 		// Test seam: report whether a non-null creator reached this constructor.
 		g_mockDRMSessionManager->CaptureSessionCreator(static_cast<bool>(creator));
+		g_mockDRMSessionManager->CaptureWatermarkSessionCallback(watermarkSessionUpdateCallback);
 	}
 }
 
@@ -151,6 +153,10 @@ KeyState DrmSessionManager::initializeDrmSession(DrmHelperPtr drmHelper, int ses
 
 void DrmSessionManager::clearDrmSession(bool forceClearSession)
 {
+	if (g_mockDRMSessionManager)
+	{
+		g_mockDRMSessionManager->clearDrmSession(forceClearSession);
+	}
 }
 
 void DrmSessionManager::clearFailedKeyIds()

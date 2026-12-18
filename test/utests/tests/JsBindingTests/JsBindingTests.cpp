@@ -35,6 +35,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <future>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <thread>
@@ -468,4 +469,77 @@ TEST_F(JsBindingTests, AdResolvedPromiseHandlerCanReleasePlayer)
 
 	delete obj;
 	inFlightRef.reset();
+}
+
+// A JS value created through the fake JavaScriptCore, recorded so tests can check its type.
+struct RecordedJsValue
+{
+	bool isString;
+	std::string text;
+	double number;
+};
+
+TEST_F(JsBindingTests, WatermarkSessionUpdateSetsSessionHandleAsJsString)
+{
+	JSGlobalContextRef ctx = reinterpret_cast<JSGlobalContextRef>(0x1234);
+	JSObjectRef jsCallback = reinterpret_cast<JSObjectRef>(0x5678);
+	std::map<JSValueRef, RecordedJsValue> values;
+	std::map<std::string, JSValueRef> properties;
+	uintptr_t nextValue = 0x10000;
+
+	EXPECT_CALL(*g_mockJavaScriptCore, JSValueProtect(_, _)).Times(testing::AnyNumber());
+	EXPECT_CALL(*g_mockJavaScriptCore, JSValueUnprotect(_, _)).Times(testing::AnyNumber());
+	EXPECT_CALL(*g_mockJavaScriptCore, JSStringRelease(_)).Times(testing::AnyNumber());
+	EXPECT_CALL(*g_mockJavaScriptCore, JSValueMakeString(_, _))
+		.WillRepeatedly(testing::Invoke([&](JSContextRef, JSStringRef string) {
+			JSValueRef value = reinterpret_cast<JSValueRef>(nextValue += 0x10);
+			values[value] = { true, FakeJSStringGetValue(string), 0 };
+			return value;
+		}));
+	EXPECT_CALL(*g_mockJavaScriptCore, JSValueMakeNumber(_, _))
+		.WillRepeatedly(testing::Invoke([&](JSContextRef, double number) {
+			JSValueRef value = reinterpret_cast<JSValueRef>(nextValue += 0x10);
+			values[value] = { false, "", number };
+			return value;
+		}));
+	EXPECT_CALL(*g_mockJavaScriptCore, JSObjectSetProperty(_, _, _, _, _, _))
+		.WillRepeatedly(testing::Invoke([&](JSContextRef, JSObjectRef, JSStringRef name, JSValueRef value, JSPropertyAttributes, JSValueRef *) {
+			properties[FakeJSStringGetValue(name)] = value;
+		}));
+
+	// A UUID from current middleware, and the decimal form AAMP reports for older middleware.
+	for (const std::string handle : { "4d1cb20e-48f0-4b81-9dd9-7d82ab9ba12f", "123" })
+	{
+		SCOPED_TRACE(handle);
+		properties.clear();
+
+		PrivAAMPStruct_JS *obj = new PrivAAMPStruct_JS();
+		obj->_aamp = playerInstanceAAMP;
+		obj->_ctx = ctx;
+		AAMP_JSEventListener::AddEventListener(obj, AAMP_EVENT_WATERMARK_SESSION_UPDATE, jsCallback);
+		ASSERT_EQ(obj->_listeners.size(), 1u);
+		auto listener = std::static_pointer_cast<AAMP_JSEventListener>(obj->_listeners.begin()->second);
+
+		EXPECT_CALL(*g_mockJavaScriptCore, JSObjectCallAsFunction(_, jsCallback, _, _, _, _)).Times(1);
+		listener->Event(std::make_shared<WatermarkSessionUpdateEvent>(handle, 200, "SystemString", ""));
+
+		ASSERT_EQ(properties.count("sessionHandle"), 1u);
+		const RecordedJsValue &sessionHandle = values[properties["sessionHandle"]];
+		EXPECT_TRUE(sessionHandle.isString);
+		EXPECT_EQ(sessionHandle.text, handle);
+
+		ASSERT_EQ(properties.count("status"), 1u);
+		const RecordedJsValue &status = values[properties["status"]];
+		EXPECT_FALSE(status.isString);
+		EXPECT_EQ(status.number, 200);
+
+		ASSERT_EQ(properties.count("system"), 1u);
+		const RecordedJsValue &system = values[properties["system"]];
+		EXPECT_TRUE(system.isString);
+		EXPECT_EQ(system.text, "SystemString");
+
+		AAMP_JSEventListener::RemoveAllEventListener(obj);
+		delete obj;
+		listener.reset();
+	}
 }

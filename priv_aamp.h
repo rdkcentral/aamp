@@ -45,6 +45,7 @@
 #include <array>
 #include <unordered_map>
 #include <map>
+#include <functional>
 #include <set>
 #include <list>
 #include <sstream>
@@ -74,11 +75,12 @@
 #include "TextTrackInfo.h"
 #include "AAMPAnomalyMessageType.h"
 #include "AampDemuxDataTypes.h"
+#include "AampTrickplayTransition.h"
 
 #define FAKE_TUNE_URL "file:///etc/manifest.mpd" /**< Fake tune URL for testing purposes */
 
 // forward declaration to avoid circular dependency
-class Mp4Demux;
+namespace mp4demux { class Mp4Demux; }
 class AampMPDDownloader;
 class AampLatencyMonitor;
 struct LatencyConfig;
@@ -227,25 +229,6 @@ typedef enum
 	eAAMP_BITRATE_CHANGE_BY_HDMIIN = 9,
 	eAAMP_BITRATE_CHANGE_MAX = 10
 } BitrateChangeReason;
-
-/**
- * @enum AudioType
- *
- * @brief Type of audio ES for MPD
- */
-enum AudioType
-{
-	eAUDIO_UNSUPPORTED,
-	eAUDIO_UNKNOWN,
-	eAUDIO_AAC,
-	eAUDIO_DDPLUS,
-	eAUDIO_ATMOS,
-	eAUDIO_DOLBYAC3,
-	eAUDIO_DOLBYAC4,
-	eAUDIO_VORBIS,
-	eAUDIO_OPUS
-};
-
 
 /**
  * @struct AsyncEventDescriptor
@@ -533,6 +516,7 @@ typedef struct BlacklistProfileInfo_t
 class AampCacheHandler;
 
 class AampDRMLicenseManager;
+class DrmSession;
 /**
  * @brief
  *
@@ -1024,7 +1008,7 @@ public:
 	bool mInitSuccess;				/**< TODO: Need to replace with player state */
 	StreamOutputFormat mVideoFormat;
 	StreamOutputFormat mAudioFormat;
-	StreamOutputFormat mPreviousAudioType; 		/**< Used to maintain previous audio type of HLS playback */
+	StreamOutputFormat mPreviousAudioType; 		/**< Previous selected audio output format */
 	StreamOutputFormat mSubtitleFormat{FORMAT_UNKNOWN};
 	std::condition_variable_any mDownloadsDisabled;
 	bool mDownloadsEnabled;
@@ -1033,7 +1017,6 @@ public:
 	ABRManager mhAbrManager;                 /**< Pointer to Hybrid abr manager*/
 	ProfileEventAAMP profiler;
 	bool licenceFromManifest;
-	AudioType previousAudioType; 			/**< Used to maintain previous audio type */
 
 	CURL *curl[eCURLINSTANCE_MAX];
 	eCurlHostMapStruct *curlhost[eCURLINSTANCE_MAX];
@@ -1474,6 +1457,13 @@ public:
 	 */
 	void LicenseRenewal(DrmHelperPtr drmHelper,void* userData) override;
 	/**
+	 * @brief Handle an unusable DRM session reported by middleware.
+	 *
+	 * @param[in] session Session that reported the error.
+	 * @param[in] message Error details supplied by middleware.
+	 */
+	void DrmSessionError(DrmSession* session, const std::string& message) override;
+	/**
 	 * @fn CurlTerm
 	 *
 	 * @param[in] startIdx - First index
@@ -1761,6 +1751,93 @@ public:
 	 * @return void
 	 */
 	void NotifySpeedChanged(float rate, bool changeState = true);
+
+	/**
+	 * @fn RejectUnsupportedTrickplayRate
+	 * @brief Rejects a trick rate the content does not support, reporting the unchanged current speed
+	 *
+	 * Normal play, pause and slow motion are not trick play, and progressive content changes rate in the
+	 * pipeline. Whether trick play is supported is decided by the stream abstraction (mIsIframeTrackPresent).
+	 * A rejection reports the speed the player is still at (0 while paused) without changing state.
+	 *
+	 * @param[in] requestedRate - Requested rate
+	 * @return true if the rate was rejected and must not be applied
+	 */
+	bool RejectUnsupportedTrickplayRate(float requestedRate);
+
+	/**
+	 * @fn NotifyVideoFragmentCached
+	 * @brief Called when a video media fragment has been downloaded or read from the TSB and cached for injection
+	 * @return void
+	 */
+	void NotifyVideoFragmentCached();
+
+	/**
+	 * @fn NotifyVideoFragmentInjected
+	 * @brief Called when a video media fragment has been injected. Sends a deferred speed changed event.
+	 * @return void
+	 */
+	void NotifyVideoFragmentInjected();
+
+	/**
+	 * @fn ArmDeferredSpeedChangedEvent
+	 * @brief Called before a rate change is applied. For a fast forward/rewind rate change, when
+	 *        eAAMPConfig_DeferTrickplaySpeedChangedEvent is set, the speed changed event is then held back
+	 *        until the first fragment at the new rate is injected. Otherwise any event still held back for an
+	 *        earlier rate change is dropped.
+	 *
+	 * @param[in] defer - true if the rate change is a candidate for deferral (fast forward/rewind)
+	 * @return true if the event of this rate change will be deferred
+	 */
+	bool ArmDeferredSpeedChangedEvent(bool defer);
+
+	/**
+	 * @fn NotifySpeedChangedDeferred
+	 * @brief Same as NotifySpeedChanged(), but the speed changed event is held back until the first fragment
+	 *        at the new rate is injected, if ArmDeferredSpeedChangedEvent() was called and none has been yet.
+	 *
+	 * @param[in] rate - New speed
+	 * @param[in] changeState - true if state change to be done, false otherwise
+	 * @return void
+	 */
+	void NotifySpeedChangedDeferred(float rate, bool changeState);
+
+	/**
+	 * @fn SendDeferredSpeedChangedEventIfExpired
+	 * @brief Send a held back speed changed event if it has waited longer than DEFERRED_SPEED_CHANGED_EVENT_TIMEOUT_MS.
+	 *        Called on each progress report, so it relies on the sink reporting progress.
+	 * @return void
+	 */
+	void SendDeferredSpeedChangedEventIfExpired();
+
+	/**
+	 * @fn SendSpeedChangedEvent
+	 * @brief Send AAMP_EVENT_SPEED_CHANGED to listeners, without applying the speed change
+	 *
+	 * @param[in] rate - New speed
+	 * @return void
+	 */
+	void SendSpeedChangedEvent(float rate);
+
+	/**
+	 * @fn StartTrickplayTransitionProfile
+	 * @brief Start timing a SetRate() transition; the stage timings are logged once the first frame at the new rate is reported
+	 *
+	 * @param[in] fromRate - rate before the transition
+	 * @param[in] toRate - rate after the transition
+	 * @param[in] startMs - time of the SetRate() request
+	 * @return void
+	 */
+	void StartTrickplayTransitionProfile(float fromRate, float toRate, long long startMs);
+
+	/**
+	 * @fn MarkTrickplayTransition
+	 * @brief Record that a stage of the SetRate() transition in progress has been reached
+	 *
+	 * @param[in] stage - stage reached
+	 * @return void
+	 */
+	void MarkTrickplayTransition(TrickplayTransitionStage stage);
 
 	/**
 	 * @fn ApplySpeedChangeEffects
@@ -2383,15 +2460,7 @@ public:
 	 */
 	void RegisterEvent(AAMPEventType type, EventListener* listener)
 	{
-		if (!listener)
-		{
-			AAMPLOG_WARN("Received a null listener.");
-			return;
-		}
-		std::shared_ptr<EventListener> sharedListener(listener, [](EventListener* ptr) {
-			// No-op deleter to avoid accidental deletion
-		});
-		mEventManager->AddEventListener(type, sharedListener);
+		mEventManager->AddEventListener(type, listener);
 	}
 
 	/**
@@ -2402,7 +2471,7 @@ public:
 	 */
 	void RegisterAllEvents(EventListener* eventListener)
 	{
-		mEventManager->AddListenerForAllEvents(eventListener);
+		mEventManager->AddEventListener(AAMP_EVENT_ALL_EVENTS, eventListener);
 	}
 
 	/**
@@ -2413,7 +2482,7 @@ public:
 	 */
 	void UnRegisterEvents(EventListener* eventListener)
 	{
-		mEventManager->RemoveListenerForAllEvents(eventListener);
+		mEventManager->RemoveEventListener(AAMP_EVENT_ALL_EVENTS, eventListener);
 	}
 
 	/**
@@ -2905,7 +2974,7 @@ public:
 	 *   @param[in] status - Status of the watermark session
 	 *   @param[in] system - Watermarking protection provider
 	 */
-	void SendWatermarkSessionUpdateEvent(uint32_t sessionHandle, uint32_t status, const std::string &system);
+	void SendWatermarkSessionUpdateEvent(const std::string& sessionHandle, uint32_t status, const std::string &system);
 
 	/**
 	 *   @fn IsTuneCompleted
@@ -3092,7 +3161,7 @@ public:
 	 *   @param[in] manifestData : Manifest info to be updated to partner apps
 	 *   @return void
 	 */
-	void UpdateVideoEndMetrics(AampMediaType mediaType, BitsPerSecond bitrate, int curlOrHTTPCode, const std::string& strUrl, double curlDownloadTime, ManifestData * manifestData = NULL);
+	void UpdateVideoEndMetrics(AampMediaType mediaType, BitsPerSecond bitrate, int curlOrHTTPCode, std::string& strUrl, double curlDownloadTime, ManifestData * manifestData = NULL);
 
 	/**
 	 *   @fn UpdateVideoEndProfileResolution
@@ -3131,7 +3200,7 @@ public:
 	 *   @param[in] manifestData : Manifest info to be updated to partner apps
 	 *   @return void
 	 */
-	void UpdateVideoEndMetrics(AampMediaType mediaType, BitsPerSecond bitrate, int curlOrHTTPCode, const std::string& strUrl, double duration,double curlDownloadTime, bool keyChanged, bool isEncrypted, ManifestData * manifestData = NULL);
+	void UpdateVideoEndMetrics(AampMediaType mediaType, BitsPerSecond bitrate, int curlOrHTTPCode, std::string& strUrl, double duration,double curlDownloadTime, bool keyChanged, bool isEncrypted, ManifestData * manifestData = NULL);
 
 	/**
 	 *   @fn UpdateVideoEndMetrics
@@ -3142,7 +3211,7 @@ public:
 	 *   @param[in]  strUrl - URL in case of failures
 	 *   @return void
 	 */
-	void UpdateVideoEndMetrics(AampMediaType mediaType, BitsPerSecond bitrate, int curlOrHTTPCode, const std::string& strUrl, double duration, double curlDownloadTime);
+	void UpdateVideoEndMetrics(AampMediaType mediaType, BitsPerSecond bitrate, int curlOrHTTPCode, std::string& strUrl, double duration, double curlDownloadTime);
 
 
 	/**
@@ -3715,9 +3784,11 @@ public:
 	 *
 	 *   @param[in] task - Task
 	 *   @param[in] arg - Arguments
+	 *   @param[in] taskName - Task name
+	 *   @param[in] owner - Optional owner of arg, kept alive until the task has run or been discarded
 	 *   @return int - task id
 	 */
-	int ScheduleAsyncTask(IdleTask task, void *arg, std::string taskName="");
+	int ScheduleAsyncTask(IdleTask task, void *arg, std::string taskName="", std::shared_ptr<void> owner = nullptr);
 
 	/**
 	 *   @fn RemoveAsyncTask
@@ -4572,6 +4643,21 @@ protected:
 	bool mTunedEventPending;
 	bool mSeekOperationInProgress;
 	bool mTrickplayInProgress;
+	AampTrickplayTransitionProfiler mTrickplayTransitionProfiler;	/**< stage timings of the SetRate() transition in progress */
+	AampDeferredSpeedChange mDeferredSpeedChange;		/**< speed changed event held back until the first trickplay fragment is injected */
+
+	/**
+	 * @fn NotifySpeedChangedInternal
+	 * @brief Apply a speed change (state, subtitles, CC, DRM) and send or defer the speed changed event
+	 *
+	 * @param[in] rate - New speed
+	 * @param[in] changeState - true if state change to be done, false otherwise
+	 * @param[in] sendEvent - called where AAMP_EVENT_SPEED_CHANGED is due, to send or defer it. Only this
+	 *                        runs under the deferral lock: the state change delivers AAMP_EVENT_STATE_CHANGED
+	 *                        synchronously, and a listener may call back into the player.
+	 * @return void
+	 */
+	void NotifySpeedChangedInternal(float rate, bool changeState, const std::function<void()> &sendEvent);
 	std::map<guint, bool> mPendingAsyncEvents;
 	std::unordered_map<std::string, std::vector<std::string>> mCustomHeaders;
 	bool mIsFirstRequestToFOG;
@@ -4611,8 +4697,8 @@ protected:
 	std::recursive_mutex mStreamLock; 		/**< Mutex for accessing mpStreamAbstractionAAMP */
 	int mHarvestCountLimit;			/**< Harvest count */
 	int mHarvestConfig;			/**< Harvest config */
-	std::unique_ptr<Mp4Demux> mVideoIntegrityValidator; /**< Persistent Mp4Demux for video-track integrity monitoring */
-	std::unique_ptr<Mp4Demux> mAudioIntegrityValidator; /**< Persistent Mp4Demux for audio-track integrity monitoring */
+	std::unique_ptr<mp4demux::Mp4Demux> mVideoIntegrityValidator; /**< Persistent Mp4Demux for video-track integrity monitoring */
+	std::unique_ptr<mp4demux::Mp4Demux> mAudioIntegrityValidator; /**< Persistent Mp4Demux for audio-track integrity monitoring */
 	int mCCId;
 	AampLLDashServiceData mAampLLDashServiceData; /**< Low Latency Service Configuration Data */
 	bool bLowLatencyServiceConfigured;

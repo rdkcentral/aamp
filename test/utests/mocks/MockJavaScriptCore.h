@@ -71,4 +71,9 @@ public:
 
 extern std::shared_ptr<MockJavaScriptCore> g_mockJavaScriptCore;
 
+/**
+ * @brief Test seam: returns the text of a JSStringRef created by the fake JavaScriptCore.
+ */
+std::string FakeJSStringGetValue(JSStringRef string);
+
 #endif /* AAMP_MOCK_JAVASCRIPT_CORE_H */

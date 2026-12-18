@@ -705,6 +705,29 @@ bool CanStitchVodMpd(const std::string &mpdText)
 	}
 }
 
+void SetVodReservationWindows(std::vector<VodAdEventEntry> &entries)
+{
+	for (VodAdEventEntry &entry : entries)
+	{
+		const VodAdEventEntry *first = &entry;
+		const VodAdEventEntry *last  = &entry;
+		for (const VodAdEventEntry &other : entries)
+		{
+			if (other.breakId != entry.breakId)
+				continue;
+			if (other.adStartSec < first->adStartSec)
+				first = &other;
+			if (other.adStartSec + other.adDurationSec > last->adStartSec + last->adDurationSec)
+				last = &other;
+		}
+		entry.breakStartSec = first->adStartSec;
+		// A single ad keeps its exact window, so the reservation end is not a
+		// rounding error after the placement end.
+		entry.breakDurationSec = (first == last) ? first->adDurationSec
+		                         : (last->adStartSec + last->adDurationSec) - first->adStartSec;
+	}
+}
+
 /* -------------------------------------------------------------------------
  * Base URL derivation
  * ---------------------------------------------------------------------- */
@@ -1068,18 +1091,8 @@ static std::string BuildStitchedVodManifestImpl(
 				totalDur += sliceDur;
 			}
 
-			// Pre-pass: compute total reservation duration across all chained ads
-			// at this splice point so reservation events can span the whole insertion.
-			double reservationStartSec = totalDur;
-			double reservationTotalDur = 0.0;
-			for (const AdFetchResult *ad : ads)
-			{
-				std::vector<PeriodSlice> prePeriods = ExtractPeriods(ad->mpdText);
-				for (const PeriodSlice &ap : prePeriods)
-					reservationTotalDur += ap.duration;
-			}
-
 			// Emit all chained ad periods at this splice point
+			std::vector<VodAdEventEntry> spliceEntries;
 			for (const AdFetchResult *ad : ads)
 			{
 				std::vector<PeriodSlice> adPeriods = ExtractPeriods(ad->mpdText);
@@ -1129,23 +1142,27 @@ static std::string BuildStitchedVodManifestImpl(
 				AAMPLOG_INFO("[VodStitcher] Inserted ad break=%s dur=%.3fs at timeline=%.3fs",
 				             ad->breakId.c_str(), adConsumed, totalDur - adConsumed);
 
-				// Record one tracker entry per logical ad.
-				// breakStartSec/breakDurationSec span the whole reservation (all
-				// chained ads at this splice point); adStartSec/adDurationSec are
-				// specific to this individual ad.  CheckVodStitchedAdEvents fires
-				// RESERVATION_START on the first entry for a breakId and
-				// RESERVATION_END after the last placement end for that breakId.
+				// Record one tracker entry per logical ad.  adStartSec/adDurationSec
+				// are specific to this individual ad; the reservation window is set
+				// below.  CheckVodStitchedAdEvents fires RESERVATION_START on the
+				// first entry for a breakId and RESERVATION_END after the last
+				// placement end for that breakId.
 				VodAdEventEntry entry;
-				entry.breakId          = ad->breakId;
-				entry.adId             = trackedAdId;
-				entry.breakStartSec    = reservationStartSec;
-				entry.breakDurationSec = reservationTotalDur;
-				entry.adStartSec       = adTimelineStart;
-				entry.adDurationSec    = adTotalDur;
-				{
-					std::lock_guard<std::recursive_mutex> lock(cdaiObj->mDaiMtx);
-					cdaiObj->mVodAdEventTracker.push_back(entry);
-				}
+				entry.breakId       = ad->breakId;
+				entry.adId          = trackedAdId;
+				entry.adStartSec    = adTimelineStart;
+				entry.adDurationSec = adTotalDur;
+				spliceEntries.push_back(entry);
+			}
+
+			// Each breakId's reservation spans only its own ads, not every ad chained
+			// at this splice point, so its RESERVATION_END is due when its last ad ends
+			// and does not hold back the events of the ads after it.
+			SetVodReservationWindows(spliceEntries);
+			{
+				std::lock_guard<std::recursive_mutex> lock(cdaiObj->mDaiMtx);
+				cdaiObj->mVodAdEventTracker.insert(cdaiObj->mVodAdEventTracker.end(),
+				                                   spliceEntries.begin(), spliceEntries.end());
 			}
 
 			cursor = spliceAt; // continue main content from splice point

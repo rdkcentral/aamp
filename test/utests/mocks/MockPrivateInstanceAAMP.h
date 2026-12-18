@@ -101,6 +101,9 @@ public:
 	MOCK_METHOD(bool, GetLLDashChunkMode, ());
 	MOCK_METHOD(void, SetLLDashChunkMode, (bool enable));
 	MOCK_METHOD(void, NotifySpeedChanged, (float rate, bool changeState));
+	MOCK_METHOD(bool, RejectUnsupportedTrickplayRate, (float requestedRate));
+	MOCK_METHOD(bool, ArmDeferredSpeedChangedEvent, (bool defer));
+	MOCK_METHOD(void, NotifySpeedChangedDeferred, (float rate, bool changeState));
 	MOCK_METHOD(bool, PausePipeline, (bool pause, bool forceStopPreBuffering));
 	MOCK_METHOD(void, NotifyFirstBufferProcessed, (const std::string& videoRectangle));
 	MOCK_METHOD(bool, SetStateBufferingIfRequired, ());

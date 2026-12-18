@@ -27,6 +27,7 @@
 
 #include "mediaprocessor.h"
 #include "MP4Demux.h"
+#include "AampDemuxDataTypes.h"
 #include "priv_aamp.h"
 #include <atomic>
 #include <memory>
@@ -178,7 +179,7 @@ private:
 	 */
 	void resetTrickMode();
 
-	std::unique_ptr<Mp4Demux> mMp4Demux;
+	std::unique_ptr<mp4demux::Mp4Demux> mMp4Demux;
 	PrivateInstanceAAMP* mAamp;
 	AampMediaType mMediaType;
 	bool mEnablePtsRestamp; // Flag to enable PTS restamping

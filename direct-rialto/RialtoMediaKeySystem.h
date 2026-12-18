@@ -135,8 +135,21 @@ private:
 		                      const std::vector<unsigned char>& licenseRequestMessage,
 		                      const std::string& url) override;
 
+		// The renewal and release callbacks below have no 'override' on purpose:
+		// which of them IMediaKeysClient declares depends on the Rialto version
+		// (2-argument renewal up to v1.2.0, 3-argument renewal and release from
+		// v1.1.0/v1.2.0, 2-argument renewal removed by RDKEMW-30001). Without
+		// 'override' this class builds against all of them.
 		void onLicenseRenewal(int32_t keySessionId,
-		                      const std::vector<unsigned char>& licenseRenewalMessage) override;
+		                      const std::vector<unsigned char>& licenseRenewalMessage,
+		                      const std::string& url);
+
+		void onLicenseRenewal(int32_t keySessionId,
+		                      const std::vector<unsigned char>& licenseRenewalMessage);
+
+		void onLicenseRelease(int32_t keySessionId,
+		                      const std::vector<unsigned char>& licenseReleaseMessage,
+		                      const std::string& url);
 
 		void onKeyStatusesChanged(int32_t keySessionId,
 		                          const firebolt::rialto::KeyStatusVector& keyStatuses) override;

@@ -1,8 +1,7 @@
 ---
-description: Validate observed ABR runtime behavior against the normative spec using logs or traces
-agent: agent
+name: abr-log-validate
+description: "Validate observed ABR runtime behavior against the normative ABR spec using AAMP logs or traces, reconstructing a timeline and giving PASS/FAIL verdicts with quoted log lines. Use when checking ABR or low-latency behavior (danger episodes, targetLatency clamping, speed hysteresis, underflow fallback, bail decisions) from captured logs."
 ---
-
 You are validating runtime behavior against the ABR normative spec.
 Infer behavior only from explicit log/trace evidence provided.
 Cite log lines for every claim. Say "Not determinable" where logs are insufficient.

@@ -184,6 +184,10 @@ public:
 
 	/**
 	 * @fn AbortWaitForCachedFragmentInjected
+	 * @brief Releases every thread currently waiting in WaitForCachedFragmentInjected(), whoever the caller is.
+	 *        A waiter released while the cache is still full returns false, so only call this when
+	 *        stopping or tearing down. A thread that starts waiting after this call is not released;
+	 *        pass a cancel flag to WaitForCachedFragmentInjected() to cover that case.
 	 *
 	 * @return void
 	 */
@@ -242,9 +246,9 @@ public:
 	/**
 	 * @fn GetEffectivePlaylistUrl
 	 *
-	 * @return string - copy of the original playlist URL(redirected)
+	 * @return string - original playlist URL(redirected)
 	 */
-	virtual std::string GetEffectivePlaylistUrl() = 0;
+	virtual std::string& GetEffectivePlaylistUrl() = 0;
 
 	/**
 	 * @fn SetEffectivePlaylistUrl
@@ -372,9 +376,14 @@ public:
 
 	/**
 	 * @fn WaitForCachedFragmentInjected
-	 * @retval true if fragment injected, false on abort.
+	 * @param timeoutMs - timeout in milliseconds. -1 for infinite wait
+	 * @param cancel - optional flag, checked under the track lock before and on each wake-up. Setting it does not
+	 *                 wake a waiter by itself: set it, then call AbortWaitForCachedFragmentInjected(). The wait
+	 *                 then ends whether it started before or after the abort.
+	 * @param minFreeFragments - number of free cache slots to wait for
+	 * @retval true if at least minFreeFragments slots are free, false on abort or timeout.
 	 */
-	bool WaitForCachedFragmentInjected(int timeoutMs = -1);
+	bool WaitForCachedFragmentInjected(int timeoutMs = -1, const std::atomic<bool> *cancel = nullptr, uint32_t minFreeFragments = 1);
 
 	/**
 	 * @fn AbortWaitForCachedAndFreeFragment
@@ -786,7 +795,7 @@ private:
 	void ClearMediaHeaderDuration(CachedFragment* cachedFragment);
 
 public:
-	bool eosReached{false};             /**< set to true when a vod asset has been played to completion */
+	std::atomic<bool> eosReached{false}; /**< track has reached end of stream; written by the EOS job, read by the injector and EOS notification paths */
 	bool enabled{false};                /**< set to true if track is enabled */
 	int numberOfFragmentsCached{0};     /**< Number of fragments cached in this track*/
 	const char* name{nullptr};          /**< Track name used for debugging*/
@@ -839,6 +848,7 @@ private:
 	std::mutex injectorStartMutex;  		/**< Mutex to protect injector start */
 	std::thread fragmentInjectorThreadID;  	/**< Fragment injector thread id*/
 	std::condition_variable fragmentInjected;	/**< Signaled after a fragment is injected*/
+	uint32_t fragmentInjectedWaitAbortCount{0};	/**< Incremented by AbortWaitForCachedFragmentInjected() to release current waiters, protected by mutex */
 	std::thread bufferMonitorThreadID;    	/**< Buffer Monitor thread id */
 	std::atomic_bool bufferMonitorStop{false};	/**< Set to request the Buffer Monitor thread to exit */
 	std::thread subtitleClockThreadID;    	/**< subtitle clock synchronisation thread id */
