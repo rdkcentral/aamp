@@ -244,6 +244,22 @@ std::string sinkFactoryNames(GstElement *sink)
 	return names;
 }
 
+/** Sync property of every base sink in a sink element or configured sink bin. */
+std::string sinkSyncValues(GstElement *sink)
+{
+	std::string values = "[";
+	bool first = true;
+	forEachBaseSink(sink, [&values, &first](GstElement *element) {
+		gboolean sync = TRUE;
+		g_object_get(G_OBJECT(element), "sync", &sync, nullptr);
+		values += first ? "" : ",";
+		values += sync ? "true" : "false";
+		first = false;
+	});
+	values += "]";
+	return values;
+}
+
 struct SegmentData
 {
 	int64_t position;
@@ -739,7 +755,19 @@ public:
 	bool setLowLatency(bool) override { return true; }
 	bool setSync(bool sync) override
 	{
+		std::lock_guard<std::mutex> lock(m_mutex);
 		m_sync = sync;
+		for (auto &entry : m_streams)
+		{
+			Stream &stream = *entry.second;
+			if (stream.removed || stream.type == MediaSourceType::SUBTITLE || !stream.sink)
+			{
+				continue;
+			}
+			forEachBaseSink(stream.sink, [sync](GstElement *sink) {
+				g_object_set(G_OBJECT(sink), "sync", sync, nullptr);
+			});
+		}
 		return true;
 	}
 	bool getSync(bool &sync) override
@@ -963,6 +991,8 @@ public:
 			g_free(caps);
 			out += ",\"sink\":";
 			appendJsonString(out, stream.sink ? sinkFactoryNames(stream.sink).c_str() : "");
+			out += ",\"sink_sync\":";
+			out += stream.sink ? sinkSyncValues(stream.sink) : "[]";
 			out += ",\"removed\":";
 			out += stream.removed ? "true" : "false";
 			out += "}";
@@ -1631,6 +1661,28 @@ private:
 		if (GstBuffer *buffer = GST_PAD_PROBE_INFO_BUFFER(info); buffer && GST_BUFFER_PTS_IS_VALID(buffer))
 		{
 			stream->lastSinkTimestampNs = static_cast<int64_t>(GST_BUFFER_PTS(buffer));
+		}
+		if (stream->type == MediaSourceType::SUBTITLE)
+		{
+			GstReferencePipeline *self = stream->owner;
+			const uint64_t generation = self->m_flushGeneration;
+			self->m_worker.post([self, generation]() {
+				std::lock_guard<std::mutex> lock(self->m_mutex);
+				if (generation != self->m_flushGeneration)
+				{
+					return;
+				}
+				const bool hasAudioVideo = std::any_of(
+					self->m_streams.begin(), self->m_streams.end(), [](const auto &entry) {
+						const Stream &candidate = *entry.second;
+						return !candidate.removed && candidate.type != MediaSourceType::SUBTITLE;
+					});
+				if (!hasAudioVideo)
+				{
+					self->m_seekRenderPending = false;
+				}
+			});
+			return GST_PAD_PROBE_OK;
 		}
 		if (stream->type != MediaSourceType::SUBTITLE && !stream->firstFrameReported.exchange(true))
 		{

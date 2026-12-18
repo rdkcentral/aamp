@@ -18,6 +18,14 @@
 
 find_package(GTest REQUIRED)
 
+if(TARGET GTest::gtest_main)
+    set(RIALTO_REF_GTEST_MAIN GTest::gtest_main)
+elseif(TARGET GTest::Main)
+    set(RIALTO_REF_GTEST_MAIN GTest::Main)
+else()
+    message(FATAL_ERROR "rialto-reference tests require a GTest main target")
+endif()
+
 # The test client implements IMediaPipelineClient, which also grows over time.
 include(CheckCXXSourceCompiles)
 set(CMAKE_REQUIRED_INCLUDES ${RIALTO_REF_RIALTO_INCLUDE_DIRS})
@@ -36,7 +44,7 @@ add_executable(RialtoReferenceTests GstReferencePipelineTests.cpp)
 set_target_properties(RialtoReferenceTests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 target_compile_definitions(RialtoReferenceTests PRIVATE
     RIALTO_REF_HAS_NOTIFY_METRIC=$<BOOL:${RIALTO_REF_HAS_NOTIFY_METRIC}>)
-target_link_libraries(RialtoReferenceTests PRIVATE RialtoReferencePipeline GTest::gtest_main)
+target_link_libraries(RialtoReferenceTests PRIVATE RialtoReferencePipeline ${RIALTO_REF_GTEST_MAIN})
 
 include(GoogleTest)
 gtest_discover_tests(RialtoReferenceTests DISCOVERY_TIMEOUT 30 PROPERTIES TIMEOUT 60)

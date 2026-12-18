@@ -326,6 +326,28 @@ TEST_F(GstReferencePipelineTest, SeekReportsSeekingThenSeekDoneAndRequestsDataAg
 	})) << "rendered=" << rendered;
 }
 
+TEST_F(GstReferencePipelineTest, SubtitleOnlySeekPositionAdvancesAfterSubtitleBuffer)
+{
+	const int32_t sourceId = attachSubtitle();
+	startPlaying();
+	const int64_t seekPosition = 100 * kFrameNs;
+	ASSERT_TRUE(m_pipeline->setPosition(seekPosition));
+	ASSERT_TRUE(m_client->waitForState(PlaybackState::SEEK_DONE));
+
+	int64_t position = -1;
+	ASSERT_TRUE(m_pipeline->getPosition(position));
+	EXPECT_EQ(position, seekPosition);
+
+	feed(sourceId, seekPosition, 3);
+	EXPECT_TRUE(eventually([&] {
+		return introspection()->getRenderedTimestamp(sourceId, position) &&
+		       position >= seekPosition + 2 * kFrameNs;
+	}));
+	EXPECT_TRUE(eventually([&] {
+		return m_pipeline->getPosition(position) && position > seekPosition;
+	})) << "position remained at seek target " << seekPosition;
+}
+
 TEST_F(GstReferencePipelineTest, FlushNotifiesTheClient)
 {
 	const int32_t sourceId = attachSubtitle();
@@ -377,6 +399,34 @@ TEST(GstReferencePipelineOptionsTest, AudioSinkOptionIsUsed)
 	ASSERT_NE(observer, nullptr);
 	const std::string description = observer->describe();
 	EXPECT_NE(description.find("\"sink\":\"fakesink\""), std::string::npos) << description;
+}
+
+TEST(GstReferencePipelineOptionsTest, SetSyncUpdatesAnAttachedSinkInsideAConfiguredBin)
+{
+	auto client = std::make_shared<RecordingClient>();
+	rialto_reference::PipelineOptions options;
+	options.audioSink = "identity ! fakesink sync=true";
+	auto factory = rialto_reference::createGstMediaPipelineFactory(options);
+	auto pipeline = factory->createMediaPipeline(client, VideoRequirements{1920, 1080});
+	ASSERT_NE(pipeline, nullptr);
+	ASSERT_TRUE(pipeline->load(MediaType::MSE, "", "", false));
+
+	AudioConfig config;
+	config.numberOfChannels = 2;
+	config.sampleRate = 48000;
+	std::unique_ptr<IMediaPipeline::MediaSource> source =
+		std::make_unique<IMediaPipeline::MediaSourceAudio>("audio/mp4", false, config, SegmentAlignment::UNDEFINED,
+		                                                   StreamFormat::RAW);
+	ASSERT_TRUE(pipeline->attachSource(source));
+
+	ASSERT_TRUE(pipeline->setSync(false));
+	bool sync = true;
+	ASSERT_TRUE(pipeline->getSync(sync));
+	EXPECT_FALSE(sync);
+
+	auto *observer = dynamic_cast<rialto_reference::IPipelineIntrospection *>(pipeline.get());
+	ASSERT_NE(observer, nullptr);
+	EXPECT_NE(observer->describe().find("\"sink_sync\":[false]"), std::string::npos);
 }
 
 TEST(GstReferencePipelineLogTest, LogHandlerReceivesLines)

@@ -140,6 +140,7 @@ target_link_libraries(RialtoReferencePipeline
         PkgConfig::RIALTO_REF_GST
         Threads::Threads
 )
+target_compile_features(RialtoReferencePipeline PUBLIC cxx_std_17)
 
 if(RIALTO_REFERENCE_INSTALL)
     include(GNUInstallDirs)

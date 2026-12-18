@@ -125,7 +125,7 @@ with `dynamic_cast` (null for real Rialto):
 |--------|---------|
 | `getRenderedTimestamp(sourceId, ns)` | Timestamp of the latest buffer to reach the source's sink input |
 | `getQueuedBytes(sourceId, bytes)` | Bytes accepted by `addSegment()` and not yet taken from the appsrc |
-| `describe()` | JSON: backend, GStreamer version, and per source the type, MIME type, caps and sink |
+| `describe()` | JSON: backend, GStreamer version, and per source the type, MIME type, caps, sink and each base sink's `sync` value |
 
 `setLogHandler()` routes `[RialtoRef]` lines to the host's logger.
 

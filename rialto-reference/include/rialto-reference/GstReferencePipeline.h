@@ -116,7 +116,7 @@ public:
 	 */
 	virtual bool getQueuedBytes(int32_t sourceId, uint64_t &queuedBytes) = 0;
 
-	/** @brief Backend, GStreamer version and per-source elements and caps, as one JSON object. */
+	/** @brief Backend, GStreamer version and per-source elements, caps and sink sync state, as one JSON object. */
 	virtual std::string describe() = 0;
 };
 
