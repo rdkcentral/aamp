@@ -1197,7 +1197,6 @@ public:
 	std::atomic<bool> mCCStatusSetByApp{false}; /**< true once an AAMP CC/subtitle API has been called,
 												 * false while app talks to CCManager directly.
 												 * Once set to true, this flag is never reset to false. */
-	std::atomic<bool> mSubtitleMuteApplied{false}; /**< last mute state sent to the subtitle sink, used only to detect changes */
 	std::atomic<bool> mInVodStitchedAd{false}; /**< true while the playhead is in a VOD stitched ad; refreshed on each progress tick */
 	int audio_volume;
 	std::vector<std::string> subscribedTags;
