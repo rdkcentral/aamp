@@ -28,6 +28,7 @@
 #include "rialto-reference/GstReferencePipeline.h"
 
 #include <gtest/gtest.h>
+#include <gst/gst.h>
 
 #include <algorithm>
 #include <chrono>
@@ -175,6 +176,16 @@ bool eventually(const std::function<bool()> &condition)
 		std::this_thread::sleep_for(std::chrono::milliseconds(10));
 	}
 	return condition();
+}
+
+std::unique_ptr<IMediaPipeline::MediaSource> audioSource()
+{
+	AudioConfig config;
+	config.numberOfChannels = 2;
+	config.sampleRate = 48000;
+	return std::make_unique<IMediaPipeline::MediaSourceAudio>(
+		"audio/mp4", false, config, SegmentAlignment::UNDEFINED,
+		StreamFormat::RAW);
 }
 
 std::unique_ptr<IMediaPipeline::MediaSegment> subtitleSegment(int32_t sourceId, int64_t timeStampNs)
@@ -365,18 +376,104 @@ TEST(GstReferencePipelineOptionsTest, AudioSinkOptionIsUsed)
 	ASSERT_NE(pipeline, nullptr);
 	ASSERT_TRUE(pipeline->load(MediaType::MSE, "", "", false));
 
-	AudioConfig config;
-	config.numberOfChannels = 2;
-	config.sampleRate = 48000;
-	std::unique_ptr<IMediaPipeline::MediaSource> source =
-		std::make_unique<IMediaPipeline::MediaSourceAudio>("audio/mp4", false, config, SegmentAlignment::UNDEFINED,
-		                                                   StreamFormat::RAW);
+	auto source = audioSource();
 	ASSERT_TRUE(pipeline->attachSource(source));
 
 	auto *observer = dynamic_cast<rialto_reference::IPipelineIntrospection *>(pipeline.get());
 	ASSERT_NE(observer, nullptr);
 	const std::string description = observer->describe();
 	EXPECT_NE(description.find("\"sink\":\"fakesink\""), std::string::npos) << description;
+}
+
+
+TEST(GstReferencePipelineOptionsTest, ExplicitDecoderIsReported)
+{
+	std::string error;
+	ASSERT_TRUE(rialto_reference::ensureGstInitialized(nullptr, nullptr,
+	                                                   error));
+	GstElementFactory *factory = gst_element_factory_find("faad");
+	if (!factory)
+	{
+		GTEST_SKIP() << "faad decoder plugin is not installed";
+	}
+	gst_object_unref(factory);
+	auto client = std::make_shared<RecordingClient>();
+	rialto_reference::PipelineOptions options;
+	options.audioDecoder = "faad";
+	options.audioSink = "fakesink sync=true";
+	options.sinkProcessingDeadlineMs = 7;
+	auto pipeline = rialto_reference::createGstMediaPipeline(
+		client, VideoRequirements{1920, 1080}, options);
+	ASSERT_NE(pipeline, nullptr);
+	ASSERT_TRUE(pipeline->load(MediaType::MSE, "", "", false));
+	auto source = audioSource();
+	ASSERT_TRUE(pipeline->attachSource(source));
+
+	auto *observer = dynamic_cast<rialto_reference::IPipelineIntrospection *>(
+		pipeline.get());
+	ASSERT_NE(observer, nullptr);
+	const std::string description = observer->describe();
+	EXPECT_NE(description.find("\"decoder\":\"faad\""),
+	          std::string::npos) << description;
+	EXPECT_NE(description.find("\"processing_deadline_ms\":7"),
+	          std::string::npos) << description;
+	EXPECT_NE(description.find("\"configured_sink\":\"fakesink\""),
+	          std::string::npos) << description;
+}
+
+TEST(GstReferencePipelineOptionsTest, PlaybinCreatesItsAppsrc)
+{
+	auto client = std::make_shared<RecordingClient>();
+	rialto_reference::PipelineOptions options;
+	options.usePlaybin = true;
+	options.audioSink = "fakesink sync=false";
+	options.sinkSync = false;
+	options.appsrcMaxBytes = 2 * 1024 * 1024;
+	options.rateChange = "none";
+	auto pipeline = rialto_reference::createGstMediaPipeline(
+		client, VideoRequirements{1920, 1080}, options);
+	ASSERT_NE(pipeline, nullptr);
+	ASSERT_TRUE(pipeline->load(MediaType::MSE, "", "", false));
+	auto source = audioSource();
+	ASSERT_TRUE(pipeline->attachSource(source));
+	ASSERT_TRUE(pipeline->allSourcesAttached());
+	ASSERT_TRUE(client->waitForState(PlaybackState::IDLE));
+
+	auto *observer = dynamic_cast<rialto_reference::IPipelineIntrospection *>(
+		pipeline.get());
+	ASSERT_NE(observer, nullptr);
+	uint64_t queued = 1;
+	EXPECT_TRUE(eventually([&] {
+		return observer->getQueuedBytes(source->getId(), queued);
+	}));
+	EXPECT_EQ(queued, 0u);
+	const std::string description = observer->describe();
+	EXPECT_NE(description.find("\"pipeline_mode\":\"playbin\""),
+	          std::string::npos) << description;
+	EXPECT_NE(description.find("\"decoder\":\"playbin\""),
+	          std::string::npos) << description;
+	EXPECT_NE(description.find("\"appsrc_max_bytes\":2097152"),
+	          std::string::npos) << description;
+	EXPECT_NE(description.find("\"rate_change\":\"none\""),
+	          std::string::npos) << description;
+	EXPECT_FALSE(pipeline->setPlaybackRate(1.1));
+}
+
+TEST(GstReferencePipelineOptionsTest, RejectsUnknownRateChange)
+{
+	auto client = std::make_shared<RecordingClient>();
+	rialto_reference::PipelineOptions options;
+	options.rateChange = "sometimes";
+	EXPECT_EQ(rialto_reference::createGstMediaPipeline(
+		client, VideoRequirements{1920, 1080}, options), nullptr);
+}
+
+TEST(GstReferencePipelineInitTest, AdoptsHostGStreamerInitialization)
+{
+	std::string error;
+	ASSERT_TRUE(rialto_reference::ensureGstInitialized(nullptr, nullptr,
+	                                                   error));
+	EXPECT_TRUE(error.empty());
 }
 
 TEST(GstReferencePipelineLogTest, LogHandlerReceivesLines)

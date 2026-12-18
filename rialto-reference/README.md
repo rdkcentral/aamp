@@ -43,6 +43,13 @@ audio:    appsrc ! decodebin ! queue ! audioconvert ! audioresample ! volume ! <
 subtitle: appsrc ! fakesink        (paced and counted for EOS, not rendered)
 ```
 
+The direct pipeline is the default and preserves the behaviour of
+VPAAMP-1754. Hosts that set `PipelineOptions::usePlaybin` get the NMQE/AAMP
+shape instead: one `playbin(uri=appsrc://)` per A/V source. In that mode
+`useRialtoMseSinks` prefers `rialtomsevideosink` and
+`rialtomseaudiosink` when installed. Subtitle still uses the direct
+`appsrc ! fakesink` branch.
+
 Rialto server behaviour that is reproduced (`media/server/gstplayer` in the
 Rialto repository):
 
@@ -67,7 +74,10 @@ Rialto repository):
   reaching PLAYING. `END_OF_STREAM` follows pipeline EOS. An error is reported as
   `FAILURE`, unless it is a stream error after every source ended, which is
   reported as EOS.
-- **Rate.** `setPlaybackRate()` applies an instant rate change once PLAYING.
+- **Rate.** `setPlaybackRate()` is applied once PLAYING. The default
+  `instant_seek` uses `GST_SEEK_FLAG_INSTANT_RATE_CHANGE`;
+  `custom_event` sends Rialto's `custom-instant-rate-change` OOB event, and
+  `none` reports unsupported.
 
 Where it intentionally differs from the server:
 
@@ -79,9 +89,12 @@ Where it intentionally differs from the server:
 
 ## Codecs
 
-Decoding uses `decodebin`, so any codec in the MIME table plays if a decoder
-plugin for it is installed. To add a codec, add a row to `mimeTable()` in
-`source/MediaCaps.cpp`. Tested so far: H.264 (avc) and AAC (raw).
+The direct pipeline uses `decodebin`, so any codec in the MIME table plays if a
+decoder plugin is installed. `videoDecoder` and `audioDecoder` can select an
+explicit factory; the known AAC/H.264/H.265 parser is inserted before it.
+Playbin chooses decoders from the GStreamer registry.
+To add a codec, add a row to `mimeTable()` in `source/MediaCaps.cpp`. Tested so
+far: H.264 (avc) and AAC (raw).
 
 ## Environment
 
@@ -111,12 +124,31 @@ run with `ctest`).
 ```cpp
 rialto_reference::PipelineOptions options;
 options.videoSink = "fakesink sync=true";
+options.videoFastPlayback = false;
+options.sinkSync = true;
 std::shared_ptr<firebolt::rialto::IMediaPipelineFactory> factory =
     rialto_reference::createGstMediaPipelineFactory(options);
 ```
 
+`PipelineOptions` also maps NMQE's working platform controls without putting
+NMQE types in the library:
+
+| Option | Behaviour |
+|--------|-----------|
+| `usePlaybin`, `useRialtoMseSinks` | A playbin per A/V source and optional Rialto MSE sinks |
+| `videoDecoder`, `audioDecoder` | Explicit decoder factories in direct mode |
+| `videoConvert`, `videoFastPlayback` | Direct video conversion and the RDK fast-playback caps field |
+| `sinkSync`, `sinkProcessingDeadlineMs` | Sink clock and processing-deadline tuning, including auto-sink children created later |
+| `appsrcMaxBytes`, `pipelineLatencyMs` | Feed-ahead and overall pipeline latency bounds |
+| `stopStepMs`, `decoderSettleMs` | Opt-in platform bring-up diagnostics |
+| `rateChange` | `instant_seek`, `custom_event`, or `none` |
+
 A client written against `IMediaPipelineFactory` can use this factory or real
 Rialto's (`IMediaPipelineFactory::createFactory()`) without other changes.
+
+Standalone applications can call `ensureGstInitialized()` to adopt or
+initialise the process-global GStreamer instance. `runPlatformMain()` additionally
+installs the macOS `NSApplication` loop required by desktop video sinks.
 
 Extras that real Rialto does not offer are on `IPipelineIntrospection`, reached
 with `dynamic_cast` (null for real Rialto):

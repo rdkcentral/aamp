@@ -80,15 +80,41 @@ static_assert(DeclaresBatchDecryption<Pipeline>::value == bool(RIALTO_REF_HAS_BA
 /**
  * @brief Per-pipeline settings chosen by the host.
  *
- * Each field, when empty, falls back to its environment variable and then to
- * the built-in default.
+ * Empty sink fields fall back to the matching environment variable and then
+ * to an auto sink. Other fields have the documented built-in default.
  */
 struct PipelineOptions
 {
-	/** Video sink as a gst-launch description, e.g. "fakesink sync=true". Env RIALTO_REF_VIDEO_SINK; default autovideosink. */
+	/** Use one playbin per A/V source, as AAMP's GStreamer player does. */
+	bool usePlaybin = false;
+	/** Prefer rialtomse*sink in playbin mode when those plugins are installed. */
+	bool useRialtoMseSinks = false;
+	/** Video sink description. Env RIALTO_REF_VIDEO_SINK; default autovideosink. */
 	std::string videoSink;
-	/** Audio sink, likewise. Env RIALTO_REF_AUDIO_SINK; default autoaudiosink. */
+	/** Audio sink description. Env RIALTO_REF_AUDIO_SINK; default autoaudiosink. */
 	std::string audioSink;
+	/** Explicit decoder factory in direct mode; empty uses decodebin. */
+	std::string videoDecoder;
+	/** Explicit decoder factory in direct mode; empty uses decodebin. */
+	std::string audioDecoder;
+	/** Add videoconvert to the direct video branch. */
+	bool videoConvert = true;
+	/** Set the enable-fastplayback caps field for video. */
+	bool videoFastPlayback = false;
+	/** Synchronise sinks to the pipeline clock. */
+	bool sinkSync = true;
+	/** Maximum appsrc level in bytes; 0 selects the Rialto server defaults. */
+	uint64_t appsrcMaxBytes = 0;
+	/** Sink processing deadline in ms; 0 leaves the sink unchanged. */
+	int64_t sinkProcessingDeadlineMs = 0;
+	/** Pipeline latency in ms; 0 lets GStreamer calculate it. */
+	int64_t pipelineLatencyMs = 0;
+	/** Optional delay between teardown states in ms; intended for diagnostics. */
+	int64_t stopStepMs = 0;
+	/** Optional delay after constructing an explicit decoder, for bring-up. */
+	int64_t decoderSettleMs = 0;
+	/** "instant_seek", "custom_event", or "none". */
+	std::string rateChange = "instant_seek";
 };
 
 /**
@@ -127,6 +153,25 @@ public:
  */
 using LogHandler = std::function<void(const std::string &line)>;
 void setLogHandler(LogHandler handler);
+
+/**
+ * @brief Initialises process-global GStreamer once, adopting host ownership if
+ *        another component initialised it first.
+ *
+ * The library never deinitialises GStreamer. argv and argc may be null.
+ *
+ * @retval false with a diagnostic in error when initialisation fails.
+ */
+bool ensureGstInitialized(int *argc, char ***argv, std::string &error);
+
+/**
+ * @brief Runs a standalone body's platform main loop after initialising GStreamer.
+ *
+ * On macOS this installs the NSApplication run loop required by video sinks.
+ * Hosts which already own a main loop must call ensureGstInitialized() instead.
+ */
+int runPlatformMain(int argc, char **argv, int (*body)(int, char **, void *),
+                    void *user);
 
 /**
  * @brief Creates a GStreamer-backed media pipeline.
