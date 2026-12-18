@@ -4554,6 +4554,10 @@ AAMPStatusType StreamAbstractionAAMP_MPD::Init(TuneType tuneType)
 	if (ret == eAAMPSTATUS_OK)
 	{
 		//CheckForInitalClearPeriod() check if the current period is clear or encrypted
+		if (pushEncInitFragment)
+		{
+			aamp->mCachedEncryptedHeadersSkipped = false;
+		}
 		if (pushEncInitFragment && CheckForInitalClearPeriod())
 		{
 			AAMPLOG_MIL("StreamAbstractionAAMP_MPD: Pushing EncryptedHeaders");
@@ -4567,6 +4571,11 @@ AAMPStatusType StreamAbstractionAAMP_MPD::Init(TuneType tuneType)
 				PushEncryptedHeaders(headers);
 				aamp->mPipelineIsClear = false;
 				aamp->mEncryptedPeriodFound = false;
+			}
+			else if (ShouldSkipCachedEncryptedHeaders())
+			{
+				// Must be checked before AampStreamSinkManager::GetEncryptedHeaders(), which consumes the headers
+				aamp->mCachedEncryptedHeadersSkipped = true;
 			}
 			else
 			{
@@ -9506,6 +9515,40 @@ bool StreamAbstractionAAMP_MPD::CheckForInitalClearPeriod()
 		AAMPLOG_WARN("Initial period is clear period, trying work around");
 	}
 	return ret;
+}
+
+/**
+ * @brief Checks whether the clear-to-encrypted workaround (injecting the main asset's cached
+ * encrypted init headers into a clear asset) must be skipped
+ * @retval true if the cached headers must not be injected
+ */
+bool StreamAbstractionAAMP_MPD::ShouldSkipCachedEncryptedHeaders()
+{
+	// Direct Rialto rebuilds its pipeline and attaches fresh sources whenever this clear asset's
+	// codec differs from the sibling encrypted asset's - in that case injecting the main asset's
+	// cached encrypted init headers into this clear asset is not just unneeded, it feeds the wrong
+	// codec's headers into the demuxer and breaks playback (seen in L3 test 2027). But when the
+	// codec genuinely matches, direct Rialto reuses the existing pipeline instead of rebuilding it,
+	// and that reuse still depends on this clear asset's encrypted-init state staying consistent
+	// with the already-active pipeline - unconditionally skipping the workaround there broke L3
+	// test 2029 (EncryptedThenClearCodecMatchSwitch). Compare this asset's own candidate codec
+	// (adaptation sets are already selected by this point in Init()) against the sibling's
+	// already-negotiated codec to tell the two cases apart.
+	if (ISCONFIGSET(eAAMPConfig_useDirectRialto))
+	{
+		StreamOutputFormat videoFormat = FORMAT_INVALID;
+		StreamOutputFormat audioFormat = FORMAT_INVALID;
+		StreamOutputFormat subtitleFormat = FORMAT_INVALID;
+		GetStreamFormat(videoFormat, audioFormat, subtitleFormat);
+		if (AampStreamSinkManager::GetInstance().IsEncryptedHeadersCachedWithMatchingCodec(videoFormat, audioFormat))
+		{
+			AAMPLOG_WARN("Not skipping cached encrypted headers of main asset: codec matches the already-active encrypted sibling, direct Rialto will reuse its pipeline");
+			return false;
+		}
+		AAMPLOG_WARN("Skipping cached encrypted headers of main asset, not required with direct Rialto");
+		return true;
+	}
+	return false;
 }
 
 /**

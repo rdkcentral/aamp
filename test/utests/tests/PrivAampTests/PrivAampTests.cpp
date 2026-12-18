@@ -7296,7 +7296,32 @@ TEST_F(PrivAampTests, SetStreamCapsKeepsClearWhenHeadersNotInjected)
 }
 
 /**
- * @test PrivAampTests::SetStreamCapsPerTrackEncryptedVideoClearAudio
+ * @test PrivAampTests::SetStreamCapsKeepsClearWhenCachedEncryptedHeadersSkipped
+ * @brief Verify that clear codec caps remain clear when mCachedEncryptedHeadersSkipped is set
+ *        (e.g. direct Rialto skipped the clear-to-encrypted workaround), even though headers
+ *        are cached for the specific media type.
+ */
+TEST_F(PrivAampTests, SetStreamCapsKeepsClearWhenCachedEncryptedHeadersSkipped)
+{
+	EXPECT_CALL(*g_mockAampConfig, IsConfigSet(eAAMPConfig_UseMp4Demux))
+		.WillRepeatedly(Return(true));
+	EXPECT_CALL(*g_mockAampStreamSinkManager, IsEncryptedHeadersCached(eMEDIATYPE_VIDEO))
+		.WillRepeatedly(Return(true));
+	EXPECT_CALL(*g_mockAampStreamSinkManager, GetStreamSink(_))
+		.WillRepeatedly(Return(g_mockAampGstPlayer.get()));
+
+	p_aamp->mCachedEncryptedHeadersSkipped = true;
+
+	MediaCodecInfo codecInfo(GST_FORMAT_VIDEO_ES_H264);
+	codecInfo.mIsEncrypted = false;
+
+	p_aamp->SetStreamCaps(eMEDIATYPE_VIDEO, std::move(codecInfo));
+
+	MediaCodecInfo updated = p_aamp->GetMediaCodecInfo(eMEDIATYPE_VIDEO);
+	EXPECT_FALSE(updated.mIsEncrypted);
+}
+
+/**
  * @brief Verify that when only video has encrypted headers cached, video is forced encrypted but audio remains clear.
  */
 TEST_F(PrivAampTests, SetStreamCapsPerTrackEncryptedVideoClearAudio)
