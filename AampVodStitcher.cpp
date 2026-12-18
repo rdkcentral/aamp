@@ -35,6 +35,7 @@
 #include "AampEvent.h"
 #include "AampLogManager.h"
 #include "AampDefine.h"
+#include "AampTime.h"
 
 #include <algorithm>
 #include <chrono>
@@ -374,14 +375,21 @@ static size_t GetTimelineFloorIndex(const std::vector<uint64_t> &samples,
                                     uint64_t timescale, uint64_t pto, double sec)
 {
 	if (samples.size() < 2)
+	{
 		return 0;
-	const double target = (double)pto + sec * (double)timescale +
-	                      AAMP_VOD_SPLICE_SNAP_TOLERANCE_SEC * (double)timescale;
+	}
+	// Compare as AampTime (integer nanoseconds) so no floating point is used past this conversion
+	const AampTime limit = AampTime(sec) + AampTime(AAMP_VOD_SPLICE_SNAP_TOLERANCE_SEC);
 	size_t idx = 0;
 	for (size_t i = 0; i + 1 < samples.size(); i++)
 	{
-		if ((double)samples[i] > target)
+		AampTicks boundaryTicks(static_cast<int64_t>(samples[i]) - static_cast<int64_t>(pto),
+		                        static_cast<uint32_t>(timescale));
+		const AampTime boundary(boundaryTicks);
+		if (boundary > limit)
+		{
 			break;
+		}
 		idx = i;
 	}
 	return idx;
@@ -395,10 +403,14 @@ static bool IsTextTemplate(const std::string &body, size_t tmplPos)
 {
 	size_t asPos = body.rfind("<AdaptationSet", tmplPos);
 	if (asPos == std::string::npos)
+	{
 		return false;
+	}
 	size_t asClose = body.find("</AdaptationSet>", asPos);
 	if (asClose != std::string::npos && asClose < tmplPos)
+	{
 		return false;
+	}
 	const std::string scope = body.substr(asPos, (asClose == std::string::npos) ? std::string::npos : asClose - asPos);
 	return scope.find("contentType=\"text\"") != std::string::npos ||
 	       scope.find("mimeType=\"text/") != std::string::npos ||

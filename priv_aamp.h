@@ -1184,7 +1184,7 @@ public:
 	VideoZoomMode zoom_mode;
 	std::atomic<bool> video_muted; /**< true if video plane is logically muted */
 	std::atomic<bool> subtitles_muted; /**< true if subtitle plane is logically muted */
-	std::atomic<bool> mSubtitlesMutedForAd{false}; /**< true while the playhead is in a stitched VOD ad, so content subtitles are hidden */
+	std::atomic<bool> mInVodStitchedAd{false}; /**< true while the playhead is in a VOD stitched ad; refreshed on each progress tick */
 	int audio_volume;
 	std::vector<std::string> subscribedTags;
 	std::vector<TimedMetadata> timedMetadata;
@@ -4518,15 +4518,16 @@ private:
 	void SetSubtitleMuteInternal(bool muted);
 
 	/**
-	 *   @fn UpdateSubtitleMuteForAd
-	 *   @brief Hide subtitles while a stitched VOD ad plays, restoring the app's mute state afterwards.
-	 *          Ad periods carry no subtitles, but cues of a content text segment that straddles the
-	 *          ad splice would otherwise display against the ad.
+	 *   @fn SubtitlesMuted
+	 *   @brief Decide whether subtitles or CC should currently be hidden: the app muted them, video is
+	 *          muted, or a VOD stitched ad is playing. Ad periods carry no subtitles, so cues of a
+	 *          content text segment that straddles the ad splice would otherwise display against the ad.
+	 *          The stitched ad state is the one found by the latest progress tick, so this can be called
+	 *          from tune and seek flows without querying the position.
 	 *
-	 *   @param[in] inAd - true if the playhead is inside a stitched ad
-	 *   @return void
+	 *   @return true if subtitles should be muted
 	 */
-	void UpdateSubtitleMuteForAd(bool inAd);
+	bool SubtitlesMuted();
 
 	/**
 	 *   @fn SetCCStatusInternal
