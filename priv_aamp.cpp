@@ -13653,6 +13653,13 @@ void PrivateInstanceAAMP::SetPreferredLanguages(const char *languageList, const 
 									AAMPLOG_INFO("Recreate the TSB Session Manager");
 									CreateTsbSessionManager();
 									SetLocalAAMPTsbInjection(false);
+									{
+										// Local TSB keeps the StreamAbstraction object across the retune, so its
+										// destructor does not release the curl handles; TuneHelper() will call
+										// Init(), which takes a fresh set and would otherwise leak these.
+										auto syncLock = SyncLock();
+										CurlTerm(eCURLINSTANCE_VIDEO, DEFAULT_CURL_INSTANCE_COUNT);
+									}
 									TuneHelper(eTUNETYPE_SEEKTOLIVE);
 								}
 								else
@@ -14148,6 +14155,13 @@ void PrivateInstanceAAMP::SetPreferredTextLanguages(const char *param)
 							AAMPLOG_INFO("Recreate the TSB Session Manager and Tune to Live");
 							CreateTsbSessionManager();
 							SetLocalAAMPTsbInjection(false);
+							{
+								// Local TSB keeps the StreamAbstraction object across the retune, so its
+								// destructor does not release the curl handles; TuneHelper() will call
+								// Init(), which takes a fresh set and would otherwise leak these.
+								auto syncLock = SyncLock();
+								CurlTerm(eCURLINSTANCE_VIDEO, DEFAULT_CURL_INSTANCE_COUNT);
+							}
 							TuneHelper(eTUNETYPE_SEEKTOLIVE);
 						}
 						else
