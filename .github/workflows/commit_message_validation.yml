@@ -36,17 +36,20 @@ jobs:
             validation_failed=1
           fi
 
-          if [[ "$PR_BODY" == *"Reason for change"* ]]; then
-            echo "PR description includes 'Reason for change'."
-          else
-            echo "::error::Missing PR description field: Reason for change."
-            validation_failed=1
-          fi
-
-          if [[ "$PR_BODY" == *"Test Procedure"* ]]; then
-            echo "PR description includes 'Test Procedure'."
-          else
-            echo "::error::Missing PR description field: Test Procedure."
+          if ! awk '
+            /^[[:blank:]]*(Reason for change|Test Procedure)[[:blank:]]*:/ {
+              field = ($0 ~ /^[[:blank:]]*Reason/) ? "reason" : "test"
+              sub(/^[^:]*:/, "")
+            }
+            field && /[^[:space:]]/ { filled[field] = 1 }
+            END {
+              if (!filled["reason"])
+                print "::error::Missing or empty PR field: Reason for change."
+              if (!filled["test"])
+                print "::error::Missing or empty PR field: Test Procedure."
+              exit (!filled["reason"] || !filled["test"])
+            }
+          ' <<< "$PR_BODY"; then
             validation_failed=1
           fi
 
