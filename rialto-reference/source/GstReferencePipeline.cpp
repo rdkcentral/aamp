@@ -55,6 +55,7 @@
 
 #include <atomic>
 #include <cinttypes>
+#include <cstdio>
 #include <cstdlib>
 #include <map>
 #include <memory>
@@ -138,36 +139,6 @@ const char *toString(MediaSourceStatus status)
 	}
 }
 
-GstElement *makeElement(const char *factory)
-{
-	GstElement *element = gst_element_factory_make(factory, nullptr);
-	if (!element)
-	{
-		RREF_LOG("missing GStreamer element '%s'", factory);
-	}
-	return element;
-}
-
-/** Sink from an environment override (gst-launch syntax), else the default factory. */
-GstElement *makeSink(const char *envName, const char *defaultFactory)
-{
-	const char *description = std::getenv(envName);
-	if (!description || !*description)
-	{
-		return makeElement(defaultFactory);
-	}
-	GError *error = nullptr;
-	GstElement *sink = gst_parse_bin_from_description(description, TRUE, &error);
-	if (!sink)
-	{
-		RREF_LOG("%s='%s' invalid: %s", envName, description, error ? error->message : "unknown error");
-		g_clear_error(&error);
-		return makeElement(defaultFactory);
-	}
-	RREF_LOG("using %s='%s'", envName, description);
-	return sink;
-}
-
 template <typename Visit> void forEachBaseSink(GstElement *element, Visit visit)
 {
 	if (GST_IS_BASE_SINK(element))
@@ -192,6 +163,85 @@ template <typename Visit> void forEachBaseSink(GstElement *element, Visit visit)
 	}
 	g_value_unset(&item);
 	gst_iterator_free(it);
+}
+
+GstElement *makeElement(const char *factory)
+{
+	GstElement *element = gst_element_factory_make(factory, nullptr);
+	if (!element)
+	{
+		RREF_LOG("missing GStreamer element '%s'", factory);
+	}
+	return element;
+}
+
+/**
+ * Sink from the host's option, else the environment override (both gst-launch
+ * syntax), else the default factory.
+ */
+GstElement *makeSink(const std::string &option, const char *envName, const char *defaultFactory)
+{
+	const char *source = "option";
+	const char *description = option.empty() ? nullptr : option.c_str();
+	if (!description)
+	{
+		source = envName;
+		description = std::getenv(envName);
+	}
+	if (!description || !*description)
+	{
+		return makeElement(defaultFactory);
+	}
+	GError *error = nullptr;
+	GstElement *sink = gst_parse_bin_from_description(description, TRUE, &error);
+	if (!sink)
+	{
+		RREF_LOG("%s sink '%s' invalid: %s", source, description, error ? error->message : "unknown error");
+		g_clear_error(&error);
+		return makeElement(defaultFactory);
+	}
+	RREF_LOG("using %s sink '%s'", source, description);
+	return sink;
+}
+
+void appendJsonString(std::string &out, const char *value)
+{
+	out += '"';
+	for (const char *c = value ? value : ""; *c; ++c)
+	{
+		const unsigned char ch = static_cast<unsigned char>(*c);
+		if (ch == '"' || ch == '\\')
+		{
+			out += '\\';
+			out += *c;
+		}
+		else if (ch < 0x20)
+		{
+			char escaped[8];
+			std::snprintf(escaped, sizeof(escaped), "\\u%04x", ch);
+			out += escaped;
+		}
+		else
+		{
+			out += *c;
+		}
+	}
+	out += '"';
+}
+
+/** Factory name of a sink, or of each base sink inside a sink bin. */
+std::string sinkFactoryNames(GstElement *sink)
+{
+	std::string names;
+	forEachBaseSink(sink, [&names](GstElement *element) {
+		GstElementFactory *factory = gst_element_get_factory(element);
+		if (!names.empty())
+		{
+			names += ',';
+		}
+		names += factory ? GST_OBJECT_NAME(factory) : GST_OBJECT_NAME(element);
+	});
+	return names;
 }
 
 struct SegmentData
@@ -226,9 +276,10 @@ struct Stream
 
 	GstCaps *caps{nullptr}; // caps committed to appsrc, owned
 
-	// Written by appsrc callbacks on streaming threads.
+	// Written by appsrc callbacks and pad probes on streaming threads.
 	std::atomic<bool> needData{false};
 	std::atomic<bool> firstFrameReported{false};
+	std::atomic<int64_t> lastSinkTimestampNs{-1};
 
 	// Guarded by GstReferencePipeline::m_mutex.
 	uint32_t pendingRequestId{0};
@@ -275,11 +326,12 @@ struct Stream
 	}
 };
 
-class GstReferencePipeline final : public IMediaPipeline
+class GstReferencePipeline final : public IMediaPipeline, public IPipelineIntrospection
 {
 public:
-	GstReferencePipeline(std::weak_ptr<IMediaPipelineClient> client, const VideoRequirements &requirements)
-		: m_client(std::move(client))
+	GstReferencePipeline(std::weak_ptr<IMediaPipelineClient> client, const VideoRequirements &requirements,
+	                     const PipelineOptions &options)
+		: m_client(std::move(client)), m_options(options)
 	{
 		RREF_LOG("created (maxWidth=%u maxHeight=%u)", requirements.maxWidth, requirements.maxHeight);
 	}
@@ -474,10 +526,13 @@ public:
 			stream.pendingRequestId = 0;
 			stream.dropStaged();
 			stream.eos = false;
-			stream.firstFrameReported = false;
 			stream.initialPositions = {SegmentData{position, true, 1.0, kUndefinedPosition}};
 			flushAppSrcLocked(stream, true);
+			// After the flush: no buffer from before the seek can reach the sink any more.
+			stream.firstFrameReported = false;
+			stream.lastSinkTimestampNs = -1;
 		}
+		++m_flushGeneration;
 		// Posted under the lock so it precedes any data request issued after it.
 		notifyState(PlaybackState::SEEK_DONE);
 		for (auto &entry : m_streams)
@@ -718,9 +773,11 @@ public:
 		stream->dropStaged();
 		stream->initialPositions.clear();
 		stream->eos = false;
-		stream->firstFrameReported = false;
 		m_eosNotified = false;
 		flushAppSrcLocked(*stream, resetTime);
+		stream->firstFrameReported = false;
+		stream->lastSinkTimestampNs = -1;
+		++m_flushGeneration;
 		notify([sourceId](IMediaPipelineClient &client) { client.notifySourceFlushed(sourceId); });
 		issueRequestLocked(*stream);
 		return true;
@@ -781,6 +838,137 @@ public:
 		}
 		duration = value;
 		return true;
+	}
+
+	// ---- Rialto API added after v0.22.1 (present per RIALTO_REF_HAS_*) ---
+
+#if RIALTO_REF_HAS_REPORT_DECODE_ERRORS
+	bool setReportDecodeErrors(int32_t sourceId, bool reportDecodeErrors) override
+	{
+		RREF_LOG("setReportDecodeErrors: sourceId=%d report=%d (decode errors are reported as FAILURE)", sourceId,
+		         reportDecodeErrors);
+		return true;
+	}
+#endif
+
+#if RIALTO_REF_HAS_QUEUED_FRAMES
+	bool getQueuedFrames(int32_t sourceId, uint32_t &queuedFrames) override
+	{
+		std::lock_guard<std::mutex> lock(m_mutex);
+		Stream *stream = findStreamLocked(sourceId);
+		if (!stream || !stream->appsrc)
+		{
+			return false;
+		}
+		guint64 buffers = 0;
+		// appsrc reports its buffer count from GStreamer 1.20.
+		if (g_object_class_find_property(G_OBJECT_GET_CLASS(stream->appsrc), "current-level-buffers"))
+		{
+			g_object_get(stream->appsrc, "current-level-buffers", &buffers, nullptr);
+		}
+		queuedFrames = static_cast<uint32_t>(buffers + stream->staged.size());
+		return true;
+	}
+#endif
+
+#if RIALTO_REF_HAS_FRAME_COUNTERS
+	bool getFrameCounters(int32_t sourceId, VideoFrameCounters &out) const override
+	{
+		uint64_t rendered = 0;
+		uint64_t dropped = 0;
+		if (!const_cast<GstReferencePipeline *>(this)->getStats(sourceId, rendered, dropped))
+		{
+			return false;
+		}
+		out.renderedFrames = rendered;
+		out.droppedFrames = dropped;
+		out.corruptedFrames = 0;
+		return true;
+	}
+#endif
+
+#if RIALTO_REF_HAS_METRIC_SUBSCRIPTION
+	bool setMetricSubscription(const std::vector<MetricType> &types) override
+	{
+		RREF_LOG("setMetricSubscription: %zu types (metrics are not reported)", types.size());
+		return true;
+	}
+#endif
+
+#if RIALTO_REF_HAS_BATCH_DECRYPTION
+	bool setBatchDecryption(bool batchDecryption) override
+	{
+		RREF_LOG("setBatchDecryption: %d (decryption is not supported)", batchDecryption);
+		return true;
+	}
+#endif
+
+	// ---- IPipelineIntrospection ---------------------------------------------
+
+	bool getRenderedTimestamp(int32_t sourceId, int64_t &timeStampNs) override
+	{
+		std::lock_guard<std::mutex> lock(m_mutex);
+		Stream *stream = findStreamLocked(sourceId);
+		if (!stream)
+		{
+			return false;
+		}
+		const int64_t value = stream->lastSinkTimestampNs;
+		if (value < 0)
+		{
+			return false;
+		}
+		timeStampNs = value;
+		return true;
+	}
+
+	bool getQueuedBytes(int32_t sourceId, uint64_t &queuedBytes) override
+	{
+		std::lock_guard<std::mutex> lock(m_mutex);
+		Stream *stream = findStreamLocked(sourceId);
+		if (!stream || !stream->appsrc)
+		{
+			return false;
+		}
+		uint64_t bytes = gst_app_src_get_current_level_bytes(GST_APP_SRC(stream->appsrc));
+		for (const auto &sample : stream->staged)
+		{
+			bytes += gst_buffer_get_size(sample.buffer);
+		}
+		queuedBytes = bytes;
+		return true;
+	}
+
+	std::string describe() override
+	{
+		std::lock_guard<std::mutex> lock(m_mutex);
+		std::string out = "{\"backend\":\"rialto-reference\",\"gst_version\":";
+		gchar *version = gst_version_string();
+		appendJsonString(out, version);
+		g_free(version);
+		out += ",\"sources\":[";
+		bool first = true;
+		for (auto &entry : m_streams)
+		{
+			const Stream &stream = *entry.second;
+			out += first ? "" : ",";
+			first = false;
+			out += "{\"id\":" + std::to_string(stream.id) + ",\"type\":";
+			appendJsonString(out, toString(stream.type));
+			out += ",\"mime\":";
+			appendJsonString(out, stream.mimeType.c_str());
+			out += ",\"caps\":";
+			gchar *caps = stream.caps ? gst_caps_to_string(stream.caps) : nullptr;
+			appendJsonString(out, caps);
+			g_free(caps);
+			out += ",\"sink\":";
+			appendJsonString(out, stream.sink ? sinkFactoryNames(stream.sink).c_str() : "");
+			out += ",\"removed\":";
+			out += stream.removed ? "true" : "false";
+			out += "}";
+		}
+		out += "]}";
+		return out;
 	}
 
 private:
@@ -845,13 +1033,13 @@ private:
 					stream.balance = balance;
 					chain.push_back(balance);
 				}
-				ok = add(makeSink("RIALTO_REF_VIDEO_SINK", "autovideosink"));
+				ok = add(makeSink(m_options.videoSink, "RIALTO_REF_VIDEO_SINK", "autovideosink"));
 			}
 		}
 		else if (isAudio)
 		{
 			ok = add(makeElement("queue")) && add(makeElement("audioconvert")) && add(makeElement("audioresample")) &&
-			     add(makeElement("volume")) && add(makeSink("RIALTO_REF_AUDIO_SINK", "autoaudiosink"));
+			     add(makeElement("volume")) && add(makeSink(m_options.audioSink, "RIALTO_REF_AUDIO_SINK", "autoaudiosink"));
 			if (ok)
 			{
 				stream.volume = chain[chain.size() - 2];
@@ -1437,16 +1625,25 @@ private:
 		gst_object_unref(sinkPad);
 	}
 
-	static GstPadProbeReturn onSinkBuffer(GstPad *, GstPadProbeInfo *, gpointer user)
+	static GstPadProbeReturn onSinkBuffer(GstPad *, GstPadProbeInfo *info, gpointer user)
 	{
 		auto *stream = static_cast<Stream *>(user);
+		if (GstBuffer *buffer = GST_PAD_PROBE_INFO_BUFFER(info); buffer && GST_BUFFER_PTS_IS_VALID(buffer))
+		{
+			stream->lastSinkTimestampNs = static_cast<int64_t>(GST_BUFFER_PTS(buffer));
+		}
 		if (stream->type != MediaSourceType::SUBTITLE && !stream->firstFrameReported.exchange(true))
 		{
 			GstReferencePipeline *self = stream->owner;
 			const int32_t sourceId = stream->id;
-			self->m_worker.post([self]() {
+			const uint64_t generation = self->m_flushGeneration;
+			self->m_worker.post([self, generation]() {
 				std::lock_guard<std::mutex> lock(self->m_mutex);
-				self->m_seekRenderPending = false;
+				// A frame from before a later seek does not end that seek.
+				if (generation == self->m_flushGeneration)
+				{
+					self->m_seekRenderPending = false;
+				}
 			});
 			RREF_LOG("first frame at sink for sourceId=%d", sourceId);
 			self->notify([sourceId](IMediaPipelineClient &client) { client.notifyFirstFrameReceived(sourceId); });
@@ -1484,6 +1681,7 @@ private:
 	// ---- members ------------------------------------------------------------
 
 	std::weak_ptr<IMediaPipelineClient> m_client;
+	const PipelineOptions m_options;
 
 	std::mutex m_mutex;
 	GstElement *m_pipeline{nullptr};
@@ -1502,6 +1700,8 @@ private:
 	double m_volume{1.0};
 	int64_t m_lastSeekPositionNs{-1};
 	bool m_seekRenderPending{false};
+	// Bumped after every flush; read by streaming threads.
+	std::atomic<uint64_t> m_flushGeneration{0};
 	int64_t m_autoAnchorNs{-1};
 	std::map<int32_t, bool> m_immediateOutput;
 	std::string m_textTrackIdentifier;
@@ -1518,17 +1718,23 @@ private:
 class GstReferencePipelineFactory final : public IMediaPipelineFactory
 {
 public:
+	explicit GstReferencePipelineFactory(const PipelineOptions &options) : m_options(options) {}
+
 	std::unique_ptr<IMediaPipeline> createMediaPipeline(std::weak_ptr<IMediaPipelineClient> client,
 	                                                    const VideoRequirements &videoRequirements) const override
 	{
-		return createGstMediaPipeline(std::move(client), videoRequirements);
+		return createGstMediaPipeline(std::move(client), videoRequirements, m_options);
 	}
+
+private:
+	const PipelineOptions m_options;
 };
 
 } // namespace
 
 std::unique_ptr<IMediaPipeline> createGstMediaPipeline(std::weak_ptr<IMediaPipelineClient> client,
-                                                       const VideoRequirements &videoRequirements)
+                                                       const VideoRequirements &videoRequirements,
+                                                       const PipelineOptions &options)
 {
 	if (!gst_is_initialized())
 	{
@@ -1540,12 +1746,12 @@ std::unique_ptr<IMediaPipeline> createGstMediaPipeline(std::weak_ptr<IMediaPipel
 			return nullptr;
 		}
 	}
-	return std::make_unique<GstReferencePipeline>(std::move(client), videoRequirements);
+	return std::make_unique<GstReferencePipeline>(std::move(client), videoRequirements, options);
 }
 
-std::shared_ptr<IMediaPipelineFactory> createGstMediaPipelineFactory()
+std::shared_ptr<IMediaPipelineFactory> createGstMediaPipelineFactory(const PipelineOptions &options)
 {
-	return std::make_shared<GstReferencePipelineFactory>();
+	return std::make_shared<GstReferencePipelineFactory>(options);
 }
 
 } // namespace rialto_reference

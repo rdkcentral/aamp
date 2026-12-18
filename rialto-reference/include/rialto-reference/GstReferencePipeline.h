@@ -37,32 +37,115 @@
 #define RIALTO_REFERENCE_GST_REFERENCE_PIPELINE_H
 
 #include "IMediaPipeline.h"
+#include "rialto-reference/Config.h"
 
+#include <cstdint>
+#include <functional>
 #include <memory>
+#include <string>
+#include <type_traits>
 
 namespace rialto_reference
 {
+
+namespace detail
+{
+#define RIALTO_REF_DECLARES(Trait, method)                                                                              \
+	template <typename T, typename = void> struct Trait : std::false_type                                              \
+	{                                                                                                                  \
+	};                                                                                                                 \
+	template <typename T> struct Trait<T, std::void_t<decltype(&T::method)>> : std::true_type                          \
+	{                                                                                                                  \
+	};
+RIALTO_REF_DECLARES(DeclaresReportDecodeErrors, setReportDecodeErrors)
+RIALTO_REF_DECLARES(DeclaresQueuedFrames, getQueuedFrames)
+RIALTO_REF_DECLARES(DeclaresFrameCounters, getFrameCounters)
+RIALTO_REF_DECLARES(DeclaresMetricSubscription, setMetricSubscription)
+RIALTO_REF_DECLARES(DeclaresBatchDecryption, setBatchDecryption)
+#undef RIALTO_REF_DECLARES
+
+using Pipeline = firebolt::rialto::IMediaPipeline;
+static_assert(DeclaresReportDecodeErrors<Pipeline>::value == bool(RIALTO_REF_HAS_REPORT_DECODE_ERRORS),
+              "rialto-reference: Rialto header mismatch (setReportDecodeErrors); rebuild with these headers");
+static_assert(DeclaresQueuedFrames<Pipeline>::value == bool(RIALTO_REF_HAS_QUEUED_FRAMES),
+              "rialto-reference: Rialto header mismatch (getQueuedFrames); rebuild with these headers");
+static_assert(DeclaresFrameCounters<Pipeline>::value == bool(RIALTO_REF_HAS_FRAME_COUNTERS),
+              "rialto-reference: Rialto header mismatch (getFrameCounters); rebuild with these headers");
+static_assert(DeclaresMetricSubscription<Pipeline>::value == bool(RIALTO_REF_HAS_METRIC_SUBSCRIPTION),
+              "rialto-reference: Rialto header mismatch (setMetricSubscription); rebuild with these headers");
+static_assert(DeclaresBatchDecryption<Pipeline>::value == bool(RIALTO_REF_HAS_BATCH_DECRYPTION),
+              "rialto-reference: Rialto header mismatch (setBatchDecryption); rebuild with these headers");
+} // namespace detail
+
+/**
+ * @brief Per-pipeline settings chosen by the host.
+ *
+ * Each field, when empty, falls back to its environment variable and then to
+ * the built-in default.
+ */
+struct PipelineOptions
+{
+	/** Video sink as a gst-launch description, e.g. "fakesink sync=true". Env RIALTO_REF_VIDEO_SINK; default autovideosink. */
+	std::string videoSink;
+	/** Audio sink, likewise. Env RIALTO_REF_AUDIO_SINK; default autoaudiosink. */
+	std::string audioSink;
+};
+
+/**
+ * @brief Optional observations beyond the Rialto API.
+ *
+ * Pipelines created by this library implement it; real Rialto does not. Reach
+ * it with dynamic_cast from the IMediaPipeline and fall back when it is absent.
+ */
+class IPipelineIntrospection
+{
+public:
+	virtual ~IPipelineIntrospection() = default;
+
+	/**
+	 * @brief Timestamp of the latest buffer to reach the source's sink input,
+	 *        on the client's timeline (not necessarily presented yet).
+	 *
+	 * @retval false if the source is unknown or nothing has reached its sink.
+	 */
+	virtual bool getRenderedTimestamp(int32_t sourceId, int64_t &timeStampNs) = 0;
+
+	/**
+	 * @brief Bytes accepted by addSegment() and not yet taken from the
+	 *        source's appsrc by the pipeline.
+	 */
+	virtual bool getQueuedBytes(int32_t sourceId, uint64_t &queuedBytes) = 0;
+
+	/** @brief Backend, GStreamer version and per-source elements and caps, as one JSON object. */
+	virtual std::string describe() = 0;
+};
+
+/**
+ * @brief Receives every log line ("[RialtoRef]..." without a trailing newline).
+ *
+ * Process-wide. An empty handler restores the default, which writes to stderr.
+ */
+using LogHandler = std::function<void(const std::string &line)>;
+void setLogHandler(LogHandler handler);
 
 /**
  * @brief Creates a GStreamer-backed media pipeline.
  *
  * Initialises GStreamer if the host process has not already done so.
- *
- * Environment overrides (all optional):
- *  - RIALTO_REF_VIDEO_SINK / RIALTO_REF_AUDIO_SINK: a gst-launch style
- *    description of the sink, e.g. "fakesink sync=true" for headless runs.
- *  - RIALTO_REF_VERBOSE=1: per-request logging.
+ * RIALTO_REF_VERBOSE=1 in the environment adds per-request logging.
  *
  * @retval the pipeline, or nullptr if GStreamer could not be initialised.
  */
 std::unique_ptr<firebolt::rialto::IMediaPipeline>
 createGstMediaPipeline(std::weak_ptr<firebolt::rialto::IMediaPipelineClient> client,
-                       const firebolt::rialto::VideoRequirements &videoRequirements);
+                       const firebolt::rialto::VideoRequirements &videoRequirements,
+                       const PipelineOptions &options = PipelineOptions{});
 
 /**
- * @brief Creates a factory producing GStreamer-backed media pipelines.
+ * @brief Creates a factory producing GStreamer-backed media pipelines with the given options.
  */
-std::shared_ptr<firebolt::rialto::IMediaPipelineFactory> createGstMediaPipelineFactory();
+std::shared_ptr<firebolt::rialto::IMediaPipelineFactory>
+createGstMediaPipelineFactory(const PipelineOptions &options = PipelineOptions{});
 
 } // namespace rialto_reference
 
