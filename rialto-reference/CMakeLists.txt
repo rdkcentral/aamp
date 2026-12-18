@@ -34,7 +34,7 @@
 
 cmake_minimum_required(VERSION 3.13)
 
-project(RialtoReferencePipeline VERSION 1.0.0 LANGUAGES CXX)
+project(RialtoReferencePipeline VERSION 1.1.0 LANGUAGES CXX)
 
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     set(RIALTO_REFERENCE_TOP_LEVEL ON)
