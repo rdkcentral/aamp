@@ -390,6 +390,13 @@ private:
 	std::vector<std::shared_ptr<AampTsbAdMetaData>> MergeAndSortAdMetaData(std::list<std::shared_ptr<AampTsbAdMetaData>> reservationList,
 													 					   std::list<std::shared_ptr<AampTsbAdMetaData>> placementList);
 
+	/**
+	 * @brief Add ad metadata, ensuring a START is never positioned before the preceding END
+	 * @param[in] metaData - Ad metadata to add
+	 * @return true if added
+	 */
+	bool AddAdMetaData(const std::shared_ptr<AampTsbAdMetaData>& metaData);
+
 	bool mInitialized_;
 	std::atomic_bool mStopThread_;			// This variable is atomic because it can be accessed from multiple threads
 
@@ -415,6 +422,9 @@ private:
 	AampTime  mCurrentWritePosition; /**< The last fragment position written to the TSB */
 	std::shared_ptr<AampTsbMetaData> mLastAdReservationMetaDataProcessed; /**< Last ad reservation metadata processed */
 	std::shared_ptr<AampTsbMetaData> mLastAdPlacementMetaDataProcessed; /**< Last ad placement metadata processed */
+	std::mutex mAdMetaDataWriteMutex; /**< Protects the last recorded ad metadata pointers */
+	std::shared_ptr<AampTsbAdMetaData> mLastRecordedAdReservation; /**< Last ad reservation metadata recorded into TSB */
+	std::shared_ptr<AampTsbAdMetaData> mLastRecordedAdPlacement; /**< Last ad placement metadata recorded into TSB */
 public:
 	PrivateInstanceAAMP *mAamp; /**< AAMP player's private instance */
 	std::shared_ptr<IsoBmffHelper> mIsoBmffHelper; /**< ISO BMFF helper object */
