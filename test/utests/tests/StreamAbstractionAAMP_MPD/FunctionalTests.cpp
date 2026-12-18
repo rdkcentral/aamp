@@ -1404,6 +1404,8 @@ TEST_F(FunctionalTests, Init_DirectRialto_ClearPeriod_SkipsCachedEncryptedHeader
 		.WillRepeatedly(Return(true));
 	EXPECT_CALL(*g_mockAampStreamSinkManager, IsEncryptedHeadersCached())
 		.WillRepeatedly(Return(true));
+	EXPECT_CALL(*g_mockAampStreamSinkManager, IsEncryptedHeadersCachedWithMatchingCodec(_, _))
+		.WillRepeatedly(Return(false));
 	EXPECT_CALL(*g_mockAampStreamSinkManager, GetEncryptedHeaders(_)).Times(0);
 	EXPECT_CALL(*g_mockPrivateInstanceAAMP, SetTrackEncrypted(_, true)).Times(0);
 
@@ -1428,11 +1430,45 @@ TEST_F(FunctionalTests, Init_DirectRialto_ClearPeriod_SkipsWorkaroundEvenWithout
 		.WillRepeatedly(Return(true));
 	EXPECT_CALL(*g_mockAampStreamSinkManager, IsEncryptedHeadersCached())
 		.WillRepeatedly(Return(false));
+	EXPECT_CALL(*g_mockAampStreamSinkManager, IsEncryptedHeadersCachedWithMatchingCodec(_, _))
+		.WillRepeatedly(Return(false));
 	EXPECT_CALL(*g_mockAampStreamSinkManager, GetEncryptedHeaders(_)).Times(0);
 	EXPECT_CALL(*g_mockPrivateInstanceAAMP, SetTrackEncrypted(_, true)).Times(0);
 
 	EXPECT_EQ(InitializeMPD(gClearAvcAacManifest), eAAMPSTATUS_OK);
 	EXPECT_TRUE(mPrivateInstanceAAMP->mCachedEncryptedHeadersSkipped);
+}
+
+/**
+ * @brief With direct Rialto, when this clear asset's codec matches the already-active encrypted
+ * sibling's negotiated codec, direct Rialto reuses the sibling's pipeline instead of rebuilding it,
+ * so the cross-player workaround must still apply - cached encrypted headers are injected and the
+ * tracks forced encrypted, exactly like the Rialto-sink/non-Rialto path. Unconditionally skipping
+ * this for direct Rialto broke L3 test 2029 (EncryptedThenClearCodecMatchSwitch).
+ */
+TEST_F(FunctionalTests, Init_DirectRialto_ClearPeriod_CodecMatch_KeepsCachedEncryptedHeadersWorkaround)
+{
+	mBoolConfigSettings[eAAMPConfig_useDirectRialto] = true;
+	mBoolConfigSettings[eAAMPConfig_UseMp4Demux] = true;
+
+	EXPECT_CALL(*g_mockMediaStreamContext, CacheFragment(_, _, _, _, _, true, _, _, _))
+		.Times(AnyNumber())
+		.WillRepeatedly(Return(true));
+	EXPECT_CALL(*g_mockAampStreamSinkManager, GetEncryptedHeaders(_))
+		.WillRepeatedly(Invoke([](std::map<int, std::string>& headers) { headers.clear(); }));
+	EXPECT_CALL(*g_mockAampStreamSinkManager, IsEncryptedHeadersCached())
+		.WillRepeatedly(Return(true));
+	EXPECT_CALL(*g_mockAampStreamSinkManager, IsEncryptedHeadersCached(_))
+		.WillRepeatedly(Return(true));
+	EXPECT_CALL(*g_mockAampStreamSinkManager, IsEncryptedHeadersCachedWithMatchingCodec(_, _))
+		.WillRepeatedly(Return(true));
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, SetTrackEncrypted(eMEDIATYPE_VIDEO, true))
+		.Times(AtLeast(1));
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, SetTrackEncrypted(eMEDIATYPE_AUDIO, true))
+		.Times(AtLeast(1));
+
+	EXPECT_EQ(InitializeMPD(gClearAvcAacManifest), eAAMPSTATUS_OK);
+	EXPECT_FALSE(mPrivateInstanceAAMP->mCachedEncryptedHeadersSkipped);
 }
 
 /**
