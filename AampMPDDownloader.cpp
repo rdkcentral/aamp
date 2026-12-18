@@ -1129,7 +1129,7 @@ double AampMPDDownloader::getManifestSegmentDurationSec(const ManifestDownloadRe
 			const uint32_t timeScale = segmentTemplates.GetTimescale();
 			if (duration > 0 && timeScale > 0)
 			{
-				AAMPLOG_INFO("Manifest segment duration %.3fs from ComputeFragmentDuration", ComputeFragmentDuration(duration, timeScale));
+				AAMPLOG_INFO("Manifest segment duration %.3fs from SegmentTemplate", ComputeFragmentDuration(duration, timeScale));
 				return ComputeFragmentDuration(duration, timeScale);
 			}
 		}
