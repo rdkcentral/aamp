@@ -34,9 +34,12 @@ The simulator implements:
 
 ## Pipeline backends
 
-`IMediaPipelineFactory::createMediaPipeline()` picks a backend for each
-pipeline from the `RIALTO_SIM_BACKEND` environment variable. With
-`useDirectRialto=true`, AAMP sets it from the `rialtoSimBackend` config:
+With `useDirectRialto=true`, each AAMP player picks its backend from its own
+`rialtoSimBackend` config through the simulator-only
+`rialto_simulator::createMediaPipelineFactory()` (`RialtoSimulatorBackend.h`),
+so players in one process can use different backends. When that config is
+empty, and for other clients of `IMediaPipelineFactory::createFactory()`, each
+pipeline uses the `RIALTO_SIM_BACKEND` environment variable:
 
 | Value | Backend |
 |-------|---------|

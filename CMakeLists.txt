@@ -70,8 +70,8 @@ find_package(Rialto)
 # can still compile.  The simulator drives DirectRialto callbacks for L2 tests.
 if(NOT RIALTO_FOUND)
 	message(STATUS "Rialto client library not found — building simulator from test/rialto/")
-	# Optional GStreamer reference pipeline, selectable at runtime in the
-	# simulator with RIALTO_SIM_BACKEND=gst (or the rialtoSimBackend config).
+	# Optional GStreamer reference pipeline, selected per player with the
+	# rialtoSimBackend config (or process-wide with RIALTO_SIM_BACKEND=gst).
 	option(RIALTO_SIM_GST_REFERENCE "Build the GStreamer reference pipeline into the Rialto simulator" ON)
 	if(RIALTO_SIM_GST_REFERENCE)
 		add_subdirectory(rialto-reference)
@@ -636,6 +636,11 @@ set(LIBAAMP_SOURCES "${LIBAAMP_SOURCES}" "${LIBAAMP_MOCK_SOURCES}")
 add_library(aamp SHARED ${LIBAAMP_SOURCES})
 target_link_libraries(aamp tsb mp4demux ${LIBAAMP_DEPENDS} ${LIBAAMP_MOCK_DEPENDS})
 set_target_properties(aamp PROPERTIES COMPILE_FLAGS "${COMMON_COMPILE_FLAGS}")
+if(NOT RIALTO_FOUND)
+	# Per-player simulator backend selection (test/rialto/RialtoSimulatorBackend.h).
+	target_compile_definitions(aamp PRIVATE AAMP_RIALTO_SIMULATOR=1)
+	target_include_directories(aamp PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/test/rialto)
+endif()
 set_target_properties(aamp PROPERTIES PUBLIC_HEADER "main_aamp.h")
 set_target_properties(aamp PROPERTIES PRIVATE_HEADER "priv_aamp.h")
 install(TARGETS aamp

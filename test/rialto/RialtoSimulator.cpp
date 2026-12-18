@@ -39,6 +39,7 @@
 #include "IMediaKeys.h"
 #include "IClientLogControl.h"
 #include "IControl.h"
+#include "RialtoSimulatorBackend.h"
 
 #ifdef RIALTO_SIM_GST_REFERENCE
 #include "rialto-reference/GstReferencePipeline.h"
@@ -1431,14 +1432,20 @@ private:
 // SimMediaPipelineFactory
 // ===========================================================================
 
-// The pipeline backend is chosen per pipeline from RIALTO_SIM_BACKEND:
+// The pipeline backend is the factory's (rialto_simulator::createMediaPipelineFactory),
+// else RIALTO_SIM_BACKEND, read for each pipeline:
 //   "sim" (default) - SimMediaPipeline above: no decode, modelled clock.
 //   "gst"           - rialto-reference GStreamer pipeline: real decode and
 //                     render (when built with RIALTO_SIM_GST_REFERENCE).
-static bool UseGstBackend()
+static bool UseGstBackend(const std::string &factoryBackend)
 {
-	const char *backend = std::getenv("RIALTO_SIM_BACKEND");
-	if (!backend || std::string(backend) != "gst")
+	std::string backend = factoryBackend;
+	if (backend.empty())
+	{
+		const char *env = std::getenv("RIALTO_SIM_BACKEND");
+		backend = env ? env : "";
+	}
+	if (backend != "gst")
 	{
 		return false;
 	}
@@ -1453,22 +1460,27 @@ static bool UseGstBackend()
 class SimMediaPipelineFactory : public IMediaPipelineFactory
 {
 public:
+	explicit SimMediaPipelineFactory(std::string backend = "") : m_backend(std::move(backend)) {}
+
 	std::unique_ptr<IMediaPipeline> createMediaPipeline(
 		std::weak_ptr<IMediaPipelineClient> client,
 		const VideoRequirements &videoRequirements) const override
 	{
 #ifdef RIALTO_SIM_GST_REFERENCE
-		if (UseGstBackend())
+		if (UseGstBackend(m_backend))
 		{
 			RIALTO_SIM_LOG("createMediaPipeline: backend=gst");
 			return rialto_reference::createGstMediaPipeline(client, videoRequirements);
 		}
 #else
-		(void)UseGstBackend();
+		(void)UseGstBackend(m_backend);
 #endif
 		RIALTO_SIM_LOG("createMediaPipeline: backend=sim");
 		return std::make_unique<SimMediaPipeline>(client, videoRequirements);
 	}
+
+private:
+	std::string m_backend;
 };
 
 // ===========================================================================
@@ -1643,3 +1655,13 @@ void IMediaPipeline::MediaSegmentVideo::copy(const MediaSegmentVideo &other)
 }
 
 } // namespace firebolt::rialto
+
+std::shared_ptr<firebolt::rialto::IMediaPipelineFactory>
+rialto_simulator::createMediaPipelineFactory(const std::string &backend)
+{
+	if (backend.empty())
+	{
+		return firebolt::rialto::IMediaPipelineFactory::createFactory();
+	}
+	return std::make_shared<firebolt::rialto::SimMediaPipelineFactory>(backend);
+}

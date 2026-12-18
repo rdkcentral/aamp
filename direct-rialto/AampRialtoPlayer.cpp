@@ -34,6 +34,9 @@
 #include "AampRialtoControlBackend.h"
 #include "AampRialtoMonitorAV.h"
 #include "PlayerCCManager.h"
+#ifdef AAMP_RIALTO_SIMULATOR
+#include "RialtoSimulatorBackend.h"
+#endif
 #include <glib.h>
 #include <chrono>
 #include <cinttypes>
@@ -694,7 +697,15 @@ void AampRialtoPlayer::Configure(
 	}
 	if (!m_pipelineFactory)
 	{
+#ifdef AAMP_RIALTO_SIMULATOR
+		// Simulator builds take this player's rialtoSimBackend, so players in
+		// one process can use different backends.
+		const std::string simBackend = m_aamp->mConfig->GetConfigValue(eAAMPConfig_RialtoSimBackend);
+		AAMPLOG_MIL("Rialto simulator backend '%s'", simBackend.empty() ? "default" : simBackend.c_str());
+		m_pipelineFactory = rialto_simulator::createMediaPipelineFactory(simBackend);
+#else
 		m_pipelineFactory = firebolt::rialto::IMediaPipelineFactory::createFactory();
+#endif
 	}
 	if (!m_pipelineCapabilities)
 	{
