@@ -163,7 +163,6 @@ public:
 
 	void TearDown() override
 	{
-		mPrivateInstanceAAMP->GetAampTrackWorkerManager()->RemoveWorkers();
 		delete mStreamAbstractionAAMP_MPD;
 		mStreamAbstractionAAMP_MPD = nullptr;
 		delete mPrivateInstanceAAMP;

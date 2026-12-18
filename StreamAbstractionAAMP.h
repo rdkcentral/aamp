@@ -1581,6 +1581,11 @@ public:
 	virtual void StopInjection(void) { }
 
 	/**
+	 *   @brief Stop the track download workers, if any.
+	 */
+	virtual void StopWorkers(void) { }
+
+	/**
 	 *   @brief Start injection of fragments.
 	 */
 	virtual void StartInjection(void) { }
