@@ -689,6 +689,87 @@ TEST(AampVodStitcherTrimPeriodTests, TwoSplicesSnappingToSameBoundary_EmptyMiddl
 
 namespace
 {
+// 30s text segments (timescale 48000) over 120s, as in a field TTML track
+constexpr size_t kText = 2;
+
+std::string TextTimeline()
+{
+	return "<S t=\"0\" d=\"1440000\" r=\"3\"/>";
+}
+
+std::string TextAdaptationSet(const std::string &timeline = TextTimeline())
+{
+	return "<AdaptationSet contentType=\"text\" mimeType=\"application/mp4\" codecs=\"stpp.ttml.im1t\">\n"
+		   "<SegmentTemplate timescale=\"48000\" media=\"text-$Number$.mp4\" initialization=\"text-init.mp4\">\n"
+		   "<SegmentTimeline>\n" + timeline + "\n</SegmentTimeline>\n"
+		   "</SegmentTemplate>\n"
+		   "<Representation id=\"text\" bandwidth=\"1000\"/>\n"
+		   "</AdaptationSet>\n";
+}
+
+// Video and audio with 1.92s segments covering the same 120s
+std::string AvTimeline()
+{
+	return "<S t=\"0\" d=\"92160\" r=\"61\"/><S d=\"46080\"/>";
+}
+
+std::string TextPeriodBody()
+{
+	return AdaptationSet("video", "startNumber=\"1\" ", AvTimeline()) +
+		   AdaptationSet("audio", "", AvTimeline()) + TextAdaptationSet();
+}
+} // namespace
+
+/**
+ * @brief A text segment straddling the splice (34.56s inside the 30s-60s segment) is kept at the
+ *        end of the pre-splice slice and is also the first segment of the post-splice slice, so
+ *        its cues after the splice are not lost.
+ */
+TEST(AampVodStitcherTrimPeriodTests, TextTrack_StraddlingSegment_StartsPostSpliceSliceAtContainingSegment)
+{
+	const double splice = 34.56; // inside text segment [30s, 60s)
+	std::vector<Track> pre = TrimBody(TextPeriodBody(), 0.0, splice, 3);
+	std::vector<Track> post = TrimBody(TextPeriodBody(), splice, 0.0, 3);
+	ASSERT_EQ(pre.size(), 3u);
+	ASSERT_EQ(post.size(), 3u);
+
+	// Text: straddling segment [30s, 60s) is in both slices
+	EXPECT_EQ(pre[kText].End(), Ticks(60.0));
+	EXPECT_EQ(post[kText].Start(), Ticks(30.0));
+	EXPECT_EQ(post[kText].pto, Ticks(30.0));
+	EXPECT_EQ(post[kText].startNumber, 2);
+	EXPECT_EQ(post[kText].segments.size(), 3u);
+
+	// Video and audio still split once, at the same boundary, with no repeated segment
+	for (size_t i : {kVideo, kAudio})
+	{
+		SCOPED_TRACE(i == kVideo ? "video" : "audio");
+		EXPECT_EQ(pre[i].End(), post[i].Start());
+		EXPECT_EQ(pre[i].segments.size() + post[i].segments.size(), 63u);
+	}
+}
+
+/**
+ * @brief A splice exactly on a text boundary (57.6s with 28.8s text segments, also a video
+ *        boundary) does not repeat the text segment before it.
+ */
+TEST(AampVodStitcherTrimPeriodTests, TextTrack_BoundaryAlignedSplice_NoRepeat)
+{
+	const std::string body =
+		AdaptationSet("video", "startNumber=\"1\" ", AvTimeline()) +
+		AdaptationSet("audio", "", AvTimeline()) +
+		TextAdaptationSet("<S t=\"0\" d=\"1382400\" r=\"3\"/>");
+	std::vector<Track> pre = TrimBody(body, 0.0, 57.6, 3);
+	std::vector<Track> post = TrimBody(body, 57.6, 0.0, 3);
+	ASSERT_EQ(pre.size(), 3u);
+	ASSERT_EQ(post.size(), 3u);
+	EXPECT_EQ(pre[kText].End(), Ticks(57.6));
+	EXPECT_EQ(post[kText].Start(), Ticks(57.6));
+	EXPECT_EQ(pre[kText].segments.size() + post[kText].segments.size(), 4u);
+}
+
+namespace
+{
 std::string WrapMpd(const std::string &periodBody, const std::string &periodAttrs = "")
 {
 	return "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n"

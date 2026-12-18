@@ -321,11 +321,30 @@ entry so events fire again as breaks are crossed.
 ### 6.4 Text / subtitles
 
 - **Segmented text** (e.g. fragmented TTML/WebVTT in MP4 with a `SegmentTimeline`)
-  is trimmed like audio. Text segments are often long (several seconds), and in
-  that case the straddling text segment is kept before the ad. Cues timed after
-  the splice may then be present in the pre-ad period (normally clipped at the
-  period end), and the same cues may appear again after the ad if the post-ad slice
-  starts at an earlier text boundary.
+  is trimmed like audio at the end of the pre-ad slice, but starts the post-ad
+  slice differently. Text segments are often long (30 s is common), so one can
+  straddle the splice:
+  - Before the ad, the straddling segment is kept whole, so cues timed after the
+    splice are injected ahead of the ad.
+  - After the ad, the slice starts at the text segment **containing** the splice
+    (rounded down, within the same snap tolerance), not the next one. Otherwise the
+    cues between the splice and the next text boundary would never be shown. The
+    straddling segment therefore appears in both slices, and the cues before the
+    splice are not shown a second time because of the ad mute below.
+  - Ad periods normally carry no text, so subtitles are muted while the position is
+    inside a stitched ad (`IsVodStitchedAdPosition()`). When the progress tick sees the
+    playhead enter or leave an ad, it records that in `mInVodStitchedAd` and calls
+    `SetCCStatusInternal()`. `SubtitlesMuted()` combines the flag with the
+    application's and video mute states, and is used wherever the sink mute is set
+    (`SetSubtitleMute()` and `SetCCStatusInternal()`). Tune and seek flows use the
+    latest tick's value, because the position cannot be queried safely there, so
+    turning subtitles on during an ad does not show them. Cues of the straddling segment therefore do not
+    show against the ad. The mute does not check whether the ad has its own text
+    track, so subtitles or in-band CC belonging to an ad would also be hidden. It
+    applies to the gst subtitle sink and, through `PlayerCCManager`, to in-band CC.
+    Because `PlayerCCManager` keeps one enabled flag, CC reads as disabled (for
+    example in `GetTextTrackInfo()`) while an ad plays. The mute follows the progress
+    tick, so it can lag a boundary by up to one tick.
 - **Side-loaded or single-file text** (one VTT/TTML file per period via `BaseURL`)
   is not trimmed. Every content slice references the whole file with the original
   period-relative timing, so subtitles after the first break would be mistimed.
