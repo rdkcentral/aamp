@@ -895,6 +895,13 @@ public:
 	 *        ad boundaries again (mirrors live-CDAI TSB behaviour).
 	 */
 	void ResetVodAdEventTracker();
+
+	/**
+	 * @brief Check whether the playhead is inside a stitched ad.
+	 * @param[in] position Current playhead position in the stitched timeline
+	 * @return true if position lies in [ad start, ad end) of any stitched ad
+	 */
+	bool IsVodStitchedAdPosition(const AampTime &position);
 };
 
 #endif /* ADMANAGER_MPD_H_ */
