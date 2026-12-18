@@ -1184,7 +1184,6 @@ public:
 	VideoZoomMode zoom_mode;
 	std::atomic<bool> video_muted; /**< true if video plane is logically muted */
 	std::atomic<bool> subtitles_muted; /**< true if subtitle plane is logically muted */
-	std::atomic<bool> mSubtitleMuteApplied{false}; /**< last mute state sent to the subtitle sink, used only to detect changes */
 	std::atomic<bool> mInVodStitchedAd{false}; /**< true while the playhead is in a VOD stitched ad; refreshed on each progress tick */
 	int audio_volume;
 	std::vector<std::string> subscribedTags;
