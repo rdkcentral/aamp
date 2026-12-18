@@ -155,7 +155,7 @@ AampCurlDownloader::~AampCurlDownloader()
 bool AampCurlDownloader::IsDownloadActive()
 {
 	std::lock_guard<std::mutex> lock(mCurlMutex);
-	return mDownloadActive;
+	return mDownloadActive.load();
 }
 
 int AampCurlDownloader::Download(const std::string &urlStr, std::shared_ptr<DownloadResponse> dnldData )
@@ -169,10 +169,21 @@ int AampCurlDownloader::Download(const std::string &urlStr, std::shared_ptr<Down
 	}
 	else if(mCurl)
 	{
-		if(!mDownloadActive)
 		{
 			{
 				std::lock_guard<std::mutex> lock(mCurlMutex);
+				if(mDownloadInProgress)
+				{
+					AAMPLOG_ERR("Already download in progress.Ignore new request for download %s",urlStr.c_str());
+					return httpRetVal;
+				}
+				if(mDownloadCancelRequested)
+				{
+					mDownloadCancelRequested = false;
+					dnldData->iHttpRetValue = CURLE_ABORTED_BY_CALLBACK;
+					return CURLE_ABORTED_BY_CALLBACK;
+				}
+				mDownloadInProgress = true;
 				mDownloadActive = true;
 				mDownloadResponse = dnldData;
 				mDownloadResponse->sEffectiveUrl = urlStr;
@@ -192,6 +203,12 @@ int AampCurlDownloader::Download(const std::string &urlStr, std::shared_ptr<Down
 			auto loopStartTimeHR = std::chrono::steady_clock::now();
 			double ttfbSleptMs = 0.0; // TTFB slept on the last attempt; used to synthesize startTransfer
 			do{
+				if(!mDownloadActive || mDownloadCancelRequested)
+				{
+					httpRetVal = CURLE_ABORTED_BY_CALLBACK;
+					break;
+				}
+
 				// Single lock-free atomic load for the entire iteration.
 				// In production (no persona loaded) this is the only overhead: one
 				// acquire-load (~1 ns) with no mutex, no clock call, nothing else.
@@ -355,7 +372,11 @@ int AampCurlDownloader::Download(const std::string &urlStr, std::shared_ptr<Down
 						{
 							AAMPLOG_WARN("Download failed due to Server error http-%d numDownloadAttempts %d numRetriesAllowed %d",mDownloadResponse->iHttpRetValue,numDownloadAttempts,numRetriesAllowed);
 							int retryDelayMs = mDnldCfg ? ((mDownloadResponse->iHttpRetValue == 502) ? mDnldCfg->iDownload502RetryWaitMs : mDnldCfg->iDownloadRetryWaitMs) : 0;
-							std::this_thread::sleep_for(std::chrono::milliseconds(retryDelayMs));
+							std::unique_lock<std::mutex> retryLock(mCurlMutex);
+							mDownloadCancelCondVar.wait_for(retryLock, std::chrono::milliseconds(retryDelayMs), [this]()
+							{
+								return mDownloadCancelRequested.load();
+							});
 							loopAgain = true; //retry on manifest download failure
 						}
 					}
@@ -381,8 +402,13 @@ int AampCurlDownloader::Download(const std::string &urlStr, std::shared_ptr<Down
 					this->mDownloadResponse->mResponseHeader.clear();
 					mWriteCallbackBufferSize = 0;
 				}
-			}while(loopAgain);
-
+			} while (loopAgain && mDownloadActive && !mDownloadCancelRequested);
+			if(loopAgain)
+			{
+				// Exited with a retry still pending, so it was cancelled during the retry wait.
+				// Report the cancellation rather than the failed attempt's error.
+				httpRetVal = CURLE_ABORTED_BY_CALLBACK;
+			}
 			/*
 			 * Assigning curl error to http_code, for sending the error code as
 			 * part of error event if required
@@ -397,7 +423,7 @@ int AampCurlDownloader::Download(const std::string &urlStr, std::shared_ptr<Down
 			{ // Timed out wrt configured low bandwidth timeout.
 				mDownloadResponse->iHttpRetValue = httpRetVal = CURLE_OPERATION_TIMEDOUT;
 			}
-			// update the download response metrics for success and failure case 
+			// update the download response metrics for success and failure case
 			// and for last attempt only (if retries enabled)
 			updateResponseParams();
 			// Override total/downloadbps with cumulative wall time across all retry attempts.
@@ -422,8 +448,17 @@ int AampCurlDownloader::Download(const std::string &urlStr, std::shared_ptr<Down
 						(long)(mDownloadResponse->downloadCompleteMetrics.dlSize * 8 / cumulativeTotal);
 				}
 			}
-			mDownloadActive = false;
-			mDownloadResponse->iHttpRetValue = httpRetVal;		
+			{
+				std::lock_guard<std::mutex> lock(mCurlMutex);
+				if(mDownloadCancelRequested)
+				{
+					httpRetVal = CURLE_ABORTED_BY_CALLBACK;
+				}
+				mDownloadResponse->iHttpRetValue = httpRetVal;
+				mDownloadActive = false;
+				mDownloadInProgress = false;
+				mDownloadCancelRequested = false;
+			}
 			if( mDnldCfg && mDnldCfg->bCurlThroughput )
 			{
 				AAMPLOG_MIL( "curl-end type=%d appConnect=%f redirect=%f error=%d",
@@ -432,10 +467,6 @@ int AampCurlDownloader::Download(const std::string &urlStr, std::shared_ptr<Down
 					   mDownloadResponse->downloadCompleteMetrics.redirect,
 					   mDownloadResponse->iHttpRetValue );
 			}
-		}
-		else
-		{
-			AAMPLOG_ERR("Already download in progress.Ignore new request for download %s",urlStr.c_str());
 		}
 	}
 	else
@@ -532,12 +563,16 @@ void AampCurlDownloader::Initialize(std::shared_ptr<DownloadConfig> dnldCfg)
 			mCurl =	mDnldCfg->pCurl;
 		}
 		updateCurlParams();
+		mDownloadActive = false;
+		mDownloadCancelRequested = false;
+		mDownloadInProgress = false;
 	}
 }
 
 
 void AampCurlDownloader::Release()
 {
+	CancelDownload();
 	std::lock_guard<std::mutex> lock(mCurlMutex);
 	mDownloadActive = false;
 }
@@ -553,6 +588,14 @@ void AampCurlDownloader::CleanupCurlHeaderResources()
 		curl_slist_free_all(mHeaders);
 		mHeaders = NULL;
 	}
+}
+
+void AampCurlDownloader::CancelDownload()
+{
+	std::lock_guard<std::mutex> lock(mCurlMutex);
+	mDownloadCancelRequested = true;
+	mDownloadActive = false;
+	mDownloadCancelCondVar.notify_all();
 }
 
 
@@ -772,7 +815,7 @@ int AampCurlDownloader::progress_callback(
 	if (!mDownloadActive)
 	{
 		rc = 1; // trigger curl to abort early and return CURLE_ABORTED_BY_CALLBACK
-		AAMPLOG_WARN("Abort download... Release called");
+		AAMPLOG_WARN("Abort download... cancellation requested");
 	}
 	else
 	{
