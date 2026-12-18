@@ -988,9 +988,9 @@ bool AampMPDDownloader::readMPDData(ManifestDownloadResponsePtr dnldManifest)
 	}
 	AAMPLOG_TRACE("Publish Time of Updated manifest %" PRIu64 ", Previous manifest update time %" PRIu64, publishTimeMSec, mPublishTime);
 
-	if (!dnldManifest->mIsLiveManifest)
+	if (!dnldManifest->mIsLiveManifest || publishTimeMSec == 0)
 	{
-		// Static manifests are not refreshed, so they can never stall
+		// Static manifests and live manifests without publishTime cannot be tracked for stalls.
 		resetManifestStallTracking();
 	}
 	else if (publishTimeMSec > mStallPublishTimeMs)
@@ -1032,10 +1032,13 @@ bool AampMPDDownloader::readMPDData(ManifestDownloadResponsePtr dnldManifest)
 
 /**
 * @fn getManifestSegmentDurationSec
-* @brief Segment duration from the current live manifest's first usable SegmentTemplate (timeline or
-*        fixed, merging the Representation and AdaptationSet levels), falling back to
-*        MPD@maxSegmentDuration. Read from each manifest, as it can change
-*        during the stream (mLLDashData is only a snapshot of the first manifest). 0 if unknown.
+* @brief Regular segment duration at the live edge of the current live manifest: the latest valid
+*        SegmentTimeline entry (or fixed duration) of the last Period's first usable SegmentTemplate,
+*        merging Representation and AdaptationSet levels, or SegmentList duration/timescale from
+*        Representation, AdaptationSet, or Period. Falls back to earlier Periods and then
+*        MPD@maxSegmentDuration. The oldest timeline entry is not used: a retained boundary segment can
+*        be shorter than the cadence, and older Periods can differ. Read each manifest because duration
+*        can change during the stream (mLLDashData is only a snapshot of the first manifest). 0 if unknown.
 */
 double AampMPDDownloader::getManifestSegmentDurationSec(const ManifestDownloadResponsePtr& dnldManifest) const
 {
@@ -1046,8 +1049,25 @@ double AampMPDDownloader::getManifestSegmentDurationSec(const ManifestDownloadRe
 		return 0.0;
 	}
 
-	for (IPeriod *period : mpd->GetPeriods())
+	const auto getSegmentListDurationSec = [](const ISegmentList *segmentList)
 	{
+		if (segmentList == nullptr)
+		{
+			return 0.0;
+		}
+		const uint32_t duration = segmentList->GetDuration();
+		const uint32_t timeScale = segmentList->GetTimescale();
+		if (duration == 0 || timeScale == 0)
+		{
+			return 0.0;
+		}
+		return ComputeFragmentDuration(duration, timeScale);
+	};
+
+	const auto &periods = mpd->GetPeriods();
+	for (auto periodIt = periods.rbegin(); periodIt != periods.rend(); ++periodIt)
+	{
+		IPeriod *period = *periodIt;
 		if (period == nullptr)
 		{
 			continue;
@@ -1061,20 +1081,50 @@ double AampMPDDownloader::getManifestSegmentDurationSec(const ManifestDownloadRe
 			// SegmentTemplate timing can be split between the Representation and the AdaptationSet
 			const auto &representations = adaptationSet->GetRepresentation();
 			const ISegmentTemplate *representationTemplate = nullptr;
-			if (!representations.empty() && representations.front() != nullptr)
+			IRepresentation *representation = nullptr;
+			if (!representations.empty())
 			{
-				representationTemplate = representations.front()->GetSegmentTemplate();
+				representation = representations.front();
+				if (representation != nullptr)
+				{
+					representationTemplate = representation->GetSegmentTemplate();
+				}
 			}
 			SegmentTemplates segmentTemplates(representationTemplate, adaptationSet->GetSegmentTemplate());
 			if (!segmentTemplates.HasSegmentTemplate())
 			{
+				// SegmentList timing can be declared at any of these MPD levels.
+				double durationSec = getSegmentListDurationSec(
+					representation != nullptr ? representation->GetSegmentList() : nullptr);
+				if (durationSec == 0.0)
+				{
+					durationSec = getSegmentListDurationSec(adaptationSet->GetSegmentList());
+				}
+				if (durationSec == 0.0)
+				{
+					durationSec = getSegmentListDurationSec(period->GetSegmentList());
+				}
+				if (durationSec > 0.0)
+				{
+					AAMPLOG_INFO("Manifest segment duration %.3fs from SegmentList", durationSec);
+					return durationSec;
+				}
 				continue;
 			}
 			uint32_t duration = segmentTemplates.GetDuration();
 			const ISegmentTimeline *segmentTimeline = segmentTemplates.GetSegmentTimeline();
 			if (segmentTimeline != nullptr && !segmentTimeline->GetTimelines().empty())
 			{
-				duration = segmentTimeline->GetTimelines().at(0)->GetDuration();
+				// The latest entry with a duration is the live-edge cadence; without one, keep the template's duration
+				const auto &timelines = segmentTimeline->GetTimelines();
+				for (auto timelineIt = timelines.rbegin(); timelineIt != timelines.rend(); ++timelineIt)
+				{
+					if (*timelineIt != nullptr && (*timelineIt)->GetDuration() > 0)
+					{
+						duration = (*timelineIt)->GetDuration();
+						break;
+					}
+				}
 			}
 			const uint32_t timeScale = segmentTemplates.GetTimescale();
 			if (duration > 0 && timeScale > 0)
