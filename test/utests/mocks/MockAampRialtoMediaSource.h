@@ -77,4 +77,13 @@ public:
 	MOCK_METHOD(int64_t, firstPtsMs, (), (const, override));
 
 	MOCK_METHOD(bool, isInbandCC, (), (const, override));
+
+	/// Simulate a successful addSegment() on the source.
+	void fireSampleAccepted(long long steadyTsMs)
+	{
+		if (m_sampleAcceptedCb)
+		{
+			m_sampleAcceptedCb(steadyTsMs);
+		}
+	}
 };

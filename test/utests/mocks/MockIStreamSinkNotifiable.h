@@ -36,6 +36,8 @@ public:
 
 	MOCK_METHOD(void, LogFirstFrame, (), (override));
 
+	MOCK_METHOD(void, LogFirstBuffer, (long long), (override));
+
 	MOCK_METHOD(void, LogTuneComplete, (), (override));
 
 	MOCK_METHOD(void, NotifyEOSReached, (), (override));

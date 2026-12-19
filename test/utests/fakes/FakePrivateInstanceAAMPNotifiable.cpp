@@ -44,6 +44,8 @@ void PrivateInstanceAAMPNotifiable::NotifyFirstVideoFrameDisplayed() {}
 
 void PrivateInstanceAAMPNotifiable::LogFirstFrame() {}
 
+void PrivateInstanceAAMPNotifiable::LogFirstBuffer(long long) {}
+
 void PrivateInstanceAAMPNotifiable::LogTuneComplete() {}
 
 void PrivateInstanceAAMPNotifiable::NotifyEOSReached() {}

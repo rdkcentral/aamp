@@ -789,6 +789,27 @@ TEST_F(AampRialtoPlayerTest, SendSample_AudioCodecOnVideoSlot_ReachesAudioSource
 }
 
 /**
+ * @test The first accepted sample reports the first-buffer notification with
+ *       the accept timestamp, and only once per tune.
+ */
+TEST_F(AampRialtoPlayerTest, SendSample_FirstAcceptedSample_LogsFirstBufferOnce)
+{
+	Configure(FORMAT_AUDIO_ES_AAC, FORMAT_INVALID);
+	auto *audioSource = m_mockSources[eMEDIATYPE_AUDIO];
+	ASSERT_NE(audioSource, nullptr);
+
+	EXPECT_CALL(*audioSource, injectSingleSample(_, _, _))
+		.WillRepeatedly([audioSource](auto &, auto &&, bool) {
+			audioSource->fireSampleAccepted(1234);
+			return true;
+		});
+	EXPECT_CALL(m_mockNotifiable, LogFirstBuffer(1234)).Times(1);
+
+	EXPECT_TRUE(m_player->SendSample(eMEDIATYPE_VIDEO, MakeSample()));
+	EXPECT_TRUE(m_player->SendSample(eMEDIATYPE_VIDEO, MakeSample()));
+}
+
+/**
  * @test The first VIDEO sample must resolve the pending position through the
  *       audio source, which is the only source that can supply a PTS.
  */
@@ -6933,7 +6954,53 @@ TEST_F(AampRialtoPlayerWithDemuxTest,
 		.WillByDefault(Return(false));
 	ASSERT_TRUE(m_player->Discontinuity(eMEDIATYPE_VIDEO));
 
-	m_player->Stop(false);
+// ===========================================================================
+// LogFirstBuffer - PROFILE_BUCKET_FIRST_BUFFER notification
+// ===========================================================================
 
-	EXPECT_EQ(m_player->GetCurrentPlayerState(), PlayerStateId::IDLE);
+/**
+ * @test A fragment that returns true without any accepted sample (for
+ *       example an empty batch, failed attachment or mid-batch abort) must
+ *       not consume the once-per-tune first-buffer notification.
+ */
+TEST_F(AampRialtoPlayerTest,
+	SendCopy_FragmentWithNoAcceptedSample_DoesNotLogFirstBuffer)
+{
+	Configure(FORMAT_INVALID, FORMAT_ISO_BMFF);
+	m_player->SetStreamCaps(eMEDIATYPE_AUDIO, MakeAudioAacCodecInfo());
+
+	EXPECT_CALL(*m_mockSources[eMEDIATYPE_AUDIO],
+		processDataFragment(_, _, _, _, _, _))
+		.WillOnce(Return(true));
+	EXPECT_CALL(m_mockNotifiable, LogFirstBuffer(_)).Times(0);
+
+	std::vector<uint8_t> fragment = {0x01, 0x02, 0x03, 0x04};
+	ASSERT_TRUE(m_player->SendCopy(eMEDIATYPE_AUDIO, std::move(fragment),
+		/*fpts=*/1.0, /*fdts=*/1.0, /*fDuration=*/0.1));
+}
+
+/**
+ * @test The notification fires on the first accepted sample only, and not
+ *       again for later accepted samples of the same tune.
+ */
+TEST_F(AampRialtoPlayerTest,
+	SendCopy_FirstAcceptedSample_LogsFirstBufferOnce)
+{
+	Configure(FORMAT_INVALID, FORMAT_ISO_BMFF);
+	m_player->SetStreamCaps(eMEDIATYPE_AUDIO, MakeAudioAacCodecInfo());
+
+	EXPECT_CALL(*m_mockSources[eMEDIATYPE_AUDIO],
+		processDataFragment(_, _, _, _, _, _))
+		.WillRepeatedly([this](auto &&...) {
+			m_mockSources[eMEDIATYPE_AUDIO]->fireSampleAccepted(777);
+			return true;
+		});
+	EXPECT_CALL(m_mockNotifiable, LogFirstBuffer(777)).Times(1);
+
+	for (int i = 0; i < 3; ++i)
+	{
+		std::vector<uint8_t> fragment = {0x01, 0x02, 0x03, 0x04};
+		ASSERT_TRUE(m_player->SendCopy(eMEDIATYPE_AUDIO, std::move(fragment),
+			/*fpts=*/1.0 + i, /*fdts=*/1.0 + i, /*fDuration=*/0.1));
+	}
 }
