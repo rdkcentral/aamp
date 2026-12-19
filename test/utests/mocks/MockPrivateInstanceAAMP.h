@@ -27,6 +27,12 @@
 class MockPrivateInstanceAAMP
 {
 public:
+	MockPrivateInstanceAAMP()
+	{
+		// Matches the fake's result when no mock is installed.
+		ON_CALL(*this, IsDiscontinuityProcessPending()).WillByDefault(::testing::Return(true));
+	}
+
     MOCK_METHOD(double, RecalculatePTS, (AampMediaType mediaType, const void *ptr, size_t len));
     
 	MOCK_METHOD(void, Stop, (bool sendStateChangeEvent, bool forceCleanup));
@@ -65,6 +71,7 @@ public:
 	MOCK_METHOD(long long, GetPositionMilliseconds, ());
 	MOCK_METHOD(int, ScheduleAsyncTask, (IdleTask task, void *arg, std::string taskName));
 	MOCK_METHOD(bool, RemoveAsyncTask, (int taskId));
+	MOCK_METHOD(bool, IsDiscontinuityProcessPending, ());
 	MOCK_METHOD(const std::string &, GetSessionId, ());
 	MOCK_METHOD(std::shared_ptr<TSB::Store>, GetTSBStore, (const TSB::Store::Config& config, TSB::LogFunction logger, TSB::LogLevel level));
 	MOCK_METHOD(void, NotifyFirstFrameReceived, (unsigned long ccDecoderHandle));

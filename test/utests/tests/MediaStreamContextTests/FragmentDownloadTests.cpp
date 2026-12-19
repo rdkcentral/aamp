@@ -32,11 +32,24 @@
 #include "MockAampTimeBasedBufferManager.h"
 #include "MockTSBSessionManager.h"
 #include "MockTSBReader.h"
+#include "MockAampUtils.h"
 #include "MockStreamAbstractionAAMP_MPD.h"
 #include "StreamAbstractionAAMP.h"
 #include "AampDownloadInfo.hpp"
 #include <functional>
 #include <string_view>
+
+/**
+ * @brief Build a minimal valid media-segment download request.
+ */
+static DownloadInfoPtr MakeMediaDownloadInfo()
+{
+	DownloadInfoPtr dlInfo = std::make_shared<DownloadInfo>();
+	dlInfo->uriList[0].url = "http://example.com/fragment";
+	dlInfo->url = "http://example.com/fragment";
+	dlInfo->isInitSegment = false;
+	return dlInfo;
+}
 
 /** Thin subclass that promotes protected members needed by unit tests. */
 class TestableMediaStreamContext : public MediaStreamContext
@@ -72,6 +85,8 @@ protected:
 		mStreamAbstractionAAMP_MPD = new StreamAbstractionAAMP_MPD(mPrivateInstanceAAMP, 123.45, 12.34);
 		mMediaStreamContext = new TestableMediaStreamContext(eTRACK_VIDEO, mStreamAbstractionAAMP_MPD, mPrivateInstanceAAMP, "SAMPLETEXT");
 		g_mockAampConfig = std::make_shared<NiceMock<MockAampConfig>>();
+		// Production default; the stall latch is only used when a retune can clear it.
+		ON_CALL(*g_mockAampConfig, IsConfigSet(eAAMPConfig_InternalReTune)).WillByDefault(Return(true));
 		g_mockMediaTrack = std::make_shared<StrictMock<MockMediaTrack>>();
 		g_mockStreamAbstractionAAMP = std::make_shared<NiceMock<MockStreamAbstractionAAMP>>(mPrivateInstanceAAMP);
 		g_mockPrivateInstanceAAMP = std::make_shared<StrictMock<MockPrivateInstanceAAMP>>();
@@ -83,6 +98,8 @@ protected:
 			.Times(AnyNumber()).WillRepeatedly(Return(5.0));
 		EXPECT_CALL(*g_mockPrivateInstanceAAMP, GetAudioBufferedDurationSecs())
 			.Times(AnyNumber()).WillRepeatedly(Return(5.0));
+		EXPECT_CALL(*g_mockPrivateInstanceAAMP, IsDiscontinuityProcessPending())
+			.Times(AnyNumber()).WillRepeatedly(Return(false));
 		// IsFragmentCacheFull() delegates to the mock after the fake was updated to
 		// support TSB-aware testing.  Default to false so all pre-existing tests
 		// are unaffected; individual tests can override this expectation.
@@ -92,6 +109,9 @@ protected:
 		// the ring-buffer wait resolves immediately in tests that do not override it.
 		EXPECT_CALL(*g_mockMediaTrack, WaitForFreeFragmentAvailable(_))
 			.WillRepeatedly(Return(true));
+		// Deterministic clock for the stall-detection timing; tests advance mNowMs.
+		g_mockAampUtils = std::make_shared<NiceMock<MockAampUtils>>();
+		ON_CALL(*g_mockAampUtils, aamp_GetCurrentTimeMS()).WillByDefault(Invoke([this]() { return mNowMs; }));
 		mTsbSessionMgr = std::make_unique<AampTSBSessionManager>(mPrivateInstanceAAMP);
 		mMockTSBSessionMgr = std::make_unique<NiceMock<MockTSBSessionManager>>(mPrivateInstanceAAMP);
 		g_mockTSBSessionManager = std::shared_ptr<MockTSBSessionManager>(mMockTSBSessionMgr.get(), [](MockTSBSessionManager*){});
@@ -129,9 +149,56 @@ protected:
 		g_mockPrivateInstanceAAMP.reset();
 
 		g_mockAampTimeBasedBufferManager.reset();
+
+		g_mockAampUtils.reset();
+	}
+
+	/** Make every wait for a free injection cache slot fail after advancing the clock. */
+	void AdvanceClockOnEachWait(long long stepMs)
+	{
+		EXPECT_CALL(*g_mockMediaTrack, WaitForFreeFragmentAvailable(_))
+			.WillRepeatedly(Invoke([this, stepMs](int)
+			{
+				mNowMs += stepMs;
+				return false;
+			}));
+	}
+
+	/**
+	 * @brief AAMP TSB enabled, PLAYING, injection cache never drains: expect the
+	 *        download to keep waiting for a free slot (three waits, then downloads
+	 *        are disabled) without declaring a stall.
+	 */
+	void DownloadFragmentExpectingNoStall()
+	{
+		mPrivateInstanceAAMP->SetLocalAAMPTsb(true);
+		mPrivateInstanceAAMP->rate = AAMP_NORMAL_PLAY_RATE;
+		mPrivateInstanceAAMP->mSinkPaused.store(false);
+
+		EXPECT_CALL(*g_mockAampConfig, GetConfigValue(eAAMPConfig_StallTimeoutMS))
+			.WillRepeatedly(Return(0));
+		EXPECT_CALL(*g_mockMediaTrack, IsFragmentCacheFull()).WillRepeatedly(Return(true));
+		EXPECT_CALL(*g_mockMediaTrack, WaitForFreeFragmentAvailable(_)).WillRepeatedly(Return(false));
+		EXPECT_CALL(*g_mockPrivateInstanceAAMP, IsLocalAAMPTsbInjection()).WillRepeatedly(Return(false));
+		EXPECT_CALL(*g_mockPrivateInstanceAAMP, GetState()).WillRepeatedly(Return(eSTATE_PLAYING));
+		{
+			// Entry check + three wait iterations, then downloads are disabled.
+			InSequence seq;
+			EXPECT_CALL(*g_mockPrivateInstanceAAMP, DownloadsAreEnabled())
+				.Times(4).WillRepeatedly(Return(true));
+			EXPECT_CALL(*g_mockPrivateInstanceAAMP, DownloadsAreEnabled())
+				.WillRepeatedly(Return(false));
+		}
+		EXPECT_CALL(*g_mockPrivateInstanceAAMP, ScheduleAsyncTask(_, _, _)).Times(0);
+		EXPECT_CALL(*g_mockPrivateInstanceAAMP, GetFile(_, _, _, _, _, _, _, _, _, _, _, _, _, _, _))
+			.Times(0);
+
+		mMediaStreamContext->DownloadFragment(MakeMediaDownloadInfo());
+		EXPECT_FALSE(mMediaStreamContext->IsLiveInjectionStalled());
 	}
 
 public:
+	long long mNowMs{0};
 	StreamAbstractionAAMP_MPD *mStreamAbstractionAAMP_MPD;
 	PrivateInstanceAAMP *mPrivateInstanceAAMP;
 	TestableMediaStreamContext *mMediaStreamContext;
@@ -548,20 +615,261 @@ TEST_F(FragmentDownloadTests, DownloadFragment_CacheFull_DoesNotCache)
 }
 
 /**
- * @brief Build a minimal valid media-segment download request.
+ * @brief AAMP TSB enabled, injecting from the live edge, injection cache never
+ *        drains while PLAYING: the download must not be blocked by the stalled
+ *        injector. Live injection is declared stalled and a retune (which resumes
+ *        from the AAMP TSB) is scheduled exactly once.
  */
-static DownloadInfoPtr MakeMediaDownloadInfo()
+TEST_F(FragmentDownloadTests, DownloadFragment_TsbLiveInjectionStalled_DownloadsAndSchedulesRetune)
 {
-	DownloadInfoPtr dlInfo = std::make_shared<DownloadInfo>();
-	dlInfo->uriList[0].url = "http://example.com/fragment";
-	dlInfo->url = "http://example.com/fragment";
-	dlInfo->isInitSegment = false;
-	return dlInfo;
+	mPrivateInstanceAAMP->SetLocalAAMPTsb(true);
+	mPrivateInstanceAAMP->rate = AAMP_NORMAL_PLAY_RATE;
+	mPrivateInstanceAAMP->mSinkPaused.store(false);
+
+	EXPECT_CALL(*g_mockAampConfig, GetConfigValue(eAAMPConfig_StallTimeoutMS))
+		.WillRepeatedly(Return(10000));
+	EXPECT_CALL(*g_mockMediaTrack, IsFragmentCacheFull()).WillRepeatedly(Return(true));
+	AdvanceClockOnEachWait(1000);
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, IsLocalAAMPTsbInjection()).WillRepeatedly(Return(false));
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, GetState()).WillRepeatedly(Return(eSTATE_PLAYING));
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, DownloadsAreEnabled()).WillRepeatedly(Return(true));
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP,
+		ScheduleRetune(eSTALL_LIVE_INJECTION_WITH_TSB, eMEDIATYPE_VIDEO)).Times(1);
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP,
+		ScheduleAsyncTask(_, _, std::string("LiveInjectionStalledRetune")))
+		.WillOnce([](IdleTask task, void *arg, std::string) -> int {
+			task(arg);
+			return 1;
+		});
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, GetFile(_, _, _, _, _, _, _, _, _, _, _, _, _, _, _))
+		.Times(2)
+		.WillRepeatedly(Return(true));
+
+	EXPECT_TRUE(mMediaStreamContext->DownloadFragment(MakeMediaDownloadInfo()));
+	EXPECT_TRUE(mMediaStreamContext->IsLiveInjectionStalled());
+
+	// Still stalled: the next download proceeds and no second retune is scheduled.
+	EXPECT_TRUE(mMediaStreamContext->DownloadFragment(MakeMediaDownloadInfo()));
+	EXPECT_TRUE(mMediaStreamContext->IsLiveInjectionStalled());
 }
 
 /**
- * @brief AAMP TSB enabled and paused: the fragment is written to the
- *        TSB only, so the download must not wait for the injection cache.
+ * @brief ScheduleRetune() can decline silently, so while the injection cache is
+ *        still full the retune is rescheduled once per stall timeout, and not
+ *        before.
+ */
+TEST_F(FragmentDownloadTests, DownloadFragment_TsbStalledRetuneDeclined_RescheduledAfterStallTimeout)
+{
+	mPrivateInstanceAAMP->SetLocalAAMPTsb(true);
+	mPrivateInstanceAAMP->rate = AAMP_NORMAL_PLAY_RATE;
+	mPrivateInstanceAAMP->mSinkPaused.store(false);
+
+	EXPECT_CALL(*g_mockAampConfig, GetConfigValue(eAAMPConfig_StallTimeoutMS))
+		.WillRepeatedly(Return(10000));
+	EXPECT_CALL(*g_mockMediaTrack, IsFragmentCacheFull()).WillRepeatedly(Return(true));
+	AdvanceClockOnEachWait(1000);
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, IsLocalAAMPTsbInjection()).WillRepeatedly(Return(false));
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, GetState()).WillRepeatedly(Return(eSTATE_PLAYING));
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, DownloadsAreEnabled()).WillRepeatedly(Return(true));
+	int retunesScheduled = 0;
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP,
+		ScheduleAsyncTask(_, _, std::string("LiveInjectionStalledRetune")))
+		.WillRepeatedly(Invoke([&retunesScheduled](IdleTask, void *, std::string) -> int {
+			return ++retunesScheduled;
+		}));
+	// The earlier task is cancelled if still queued, so at most one retune is pending.
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, RemoveAsyncTask(1)).WillOnce(Return(false));
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, GetFile(_, _, _, _, _, _, _, _, _, _, _, _, _, _, _))
+		.WillRepeatedly(Return(true));
+
+	EXPECT_TRUE(mMediaStreamContext->DownloadFragment(MakeMediaDownloadInfo()));
+	EXPECT_EQ(retunesScheduled, 1);
+
+	mNowMs += 9000;
+	EXPECT_TRUE(mMediaStreamContext->DownloadFragment(MakeMediaDownloadInfo()));
+	EXPECT_EQ(retunesScheduled, 1);
+
+	mNowMs += 1000;
+	EXPECT_TRUE(mMediaStreamContext->DownloadFragment(MakeMediaDownloadInfo()));
+	EXPECT_EQ(retunesScheduled, 2);
+	EXPECT_TRUE(mMediaStreamContext->IsLiveInjectionStalled());
+}
+
+/**
+ * @brief If the retune task cannot be scheduled the stall stays latched, so
+ *        downloads keep going to the TSB only and are never blocked on the
+ *        injection cache. The retune is attempted again after the stall timeout.
+ */
+TEST_F(FragmentDownloadTests, DownloadFragment_TsbStallRetuneNotScheduled_StaysLatchedAndRetried)
+{
+	mPrivateInstanceAAMP->SetLocalAAMPTsb(true);
+	mPrivateInstanceAAMP->rate = AAMP_NORMAL_PLAY_RATE;
+	mPrivateInstanceAAMP->mSinkPaused.store(false);
+
+	EXPECT_CALL(*g_mockAampConfig, GetConfigValue(eAAMPConfig_StallTimeoutMS))
+		.WillRepeatedly(Return(10000));
+	EXPECT_CALL(*g_mockMediaTrack, IsFragmentCacheFull()).WillRepeatedly(Return(true));
+	AdvanceClockOnEachWait(1000);
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, IsLocalAAMPTsbInjection()).WillRepeatedly(Return(false));
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, GetState()).WillRepeatedly(Return(eSTATE_PLAYING));
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, DownloadsAreEnabled()).WillRepeatedly(Return(true));
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP,
+		ScheduleAsyncTask(_, _, std::string("LiveInjectionStalledRetune")))
+		.WillOnce(Return(AAMP_TASK_ID_INVALID))
+		.WillOnce(Return(1));
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, GetFile(_, _, _, _, _, _, _, _, _, _, _, _, _, _, _))
+		.WillRepeatedly(Return(true));
+
+	EXPECT_TRUE(mMediaStreamContext->DownloadFragment(MakeMediaDownloadInfo()));
+	EXPECT_TRUE(mMediaStreamContext->IsLiveInjectionStalled());
+
+	// Still within the stall timeout: no further attempt
+	mNowMs += 9000;
+	EXPECT_TRUE(mMediaStreamContext->DownloadFragment(MakeMediaDownloadInfo()));
+	EXPECT_TRUE(mMediaStreamContext->IsLiveInjectionStalled());
+
+	mNowMs += 1000;
+	EXPECT_TRUE(mMediaStreamContext->DownloadFragment(MakeMediaDownloadInfo()));
+	EXPECT_TRUE(mMediaStreamContext->IsLiveInjectionStalled());
+}
+
+/**
+ * @brief The stall is declared once the cache has been full for the larger of
+ *        eAAMPConfig_StallTimeoutMS and two media fragment durations, measured
+ *        from the start of the wait. The duration comes from the last media
+ *        fragment even when the pending request is an initialization segment
+ *        (duration 0).
+ */
+TEST_F(FragmentDownloadTests, DownloadFragment_TsbStallThreshold_TwoMediaFragmentDurations)
+{
+	constexpr long long kStallTimeoutMs = 10000;
+	constexpr double kMediaDurationSec = 6.0;
+	constexpr long long kWaitStepMs = 1000;
+	// max(10s, 2 * 6s) in 1s steps
+	constexpr int kExpectedWaits = 12;
+
+	mPrivateInstanceAAMP->SetLocalAAMPTsb(true);
+	mPrivateInstanceAAMP->rate = AAMP_NORMAL_PLAY_RATE;
+	mPrivateInstanceAAMP->mSinkPaused.store(false);
+
+	long long nowMs = 0;
+	int waits = 0;
+	g_mockAampUtils = std::make_shared<NiceMock<MockAampUtils>>();
+	ON_CALL(*g_mockAampUtils, aamp_GetCurrentTimeMS()).WillByDefault(Invoke([&nowMs]() { return nowMs; }));
+
+	EXPECT_CALL(*g_mockAampConfig, GetConfigValue(eAAMPConfig_StallTimeoutMS))
+		.WillRepeatedly(Return(kStallTimeoutMs));
+	// The media fragment finds room in the cache; the following init segment does not.
+	EXPECT_CALL(*g_mockMediaTrack, IsFragmentCacheFull())
+		.WillOnce(Return(false))
+		.WillRepeatedly(Return(true));
+	EXPECT_CALL(*g_mockMediaTrack, WaitForFreeFragmentAvailable(_))
+		.WillRepeatedly(Invoke([&](int)
+		{
+			++waits;
+			nowMs += kWaitStepMs;
+			return false;
+		}));
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, IsLocalAAMPTsbInjection()).WillRepeatedly(Return(false));
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, GetState()).WillRepeatedly(Return(eSTATE_PLAYING));
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, DownloadsAreEnabled()).WillRepeatedly(Return(true));
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP,
+		ScheduleRetune(eSTALL_LIVE_INJECTION_WITH_TSB, eMEDIATYPE_VIDEO)).Times(1);
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP,
+		ScheduleAsyncTask(_, _, std::string("LiveInjectionStalledRetune")))
+		.WillOnce([&](IdleTask task, void *arg, std::string) -> int {
+			EXPECT_EQ(waits, kExpectedWaits);
+			task(arg);
+			return 1;
+		});
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, GetFile(_, _, _, _, _, _, _, _, _, _, _, _, _, _, _))
+		.Times(2)
+		.WillRepeatedly(Return(true));
+
+	DownloadInfoPtr mediaInfo = MakeMediaDownloadInfo();
+	mediaInfo->fragmentDurationSec = kMediaDurationSec;
+	EXPECT_TRUE(mMediaStreamContext->DownloadFragment(mediaInfo));
+	EXPECT_FALSE(mMediaStreamContext->IsLiveInjectionStalled());
+
+	DownloadInfoPtr initInfo = MakeMediaDownloadInfo();
+	initInfo->isInitSegment = true;
+	initInfo->fragmentDurationSec = 0;
+	EXPECT_TRUE(mMediaStreamContext->DownloadFragment(initInfo));
+	EXPECT_TRUE(mMediaStreamContext->IsLiveInjectionStalled());
+	EXPECT_EQ(waits, kExpectedWaits);
+
+	g_mockAampUtils.reset();
+}
+
+/**
+ * @brief Low-latency mode with live injection stalled: the download must not
+ *        wait for the sink to enable track downloads (enoughData), which would
+ *        block the TSB write.
+ */
+TEST_F(FragmentDownloadTests, DownloadFragment_LLD_TsbLiveInjectionStalled_DoesNotWaitForTrackDownloads)
+{
+	mPrivateInstanceAAMP->SetLocalAAMPTsb(true);
+	mPrivateInstanceAAMP->rate = AAMP_NORMAL_PLAY_RATE;
+	mPrivateInstanceAAMP->mSinkPaused.store(false);
+	mPrivateInstanceAAMP->GetLLDashServiceData()->lowLatencyMode = true;
+
+	EXPECT_CALL(*g_mockAampConfig, GetConfigValue(eAAMPConfig_StallTimeoutMS))
+		.WillRepeatedly(Return(0));
+	EXPECT_CALL(*g_mockMediaTrack, IsFragmentCacheFull()).WillRepeatedly(Return(true));
+	EXPECT_CALL(*g_mockMediaTrack, WaitForFreeFragmentAvailable(_)).WillRepeatedly(Return(false));
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, IsLocalAAMPTsbInjection()).WillRepeatedly(Return(false));
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, GetState()).WillRepeatedly(Return(eSTATE_PLAYING));
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, DownloadsAreEnabled()).WillRepeatedly(Return(true));
+	// If the stall is ignored the wait loop would never end; let it end so the test fails instead of hanging.
+	ON_CALL(*g_mockPrivateInstanceAAMP, TrackDownloadsAreEnabled(_)).WillByDefault(Return(true));
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, TrackDownloadsAreEnabled(_)).Times(0);
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP,
+		ScheduleAsyncTask(_, _, std::string("LiveInjectionStalledRetune")))
+		.WillOnce(Return(1));
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, GetFile(_, _, _, _, _, _, _, _, _, _, _, _, _, _, _))
+		.WillOnce(Return(true));
+
+	EXPECT_TRUE(mMediaStreamContext->DownloadFragment(MakeMediaDownloadInfo()));
+	EXPECT_TRUE(mMediaStreamContext->IsLiveInjectionStalled());
+}
+
+/**
+ * @brief AAMP TSB enabled but player not PLAYING (e.g. prepared/prebuffering):
+ *        a full injection cache is expected, so no stall is declared and the
+ *        download keeps waiting for a free slot as before.
+ */
+TEST_F(FragmentDownloadTests, DownloadFragment_TsbCacheFullNotPlaying_KeepsWaiting)
+{
+	mPrivateInstanceAAMP->SetLocalAAMPTsb(true);
+	mPrivateInstanceAAMP->rate = AAMP_NORMAL_PLAY_RATE;
+	mPrivateInstanceAAMP->mSinkPaused.store(false);
+
+	EXPECT_CALL(*g_mockAampConfig, GetConfigValue(eAAMPConfig_StallTimeoutMS))
+		.WillRepeatedly(Return(0));
+	EXPECT_CALL(*g_mockMediaTrack, IsFragmentCacheFull()).WillRepeatedly(Return(true));
+	EXPECT_CALL(*g_mockMediaTrack, WaitForFreeFragmentAvailable(_)).WillRepeatedly(Return(false));
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, IsLocalAAMPTsbInjection()).WillRepeatedly(Return(false));
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, GetState()).WillRepeatedly(Return(eSTATE_PREPARED));
+	{
+		// Entry check + three wait iterations, then downloads are disabled.
+		InSequence seq;
+		EXPECT_CALL(*g_mockPrivateInstanceAAMP, DownloadsAreEnabled())
+			.Times(4).WillRepeatedly(Return(true));
+		EXPECT_CALL(*g_mockPrivateInstanceAAMP, DownloadsAreEnabled())
+			.WillRepeatedly(Return(false));
+	}
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, ScheduleAsyncTask(_, _, _)).Times(0);
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, GetFile(_, _, _, _, _, _, _, _, _, _, _, _, _, _, _))
+		.Times(0);
+
+	mMediaStreamContext->DownloadFragment(MakeMediaDownloadInfo());
+	EXPECT_FALSE(mMediaStreamContext->IsLiveInjectionStalled());
+}
+
+/**
+ * @brief AAMP TSB enabled and paused by the user: the fragment is written to the
+ *        TSB only, so the download must not wait for the injection cache and no
+ *        stall is declared.
  */
 TEST_F(FragmentDownloadTests, DownloadFragment_TsbCacheFullPaused_DownloadsWithoutWaiting)
 {
@@ -570,15 +878,100 @@ TEST_F(FragmentDownloadTests, DownloadFragment_TsbCacheFullPaused_DownloadsWitho
 	mPrivateInstanceAAMP->mSinkPaused.store(true);
 
 	EXPECT_CALL(*g_mockMediaTrack, IsFragmentCacheFull()).WillRepeatedly(Return(true));
-	// ON_CALL ends the wait loop if the fix regresses, so the test fails instead of hanging
+	// If the pause check regresses, let the unexpected wait return instead of hanging.
 	ON_CALL(*g_mockMediaTrack, WaitForFreeFragmentAvailable(_)).WillByDefault(Return(true));
 	EXPECT_CALL(*g_mockMediaTrack, WaitForFreeFragmentAvailable(_)).Times(0);
 	EXPECT_CALL(*g_mockPrivateInstanceAAMP, IsLocalAAMPTsbInjection()).WillRepeatedly(Return(false));
 	EXPECT_CALL(*g_mockPrivateInstanceAAMP, DownloadsAreEnabled()).WillRepeatedly(Return(true));
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, ScheduleAsyncTask(_, _, _)).Times(0);
 	EXPECT_CALL(*g_mockPrivateInstanceAAMP, GetFile(_, _, _, _, _, _, _, _, _, _, _, _, _, _, _))
 		.WillOnce(Return(true));
 
 	EXPECT_TRUE(mMediaStreamContext->DownloadFragment(MakeMediaDownloadInfo()));
+	EXPECT_FALSE(mMediaStreamContext->IsLiveInjectionStalled());
+}
+
+/**
+ * @brief The injector drains the cache while live injection is stalled, but no
+ *        retune has happened yet: live injection does not resume by itself (it
+ *        would skip the fragments written to the TSB only). The latch is kept and
+ *        the retune is retried at once, as playback will underflow until it
+ *        happens, then once per eAAMPConfig_StallTimeoutMS.
+ */
+TEST_F(FragmentDownloadTests, DownloadFragment_TsbStalledThenCacheDrains_StaysLatchedAndRetriesRetune)
+{
+	mPrivateInstanceAAMP->SetLocalAAMPTsb(true);
+	mPrivateInstanceAAMP->rate = AAMP_NORMAL_PLAY_RATE;
+	mPrivateInstanceAAMP->mSinkPaused.store(false);
+
+	EXPECT_CALL(*g_mockAampConfig, GetConfigValue(eAAMPConfig_StallTimeoutMS))
+		.WillRepeatedly(Return(10000));
+	EXPECT_CALL(*g_mockMediaTrack, IsFragmentCacheFull())
+		.WillOnce(Return(true))
+		.WillRepeatedly(Return(false));
+	AdvanceClockOnEachWait(1000);
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, IsLocalAAMPTsbInjection()).WillRepeatedly(Return(false));
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, GetState()).WillRepeatedly(Return(eSTATE_PLAYING));
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, DownloadsAreEnabled()).WillRepeatedly(Return(true));
+	int retunesScheduled = 0;
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP,
+		ScheduleAsyncTask(_, _, std::string("LiveInjectionStalledRetune")))
+		.WillRepeatedly(Invoke([&retunesScheduled](IdleTask, void *, std::string) -> int {
+			return ++retunesScheduled;
+		}));
+	// Each retry first cancels the previous task if it is still queued.
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, RemoveAsyncTask(1)).WillOnce(Return(false));
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, RemoveAsyncTask(2)).WillOnce(Return(false));
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, GetFile(_, _, _, _, _, _, _, _, _, _, _, _, _, _, _))
+		.WillRepeatedly(Return(true));
+
+	EXPECT_TRUE(mMediaStreamContext->DownloadFragment(MakeMediaDownloadInfo()));
+	ASSERT_TRUE(mMediaStreamContext->IsLiveInjectionStalled());
+	EXPECT_EQ(retunesScheduled, 1);
+
+	EXPECT_TRUE(mMediaStreamContext->DownloadFragment(MakeMediaDownloadInfo()));
+	EXPECT_TRUE(mMediaStreamContext->IsLiveInjectionStalled());
+	EXPECT_EQ(retunesScheduled, 2);
+
+	mNowMs += 9000;
+	EXPECT_TRUE(mMediaStreamContext->DownloadFragment(MakeMediaDownloadInfo()));
+	EXPECT_EQ(retunesScheduled, 2);
+
+	mNowMs += 1000;
+	EXPECT_TRUE(mMediaStreamContext->DownloadFragment(MakeMediaDownloadInfo()));
+	EXPECT_TRUE(mMediaStreamContext->IsLiveInjectionStalled());
+	EXPECT_EQ(retunesScheduled, 3);
+}
+
+/**
+ * @brief With internal retunes disabled nothing could clear the stall latch, so
+ *        no stall is declared and the download keeps waiting for a free slot as
+ *        before.
+ */
+TEST_F(FragmentDownloadTests, DownloadFragment_TsbCacheFullInternalReTuneDisabled_KeepsWaiting)
+{
+	ON_CALL(*g_mockAampConfig, IsConfigSet(eAAMPConfig_InternalReTune)).WillByDefault(Return(false));
+	DownloadFragmentExpectingNoStall();
+}
+
+/**
+ * @brief ScheduleRetune() never retunes EAS content, so no stall is declared.
+ */
+TEST_F(FragmentDownloadTests, DownloadFragment_TsbCacheFullEasContent_KeepsWaiting)
+{
+	mPrivateInstanceAAMP->SetContentType("EAS");
+	DownloadFragmentExpectingNoStall();
+}
+
+/**
+ * @brief Injection is held while a discontinuity is processed, which has its own
+ *        stall handling, so the full cache is not treated as a stalled injector.
+ */
+TEST_F(FragmentDownloadTests, DownloadFragment_TsbCacheFullDiscontinuityPending_KeepsWaiting)
+{
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, IsDiscontinuityProcessPending())
+		.WillRepeatedly(Return(true));
+	DownloadFragmentExpectingNoStall();
 }
 
 /**
@@ -638,14 +1031,18 @@ TEST_F(FragmentDownloadTests, DownloadFragment_TsbCacheFullPauseDuringWait_Downl
 	mPrivateInstanceAAMP->rate = AAMP_NORMAL_PLAY_RATE;
 	mPrivateInstanceAAMP->mSinkPaused.store(false);
 
+	EXPECT_CALL(*g_mockAampConfig, GetConfigValue(eAAMPConfig_StallTimeoutMS))
+		.WillRepeatedly(Return(60000));
 	EXPECT_CALL(*g_mockMediaTrack, IsFragmentCacheFull()).WillRepeatedly(Return(true));
 	EXPECT_CALL(*g_mockPrivateInstanceAAMP, IsLocalAAMPTsbInjection()).WillRepeatedly(Return(false));
 	EXPECT_CALL(*g_mockPrivateInstanceAAMP, DownloadsAreEnabled()).WillRepeatedly(Return(true));
-	// ON_CALL ends the wait loop if the pause is not re-checked, so the test fails instead of hanging
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, GetState()).WillRepeatedly(Return(eSTATE_PLAYING));
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, ScheduleAsyncTask(_, _, _)).Times(0);
+	// Let unexpected waits finish so a regression fails without hanging.
 	ON_CALL(*g_mockMediaTrack, WaitForFreeFragmentAvailable(_)).WillByDefault(Return(true));
 	{
 		InSequence seq;
-		// The wait times out with no free slot, then the pipeline is paused
+		// The wait returns no slot and pauses the pipeline.
 		EXPECT_CALL(*g_mockMediaTrack, WaitForFreeFragmentAvailable(_))
 			.WillOnce(Invoke([this](int)
 			{
@@ -1061,6 +1458,195 @@ TEST_F(FragmentDownloadTests, OnFragmentDownloadSuccess_UnderflowRecoveryRace_Fr
 
 	// --- Cleanup ---
 	g_notifyVideoFragmentSideEffect = nullptr;
+}
+
+// ---------------------------------------------------------------------------
+// Live injection stalled with AAMP TSB: completion and chunk caching
+// ---------------------------------------------------------------------------
+
+/**
+ * @brief Fixture that latches "live injection stalled" through DownloadFragment()
+ *        (injection cache full while PLAYING), then lets tests drive fragment
+ *        completion and chunk caching in the stalled / resumed states.
+ */
+class TsbLiveInjectionStallTests : public FragmentDownloadTests
+{
+protected:
+	static constexpr double kFragmentDurationSec = 2.0;
+	static constexpr int kRetuneTaskId = 1;
+
+	/**
+	 * @brief Recovery removes the retune task that is still queued.
+	 */
+	void ExpectRetuneCancelled()
+	{
+		EXPECT_CALL(*g_mockPrivateInstanceAAMP, RemoveAsyncTask(kRetuneTaskId)).WillOnce(Return(true));
+	}
+
+	void LatchLiveInjectionStall()
+	{
+		mPrivateInstanceAAMP->SetLocalAAMPTsb(true);
+		mPrivateInstanceAAMP->rate = AAMP_NORMAL_PLAY_RATE;
+		mPrivateInstanceAAMP->mSinkPaused.store(false);
+
+		EXPECT_CALL(*g_mockAampConfig, GetConfigValue(eAAMPConfig_StallTimeoutMS))
+			.WillRepeatedly(Return(10000));
+		EXPECT_CALL(*g_mockMediaTrack, IsFragmentCacheFull())
+			.WillRepeatedly(Invoke([this]() { return mCacheFull; }));
+		AdvanceClockOnEachWait(1000);
+		EXPECT_CALL(*g_mockMediaTrack, IsLocalTSBInjection()).WillRepeatedly(Return(false));
+		EXPECT_CALL(*g_mockPrivateInstanceAAMP, IsLocalAAMPTsbInjection()).WillRepeatedly(Return(false));
+		EXPECT_CALL(*g_mockPrivateInstanceAAMP, GetState()).WillRepeatedly(Return(eSTATE_PLAYING));
+		EXPECT_CALL(*g_mockPrivateInstanceAAMP, DownloadsAreEnabled()).WillRepeatedly(Return(true));
+		EXPECT_CALL(*g_mockPrivateInstanceAAMP, GetTSBSessionManager())
+			.WillRepeatedly(Return(mMockTSBSessionMgr.get()));
+		EXPECT_CALL(*g_mockPrivateInstanceAAMP, GetLLDashChunkMode()).WillRepeatedly(Return(false));
+		EXPECT_CALL(*g_mockPrivateInstanceAAMP,
+			ScheduleAsyncTask(_, _, std::string("LiveInjectionStalledRetune")))
+			.WillOnce(Return(kRetuneTaskId));
+		EXPECT_CALL(*g_mockPrivateInstanceAAMP, GetFile(_, _, _, _, _, _, _, _, _, _, _, _, _, _, _))
+			.WillRepeatedly(Return(true));
+		EXPECT_CALL(*g_mockStreamAbstractionAAMP_MPD, GetPeriod()).WillRepeatedly(Return(&mPeriod));
+
+		mCacheFull = true;
+		ASSERT_TRUE(mMediaStreamContext->DownloadFragment(MakeMediaDownloadInfo()));
+		ASSERT_TRUE(mMediaStreamContext->IsLiveInjectionStalled());
+	}
+
+	DownloadInfoPtr PrepareCompletedFragment()
+	{
+		static constexpr uint8_t kTestData[] = {0xAA, 0xBB, 0xCC, 0xDD};
+		mMediaStreamContext->mStagingFragment.fragment.assign(std::begin(kTestData), std::end(kTestData));
+		mMediaStreamContext->mActiveDownloadInfo = std::make_shared<DownloadInfo>();
+		DownloadInfoPtr dlInfo = std::make_shared<DownloadInfo>();
+		dlInfo->pts = 10.0;
+		dlInfo->absolutePosition = 10.0;
+		dlInfo->fragmentDurationSec = kFragmentDurationSec;
+		dlInfo->mediaType = eMEDIATYPE_VIDEO;
+		dlInfo->url = "http://example.com/fragment";
+		return dlInfo;
+	}
+
+	void PrepareChunkDownload()
+	{
+		mMediaStreamContext->mActiveDownloadInfo = std::make_shared<DownloadInfo>();
+		mMediaStreamContext->mActiveDownloadInfo->timeScale = 90000;
+	}
+
+	bool CacheChunk()
+	{
+		static constexpr uint8_t kChunk[] = {0x01, 0x02, 0x03, 0x04};
+		return mMediaStreamContext->CacheFragmentChunk(eMEDIATYPE_VIDEO, kChunk, sizeof(kChunk),
+			"http://example.com/fragment", 0, 90000);
+	}
+
+	bool mCacheFull{true};
+	DummyPeriod mPeriod;
+};
+
+/**
+ * @brief While live injection is stalled, a completed fragment is written to the
+ *        TSB and its buffer accounting is consumed, but it is not cached for
+ *        injection; chunks are skipped without blocking on the injection cache.
+ */
+TEST_F(TsbLiveInjectionStallTests, Stalled_BypassesInjectionCacheAndWritesTsb)
+{
+	LatchLiveInjectionStall();
+
+	// GetFetchBuffer() is not expected (StrictMock): nothing may be cached for injection.
+	PrepareChunkDownload();
+	EXPECT_TRUE(CacheChunk());
+
+	DownloadInfoPtr dlInfo = PrepareCompletedFragment();
+	EXPECT_CALL(*g_mockTSBSessionManager, EnqueueWrite(_, _, _)).Times(1);
+	EXPECT_CALL(*g_mockAampTimeBasedBufferManager, ConsumeBuffer(kFragmentDurationSec)).Times(1);
+	mMediaStreamContext->OnFragmentDownloadSuccess(dlInfo);
+	EXPECT_TRUE(mMediaStreamContext->IsLiveInjectionStalled());
+}
+
+/**
+ * @brief A retune restarts injection and clears the latch.
+ */
+TEST_F(TsbLiveInjectionStallTests, ClearLiveInjectionStalled_ResumesInjectionCaching)
+{
+	LatchLiveInjectionStall();
+
+	// The retune restarted injection, so the injection cache is draining again.
+	mCacheFull = false;
+	ExpectRetuneCancelled();
+	mMediaStreamContext->ClearLiveInjectionStalled();
+	EXPECT_FALSE(mMediaStreamContext->IsLiveInjectionStalled());
+
+	CachedFragment chunkSlot;
+	EXPECT_CALL(*g_mockMediaTrack, GetFetchBuffer(true)).WillOnce(Return(&chunkSlot));
+	EXPECT_CALL(*g_mockMediaTrack, UpdateTSAfterFetch()).Times(1);
+	PrepareChunkDownload();
+	EXPECT_TRUE(CacheChunk());
+	EXPECT_FALSE(chunkSlot.fragment.empty());
+	aamp_utils::ClearAndRelease(chunkSlot.fragment);
+}
+
+/**
+ * @brief After a retune the latch may still be set when the TSB reader reaches the
+ *        live edge. The hand-over must clear it so the live-edge fragment is cached
+ *        for injection rather than discarded.
+ */
+TEST_F(TsbLiveInjectionStallTests, TsbToLiveHandover_ClearsLatchAndCachesLiveEdgeFragment)
+{
+	LatchLiveInjectionStall();
+
+	mStreamAbstractionAAMP_MPD->mTuneType = eTUNETYPE_SEEKTOLIVE;
+	{
+		InSequence seq;
+		EXPECT_CALL(*g_mockMediaTrack, IsLocalTSBInjection()).WillOnce(Return(true)); // CheckEos
+		EXPECT_CALL(*g_mockMediaTrack, SetLocalTSBInjection(false)).Times(1);
+		EXPECT_CALL(*g_mockMediaTrack, IsLocalTSBInjection()).WillRepeatedly(Return(false));
+	}
+	EXPECT_CALL(*g_mockTSBSessionManager, GetTsbReader(eMEDIATYPE_VIDEO)).WillRepeatedly(Return(mTsbReader));
+	EXPECT_CALL(*g_mockTSBReader, IsEos()).WillRepeatedly(Return(true));
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, UpdateLocalAAMPTsbInjection()).Times(1);
+	ExpectRetuneCancelled();
+
+	CachedFragment fragmentSlot;
+	EXPECT_CALL(*g_mockMediaTrack, GetFetchBuffer(true)).WillOnce(Return(&fragmentSlot));
+	EXPECT_CALL(*g_mockMediaTrack, UpdateTSAfterFetch()).Times(1);
+	EXPECT_CALL(*g_mockTSBSessionManager, EnqueueWrite(_, _, _)).Times(1);
+	EXPECT_CALL(*g_mockAampTimeBasedBufferManager, ConsumeBuffer(_)).Times(1);
+
+	mMediaStreamContext->OnFragmentDownloadSuccess(PrepareCompletedFragment());
+	EXPECT_FALSE(mMediaStreamContext->IsLiveInjectionStalled());
+	EXPECT_FALSE(fragmentSlot.fragment.empty());
+	aamp_utils::ClearAndRelease(fragmentSlot.fragment);
+}
+
+/**
+ * @brief The injection cache fills while a chunked transfer is in progress: the
+ *        wait for a free slot is bounded, so the stall is declared from the chunk
+ *        callback, the chunk is skipped (reported as handled) and a retune is
+ *        scheduled.
+ */
+TEST_F(FragmentDownloadTests, CacheFragmentChunk_TsbCacheFullMidTransfer_DeclaresStallAndSkipsChunk)
+{
+	mPrivateInstanceAAMP->SetLocalAAMPTsb(true);
+	mPrivateInstanceAAMP->rate = AAMP_NORMAL_PLAY_RATE;
+	mPrivateInstanceAAMP->mSinkPaused.store(false);
+
+	EXPECT_CALL(*g_mockAampConfig, GetConfigValue(eAAMPConfig_StallTimeoutMS))
+		.WillRepeatedly(Return(0));
+	EXPECT_CALL(*g_mockMediaTrack, IsFragmentCacheFull()).WillRepeatedly(Return(true));
+	EXPECT_CALL(*g_mockMediaTrack, WaitForFreeFragmentAvailable(_)).WillRepeatedly(Return(false));
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, GetState()).WillRepeatedly(Return(eSTATE_PLAYING));
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, DownloadsAreEnabled()).WillRepeatedly(Return(true));
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP,
+		ScheduleAsyncTask(_, _, std::string("LiveInjectionStalledRetune")))
+		.WillOnce(Return(1));
+
+	mMediaStreamContext->mActiveDownloadInfo = std::make_shared<DownloadInfo>();
+	static constexpr uint8_t kChunk[] = {0x01, 0x02, 0x03, 0x04};
+	// GetFetchBuffer() is not expected (StrictMock): the chunk must not be cached.
+	EXPECT_TRUE(mMediaStreamContext->CacheFragmentChunk(eMEDIATYPE_VIDEO, kChunk, sizeof(kChunk),
+		"http://example.com/fragment", 0, 90000));
+	EXPECT_TRUE(mMediaStreamContext->IsLiveInjectionStalled());
 }
 
 // ---------------------------------------------------------------------------

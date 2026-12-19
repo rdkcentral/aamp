@@ -40,6 +40,7 @@ public:
 	MOCK_METHOD(AAMPStatusType, InvokeTsbReaders, (double &, float, TuneType));
 	MOCK_METHOD(double, GetTotalStoreDuration, (AampMediaType));
 	MOCK_METHOD(void, NotifyVideoTsbWaiters, ());
+	MOCK_METHOD(void, EnqueueWrite, (std::string, std::shared_ptr<CachedFragment>, std::string));
 };
 
 extern std::shared_ptr<MockTSBSessionManager> g_mockTSBSessionManager;

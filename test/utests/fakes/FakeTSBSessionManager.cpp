@@ -71,6 +71,10 @@ void AampTSBSessionManager::Init()
  */
 void AampTSBSessionManager::EnqueueWrite(std::string url, std::shared_ptr<CachedFragment> cachedFragment, std::string periodId)
 {
+	if (g_mockTSBSessionManager)
+	{
+		g_mockTSBSessionManager->EnqueueWrite(std::move(url), std::move(cachedFragment), std::move(periodId));
+	}
 }
 
 /**
