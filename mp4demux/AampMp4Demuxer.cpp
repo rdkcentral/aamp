@@ -29,6 +29,56 @@
 #include <cmath>
 #include <cinttypes>
 
+namespace
+{
+constexpr double MAX_VIDEO_FRAME_RATE = 1000.0;
+
+bool IsValidFrameRate(double frameRate)
+{
+	return std::isfinite(frameRate) && frameRate > 0.0 && frameRate <= MAX_VIDEO_FRAME_RATE;
+}
+
+bool HasValidVideoFrameRate(const MediaCodecInfo& codecInfo)
+{
+	return codecInfo.mInfo.video.mFrameRateNumerator > 0 &&
+		codecInfo.mInfo.video.mFrameRateDenominator > 0 &&
+		IsValidFrameRate(static_cast<double>(codecInfo.mInfo.video.mFrameRateNumerator) /
+			codecInfo.mInfo.video.mFrameRateDenominator);
+}
+
+double EstimateFrameRate(const std::vector<mp4demux::Sample>& samples)
+{
+	if (samples.empty())
+	{
+		return 0.0;
+	}
+
+	double totalDuration = 0.0;
+	for (const auto& sample : samples)
+	{
+		if (!std::isfinite(sample.mDuration) || sample.mDuration <= 0.0)
+		{
+			return 0.0;
+		}
+		totalDuration += sample.mDuration;
+	}
+
+	const double frameRate = static_cast<double>(samples.size()) / totalDuration;
+	return IsValidFrameRate(frameRate) ? frameRate : 0.0;
+}
+
+void SetVideoFrameRate(MediaCodecInfo& codecInfo, double frameRate)
+{
+	if (IsValidFrameRate(frameRate))
+	{
+		constexpr uint32_t frameRateDenominator = 1000;
+		codecInfo.mInfo.video.mFrameRateNumerator =
+			static_cast<uint32_t>(frameRate * frameRateDenominator + 0.5);
+		codecInfo.mInfo.video.mFrameRateDenominator = frameRateDenominator;
+	}
+}
+}
+
 
 /**
  * @brief MP4 Demuxer Constructor
@@ -114,6 +164,8 @@ void AampMp4Demuxer::abort()
 void AampMp4Demuxer::reset()
 {
 	mAborted.store(false, std::memory_order_relaxed);
+	mVideoFrameRate = 0.0;
+	mPendingVideoCodecInfo.reset();
 	resetTrickMode();
 }
 
@@ -223,6 +275,14 @@ void AampMp4Demuxer::TrickmodePtsRestamp(AampMediaSample& sample, double duratio
 				 originalPts, originalDuration, sample.mPts, sample.mDuration);
 }
 /**
+ * @brief Provide the manifest frame rate of the video init segment about to be sent
+ */
+void AampMp4Demuxer::setVideoFrameRate(double frameRate)
+{
+	mVideoFrameRate = frameRate;
+}
+
+/**
  * @fn sendSegment
  *
  * @param[in] buffer - fragment data; ownership is transferred (consumed by this call).
@@ -276,6 +336,19 @@ bool AampMp4Demuxer::sendSegment(std::vector<uint8_t>&& buffer, double position,
 			auto samples = mMp4Demux->GetSamples();
 			if (!samples.empty())
 			{
+				if (mPendingVideoCodecInfo)
+				{
+					auto codecInfo = std::move(mPendingVideoCodecInfo);
+					if (!HasValidVideoFrameRate(*codecInfo))
+					{
+						const double frameRate = IsValidFrameRate(mVideoFrameRate) ?
+							mVideoFrameRate : EstimateFrameRate(samples);
+						SetVideoFrameRate(*codecInfo, frameRate);
+					}
+					AAMPLOG_INFO("Updating video codec caps from media sample timing");
+					mAamp->SetStreamCaps(eMEDIATYPE_VIDEO, std::move(*codecInfo));
+				}
+
 				size_t sampleIndex = 0;
 				const size_t totalSamples = samples.size();
 				if (mIsTrickMode)
@@ -398,9 +471,32 @@ bool AampMp4Demuxer::sendSegment(std::vector<uint8_t>&& buffer, double position,
 				if (codecInfo.mCodecFormat != GST_FORMAT_INVALID &&
 					codecInfo.mCodecFormat != GST_FORMAT_UNKNOWN)
 				{
-					// Invoke SetStreamCaps for proper codec info
-					AAMPLOG_INFO("Updating codecInfo with format:%d", codecInfo.mCodecFormat);
-					mAamp->SetStreamCaps(mMediaType, std::move(codecInfo));
+					if (mMediaType == eMEDIATYPE_VIDEO)
+					{
+						mPendingVideoCodecInfo.reset();
+					}
+
+					const bool missingVideoFrameRate =
+						mMediaType == eMEDIATYPE_VIDEO &&
+						!IsValidFrameRate(mVideoFrameRate) &&
+						!HasValidVideoFrameRate(codecInfo);
+
+					if (missingVideoFrameRate)
+					{
+						mPendingVideoCodecInfo =
+							std::make_unique<MediaCodecInfo>(std::move(codecInfo));
+					}
+					else
+					{
+						if (mMediaType == eMEDIATYPE_VIDEO &&
+							IsValidFrameRate(mVideoFrameRate))
+						{
+							SetVideoFrameRate(codecInfo, mVideoFrameRate);
+						}
+						// Invoke SetStreamCaps for proper codec info
+						AAMPLOG_INFO("Updating codecInfo with format:%d", codecInfo.mCodecFormat);
+						mAamp->SetStreamCaps(mMediaType, std::move(codecInfo));
+					}
 				}
 				else
 				{
