@@ -472,6 +472,38 @@ TEST_F(StreamAbstractionAAMP_HLSTest, TestConfigureVideoProfiles1)
 	mStreamAbstractionAAMP_HLS->CallConfigureVideoProfiles();
 }
 
+TEST_F(StreamAbstractionAAMP_HLSTest,
+	ConfigureVideoProfiles_RemarksCodecAfterAbortedTransition)
+{
+	mPrivateInstanceAAMP->mPreviousAudioType = FORMAT_AUDIO_ES_AC3;
+	mPrivateInstanceAAMP->mHasConfiguredAudioType = true;
+
+	HlsStreamInfo streamInfo;
+	streamInfo.validity = true;
+	streamInfo.bandwidthBitsPerSecond = 1000000;
+	streamInfo.audioFormat = FORMAT_AUDIO_ES_AAC;
+	streamInfo.codecs = "avc1.42c00d,mp4a.40.2";
+	mStreamAbstractionAAMP_HLS->streamInfoStore.push_back(streamInfo);
+
+	// P2 selects AAC while AC3 remains configured. Claiming the marker
+	// represents the P2 fragment being discarded before Configure().
+	mStreamAbstractionAAMP_HLS->CallConfigureVideoProfiles();
+	EXPECT_EQ(mPrivateInstanceAAMP->mSelectedAudioType, FORMAT_AUDIO_ES_AAC);
+	EXPECT_EQ(mPrivateInstanceAAMP->mPreviousAudioType, FORMAT_AUDIO_ES_AC3);
+	EXPECT_TRUE(mStreamAbstractionAAMP_HLS->ClaimCodecChangedStatus());
+
+	// P4 selects AAC again. Since Configure() never committed P2, the
+	// configured AC3 baseline must cause a new marker.
+	mStreamAbstractionAAMP_HLS->CallConfigureVideoProfiles();
+	EXPECT_TRUE(mStreamAbstractionAAMP_HLS->ClaimCodecChangedStatus());
+
+	mPrivateInstanceAAMP->mPreviousAudioType =
+		mPrivateInstanceAAMP->mSelectedAudioType;
+	EXPECT_EQ(mPrivateInstanceAAMP->mPreviousAudioType, FORMAT_AUDIO_ES_AAC);
+	mStreamAbstractionAAMP_HLS->CallConfigureVideoProfiles();
+	EXPECT_FALSE(mStreamAbstractionAAMP_HLS->GetCodecChangedStatus());
+}
+
 TEST_F(StreamAbstractionAAMP_HLSTest, TestConfigureTextTrack)
 {
 	mPrivateInstanceAAMP->mSubLanguage = "en";

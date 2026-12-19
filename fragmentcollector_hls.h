@@ -1125,7 +1125,6 @@ class StreamAbstractionAAMP_HLS : public StreamAbstractionAAMP
 		bool mIframeAvailable;		/**< True if iframe available in the stream */
 		std::set<std::string> mLangList;/**< Available language list */
 		AampTime mFirstPTS;		/**< First video PTS */
-
 		ptsoffset_update_t mPtsOffsetUpdate;	/**< Function to use to update the PTS offset */
 
 		std::mutex mMP_mutex; // protects mMetadataProcessor
