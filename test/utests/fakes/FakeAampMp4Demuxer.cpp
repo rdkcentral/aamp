@@ -76,6 +76,10 @@ void AampMp4Demuxer::setFallbackTimeScale(uint32_t timeScale)
 {
 }
 
+void AampMp4Demuxer::setVideoFrameRate(double frameRate)
+{
+}
+
 void AampMp4Demuxer::abort()
 {
 }

@@ -43,6 +43,11 @@ void MediaStreamContext::InjectFragmentInternal(CachedFragment* cachedFragment, 
 
 	if(playContext)
 	{
+		// Frame rate of the profile this init segment was fetched for, not the current download profile.
+		if (cachedFragment->initFragment && mediaType == eMEDIATYPE_VIDEO)
+		{
+			playContext->setVideoFrameRate(cachedFragment->cacheFragStreamInfo.resolution.framerate);
+		}
 		// The DASH processors (IsoBmff, Mp4Demux, Elementary) ignore the process callback.
 		fragmentDiscarded = !playContext->sendSegment(std::move(cachedFragment->fragment), cachedFragment->position,
 														cachedFragment->duration, cachedFragment->PTSOffsetSec, isDiscontinuity, cachedFragment->initFragment, MediaProcessor::process_fcn_t{}, ptsError);
