@@ -121,7 +121,6 @@ class MediaStreamContextTest : public ::testing::TestWithParam<TestParams>
 		StreamAbstractionAAMP_MPD *mStreamAbstractionAAMP_MPD;
 		MediaStreamContext *mMediaStreamContext;
 		AampTSBSessionManager *mTsbSessionManager;
-		IPeriod *mPeriod;
 		std::shared_ptr<AampTsbReader> mTsbReader;
 
 	protected:
@@ -183,7 +182,6 @@ class MediaStreamContextTest : public ::testing::TestWithParam<TestParams>
 		IntConfigSettings mIntConfigSettings;
 		void SetUp() override
 		{
-			mPeriod = nullptr;
 			if (gpGlobalConfig == nullptr)
 			{
 				gpGlobalConfig = new AampConfig();
@@ -225,12 +223,6 @@ class MediaStreamContextTest : public ::testing::TestWithParam<TestParams>
 
 			g_mockStreamAbstractionAAMP_MPD.reset();
 
-			if (mPeriod)
-			{
-				delete mPeriod;
-				mPeriod = nullptr;
-			}
-
 			g_mockPrivateInstanceAAMP.reset();
 
 			delete mTsbSessionManager;
@@ -246,47 +238,6 @@ class MediaStreamContextTest : public ::testing::TestWithParam<TestParams>
 			mPrivateInstanceAAMP = nullptr;
 
 			g_mockAampConfig.reset();
-		}
-
-		// Create a set a dummy period due to the following parameter passed to EnqueueWrite(): context->GetPeriod()->GetId()
-		void CreateAndSetDummyPeriod()
-		{
-			class DummyPeriod : public IPeriod
-			{
-			public:
-				DummyPeriod() = default;
-				virtual ~DummyPeriod() = default;
-
-				// Implement all pure virtuals from IPeriod
-				const std::string& GetId() const override { return mId; }
-				const std::vector<IAdaptationSet*>& GetAdaptationSets() const override { return mAdaptationSets; }
-				const std::string& GetStart() const override { return mStart; }
-				const std::string& GetDuration() const override { return mDuration; }
-				bool GetBitstreamSwitching() const override { return mBitstreamSwitching; }
-				const std::vector<IBaseUrl *>& GetBaseURLs() const override { static std::vector<IBaseUrl *> vec; return vec; }
-				ISegmentBase* GetSegmentBase() const override { return nullptr; }
-				ISegmentList* GetSegmentList() const override { return nullptr; }
-				ISegmentTemplate* GetSegmentTemplate() const override { return nullptr; }
-				const std::vector<ISubset *>& GetSubsets() const override { static std::vector<ISubset *> vec; return vec; }
-				const std::vector<IEventStream *>& GetEventStreams() const override { static std::vector<IEventStream *> vec; return vec; }
-				const std::string& GetXlinkHref() const override { static std::string val; return val; }
-				const std::vector<dash::xml::INode*> GetAdditionalSubNodes() const override { static std::vector<dash::xml::INode*> vec; return vec; }
-				const std::string& GetXlinkActuate() const override { static std::string val; return val; }
-
-				const std::map<std::string, std::string, std::less<std::string>, std::allocator<std::pair<const std::string, std::string>>> GetRawAttributes() const override
-				{
-					static std::map<std::string, std::string, std::less<std::string>, std::allocator<std::pair<const std::string, std::string>>> rawAttributes;
-                    return rawAttributes;
-                }
-
-			private:
-				std::string mId {"dummyPeriodId"};
-				std::vector<IAdaptationSet*> mAdaptationSets;
-				std::string mStart{"0.0"};
-				std::string mDuration{"0.0"};
-				bool mBitstreamSwitching{false};
-			};
-			mPeriod = new DummyPeriod();
 		}
 
 		void Initialize(bool lowlatency, bool chunk, bool tsb, bool eos, bool paused, bool underflow, bool init, float rate)
@@ -309,8 +260,6 @@ class MediaStreamContextTest : public ::testing::TestWithParam<TestParams>
 			if (tsb)
 			{
 				tsbSessionManager = mTsbSessionManager;
-				CreateAndSetDummyPeriod();
-				EXPECT_CALL(*g_mockStreamAbstractionAAMP_MPD, GetPeriod()).WillOnce(Return(mPeriod));
 			}
 			if (eos)
 			{

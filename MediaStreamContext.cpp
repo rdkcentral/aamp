@@ -825,7 +825,7 @@ void MediaStreamContext::OnFragmentDownloadSuccess(DownloadInfoPtr dlInfo)
 				CacheTsbFragment(std::move(fragmentForChunkCache));
 			}
 		}
-		tsbSessionManager->EnqueueWrite(std::move(dlInfo->url), std::move(fragmentToTsbSessionMgr), context->GetPeriod()->GetId());
+		tsbSessionManager->EnqueueWrite(std::move(dlInfo->url), std::move(fragmentToTsbSessionMgr), dlInfo->periodId);
 	}
 	// Added the duplicate conditional statements, to log only for localAAMPTSB cases.
 	else if (tsbSessionManager && cachedFragment->fragment.size() == 0)
