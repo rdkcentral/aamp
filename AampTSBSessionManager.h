@@ -389,6 +389,13 @@ private:
 	std::vector<std::shared_ptr<AampTsbAdMetaData>> MergeAndSortAdMetaData(std::list<std::shared_ptr<AampTsbAdMetaData>> reservationList,
 													 					   std::list<std::shared_ptr<AampTsbAdMetaData>> placementList);
 
+	/**
+	 * @brief Store ad metadata with the targets supplied by the collector.
+	 * @return true if the metadata was added.
+	 */
+	bool AddAdMetaData(
+		const std::shared_ptr<AampTsbAdMetaData>& metaData);
+
 	bool mInitialized_;
 	std::atomic_bool mStopThread_;			// This variable is atomic because it can be accessed from multiple threads
 
@@ -415,6 +422,7 @@ private:
 	AampTime  mCurrentWritePosition; /**< The last fragment position written to the TSB */
 	std::shared_ptr<AampTsbMetaData> mLastAdReservationMetaDataProcessed; /**< Last ad reservation metadata processed */
 	std::shared_ptr<AampTsbMetaData> mLastAdPlacementMetaDataProcessed; /**< Last ad placement metadata processed */
+	std::mutex mAdMetaDataWriteMutex; /**< Protects ad metadata position shifts */
 	bool mStopWaitingForVideoTsb;			// Flag to signal video TSB reader to stop waiting (new content available or downloads disabled)
 public:
 	PrivateInstanceAAMP *mAamp; /**< AAMP player's private instance */

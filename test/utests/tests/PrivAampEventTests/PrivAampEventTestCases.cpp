@@ -30,6 +30,8 @@
 #include <cstdlib>
 #include <iostream>
 #include <string>
+#include <array>
+#include <vector>
 
 #include <gtest/gtest.h>
 #include <gmock/gmock.h>
@@ -51,6 +53,16 @@ using ::testing::NiceMock;
 AampConfig *gpGlobalConfig{nullptr};
 
 /**
+ * @brief Expose delivery so tests can advance playback without a player loop.
+ */
+class AdEventTestPlayer : public PrivateInstanceAAMP
+{
+public:
+	using PrivateInstanceAAMP::PrivateInstanceAAMP;
+	using PrivateInstanceAAMP::DeliverAdEvents;
+};
+
+/**
  * @class PrivAampEventTests
  * @brief Test fixture for PrivateInstanceAAMP event generation.
  *
@@ -60,13 +72,13 @@ AampConfig *gpGlobalConfig{nullptr};
 class PrivAampEventTests : public ::testing::Test
 {
 protected:
-	PrivateInstanceAAMP *p_aamp{nullptr};
+	AdEventTestPlayer *p_aamp{nullptr};
 	AampConfig *config{nullptr};
 
 	void SetUp() override
 	{
 		config = new AampConfig();
-		p_aamp = new PrivateInstanceAAMP(config);
+		p_aamp = new AdEventTestPlayer(config);
 		g_mockAampEventManager = std::make_shared<NiceMock<MockAampEventManager>>();
 		g_mockAampConfig = std::make_shared<NiceMock<MockAampConfig>>();
 	}
@@ -81,6 +93,79 @@ protected:
 		config = nullptr;
 	}
 };
+
+/**
+ * @brief Live/cloud queue preserves duration-based targets and earlier replay.
+ */
+TEST_F(PrivAampEventTests, AdEvents_KeepTargetsAndOrderAcrossReplay)
+{
+	std::vector<AAMPEventPtr> delivered;
+	EXPECT_CALL(*g_mockAampEventManager, SendEvent(_, AAMP_EVENT_ASYNC_MODE))
+		.Times(16)
+		.WillRepeatedly(::testing::Invoke(
+			[&delivered](const AAMPEventPtr &event, AAMPEventMode)
+			{
+				delivered.push_back(event);
+			}));
+	const std::array<AAMPEventType, 8> eventTypes{
+		AAMP_EVENT_AD_RESERVATION_START, AAMP_EVENT_AD_PLACEMENT_START,
+		AAMP_EVENT_AD_PLACEMENT_END, AAMP_EVENT_AD_RESERVATION_END,
+		AAMP_EVENT_AD_RESERVATION_START, AAMP_EVENT_AD_PLACEMENT_START,
+		AAMP_EVENT_AD_PLACEMENT_END, AAMP_EVENT_AD_RESERVATION_END
+	};
+	const std::array<uint64_t, 8> targets{
+		30000, 30000, 62000, 62000, 62000, 62000, 74000, 74000
+	};
+	for (size_t pass = 0; pass < 2; ++pass)
+	{
+		p_aamp->SendAdReservationEvent(
+			AAMP_EVENT_AD_RESERVATION_START, "1", 30000, 30000);
+		p_aamp->SendAdPlacementEvent(
+			AAMP_EVENT_AD_PLACEMENT_START, "ad1", 0, 30000, 0, 32000);
+		p_aamp->SendAdPlacementEvent(
+			AAMP_EVENT_AD_PLACEMENT_END, "ad1", 32000, 62000, 0, 32000);
+		p_aamp->SendAdReservationEvent(
+			AAMP_EVENT_AD_RESERVATION_END, "1", 62000, 62000);
+		p_aamp->SendAdReservationEvent(
+			AAMP_EVENT_AD_RESERVATION_START, "2", 60000, 62000);
+		p_aamp->SendAdPlacementEvent(
+			AAMP_EVENT_AD_PLACEMENT_START, "ad2", 0, 62000, 0, 12000);
+		p_aamp->SendAdPlacementEvent(
+			AAMP_EVENT_AD_PLACEMENT_END, "ad2", 12000, 74000, 0, 12000);
+		p_aamp->SendAdReservationEvent(
+			AAMP_EVENT_AD_RESERVATION_END, "2", 74000, 74000);
+
+		p_aamp->DeliverAdEvents(false, 29999);
+		EXPECT_EQ(delivered.size(), pass * 8);
+		p_aamp->DeliverAdEvents(false, 30000);
+		EXPECT_EQ(delivered.size(), pass * 8 + 2);
+		p_aamp->DeliverAdEvents(false, 62000);
+		EXPECT_EQ(delivered.size(), pass * 8 + 6);
+		p_aamp->DeliverAdEvents(false, 74000);
+		ASSERT_EQ(delivered.size(), (pass + 1) * 8);
+		for (size_t index = 0; index < eventTypes.size(); ++index)
+		{
+			const auto &event = delivered[pass * 8 + index];
+			EXPECT_EQ(event->getType(), eventTypes[index]);
+			if (index % 4 == 0 || index % 4 == 3)
+			{
+				auto reservation =
+					std::dynamic_pointer_cast<AdReservationEvent>(event);
+				ASSERT_NE(reservation, nullptr);
+				EXPECT_EQ(reservation->getAbsolutePositionMs(), targets[index]);
+				EXPECT_EQ(reservation->getAdBreakId(), index < 4 ? "1" : "2");
+			}
+			else
+			{
+				auto placement =
+					std::dynamic_pointer_cast<AdPlacementEvent>(event);
+				ASSERT_NE(placement, nullptr);
+				EXPECT_EQ(placement->getAbsolutePositionMs(), targets[index]);
+				EXPECT_EQ(placement->getAdId(), index < 4 ? "ad1" : "ad2");
+			}
+		}
+	}
+}
 
 /**
  * @test SendErrorEvent_CorruptDrmData_EmitsCode51SubCode1
