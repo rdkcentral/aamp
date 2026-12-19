@@ -92,9 +92,21 @@ void AampRialtoMediaPipelineClient::notifyDuration(int64_t duration)
 void AampRialtoMediaPipelineClient::notifyNativeSize(
 	uint32_t /*width*/, uint32_t /*height*/, double /*aspect*/) {}
 
-void AampRialtoMediaPipelineClient::notifyVideoData(bool /*hasData*/) {}
+void AampRialtoMediaPipelineClient::notifyVideoData(bool hasData)
+{
+	if (m_mediaDataCallback)
+	{
+		m_mediaDataCallback(firebolt::rialto::MediaSourceType::VIDEO, hasData);
+	}
+}
 
-void AampRialtoMediaPipelineClient::notifyAudioData(bool /*hasData*/) {}
+void AampRialtoMediaPipelineClient::notifyAudioData(bool hasData)
+{
+	if (m_mediaDataCallback)
+	{
+		m_mediaDataCallback(firebolt::rialto::MediaSourceType::AUDIO, hasData);
+	}
+}
 
 void AampRialtoMediaPipelineClient::notifyCancelNeedMediaData(
 	int32_t sourceId)
