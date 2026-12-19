@@ -28,15 +28,16 @@ class MockMediaTrack : public MediaTrack
 {
 public:
 	MockMediaTrack(TrackType type, PrivateInstanceAAMP *aamp, const char *name)
-		: MediaTrack(type, aamp, name) {}
+		: MediaTrack(type, aamp, name) { SetDefaultActions(); }
 	MockMediaTrack()
-		: MediaTrack(eTRACK_VIDEO, nullptr, "mock") {}
+		: MediaTrack(eTRACK_VIDEO, nullptr, "mock") { SetDefaultActions(); }
 	MOCK_METHOD(CachedFragment*, GetFetchBuffer, (bool initialize));
 	MOCK_METHOD(void, UpdateTSAfterFetch, ());
 	MOCK_METHOD(void, SetLocalTSBInjection, (bool value));
 	MOCK_METHOD(bool, IsLocalTSBInjection, ());
 	MOCK_METHOD(bool, IsFragmentCacheFull, ());
 	MOCK_METHOD(bool, WaitForFreeFragmentAvailable, (int timeoutMs));
+	MOCK_METHOD(bool, WaitForCachedFragmentInjected, (int timeoutMs, const std::atomic<bool> *cancel, uint32_t minFreeFragments));
 	MOCK_METHOD(bool, CompleteInitialCachingIfTargetMet, (int minInitialCacheSeconds));
 	MOCK_METHOD(bool, Enabled, ());
 	MOCK_METHOD(void, ProcessPlaylist, (std::vector<uint8_t>& newPlaylist, int http_error), (override));
@@ -58,6 +59,13 @@ public:
 	MOCK_METHOD(void, InjectFragmentInternal, (CachedFragment* cachedFragment, bool &fragmentDiscarded,bool isDiscontinuity), (override));
 	MOCK_METHOD(double, GetTotalInjectedDuration, (), (override));
 	MOCK_METHOD(void, ResetTrickModePtsRestamping, (), (override));
+
+private:
+	void SetDefaultActions()
+	{
+		// Same result as the MediaTrack fake without a mock: the wait succeeds
+		ON_CALL(*this, WaitForCachedFragmentInjected).WillByDefault(::testing::Return(true));
+	}
 };
 
 extern std::shared_ptr<MockMediaTrack> g_mockMediaTrack;

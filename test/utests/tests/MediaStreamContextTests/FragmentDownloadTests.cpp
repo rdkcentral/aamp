@@ -92,6 +92,10 @@ protected:
 		// the ring-buffer wait resolves immediately in tests that do not override it.
 		EXPECT_CALL(*g_mockMediaTrack, WaitForFreeFragmentAvailable(_))
 			.WillRepeatedly(Return(true));
+		// WaitForCachedFragmentInjected() delegates to the mock.  Default to true so
+		// caching a fragment does not wait in tests that do not override it.
+		EXPECT_CALL(*g_mockMediaTrack, WaitForCachedFragmentInjected(_, _, _))
+			.Times(AnyNumber()).WillRepeatedly(Return(true));
 		mTsbSessionMgr = std::make_unique<AampTSBSessionManager>(mPrivateInstanceAAMP);
 		mMockTSBSessionMgr = std::make_unique<NiceMock<MockTSBSessionManager>>(mPrivateInstanceAAMP);
 		g_mockTSBSessionManager = std::shared_ptr<MockTSBSessionManager>(mMockTSBSessionMgr.get(), [](MockTSBSessionManager*){});
@@ -929,7 +933,7 @@ TEST_F(FragmentDownloadTests, CacheTsbFragment_MoveSemantics_TransfersOwnership)
 	// The ring buffer slot that GetFetchBuffer will return.
 	auto ringBufferSlot = std::make_shared<CachedFragment>();
 
-	// WaitForCachedFragmentInjected is handled by the fake (always returns true).
+	// WaitForCachedFragmentInjected returns true by the fixture default.
 	EXPECT_CALL(*g_mockMediaTrack, GetFetchBuffer(true))
 		.WillOnce(Return(ringBufferSlot.get()));
 	EXPECT_CALL(*g_mockMediaTrack, UpdateTSAfterFetch());
