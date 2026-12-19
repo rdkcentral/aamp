@@ -1526,6 +1526,18 @@ public:
 				int maxInitDownloadTimeMS = 0, bool synthesizeIframeAbort = false);
 
 	/**
+	 * @brief Reduce a whole-resource response to the bytes of an HTTP byte range.
+	 *
+	 * Used when a ranged request is answered with HTTP 200 and the full resource.
+	 *
+	 * @param[in,out] buffer Response body; holds only the range bytes on success
+	 * @param[in] start Offset of the first byte of the range
+	 * @param[in] end Offset of the last byte of the range (inclusive)
+	 * @return true if the range lies within buffer and was kept; false leaves buffer unchanged
+	 */
+	static bool StripBufferToByteRange(std::vector<uint8_t> &buffer, size_t start, size_t end);
+
+	/**
 	 * @fn CheckSegmentIntegrity
 	 * @brief Parse a downloaded segment with a persistent Mp4Demux validator to
 	 *        detect structural corruption (any condition reaching Mp4Demux::setParseError).
