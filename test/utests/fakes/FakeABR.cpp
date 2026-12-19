@@ -123,6 +123,10 @@ int ABRManager::getMaxBandwidthProfile(const std::string& periodId)
 
 BitsPerSecond ABRManager::getBandwidthOfProfile(int profileIndex)
 {
+	if (g_mockABRManager)
+	{
+		return g_mockABRManager->getBandwidthOfProfile(profileIndex);
+	}
 	return 0;
 }
 
@@ -143,6 +147,10 @@ void ABRManager::addProfile(const ABRManager::ProfileInfo &profile)
 
 int ABRManager::getRampedDownProfileIndex(int currentProfileIndex, const std::string& periodId)
 {
+	if (g_mockABRManager)
+	{
+		return g_mockABRManager->getRampedDownProfileIndex(currentProfileIndex, periodId);
+	}
 	return 0;
 }
 
@@ -211,7 +219,10 @@ int  ABRManager::getProfileIndexForLowestBandwidth()
 
 int ABRManager::getClosestProfileIndexByBandwidth(BitsPerSecond inputBandwidth)
 {
-	(void)inputBandwidth;
+	if (g_mockABRManager)
+	{
+		return g_mockABRManager->getClosestProfileIndexByBandwidth(inputBandwidth);
+	}
 	return 0;
 }
 

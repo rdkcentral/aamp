@@ -1012,6 +1012,58 @@ void PrivateInstanceAAMP::chunked_write_callback(const char *ptr, size_t numByte
 }
 
 /**
+ * @brief Payload transfer speed of the current download attempt
+ *
+ * Measured from the arrival of the first body block, so DNS, TCP, TLS and time to first byte
+ * are not counted. The first block is excluded, as it arrived at the start of the window.
+ * @param context Curl callback context
+ * @param bytesNow Body bytes received so far
+ * @retval bits per second, or -1 if no data arrived after the first block
+ */
+static double GetPayloadTransferBps(const CurlCallbackContext *context, double bytesNow)
+{
+	double bps = -1.0;
+	if (context->dataTransferStartTime > 0)
+	{
+		long long elapsedMs = NOW_STEADY_TS_MS - context->dataTransferStartTime;
+		double bytes = bytesNow - (double)context->firstDataBytes;
+		AAMPLOG_DEBUG("[%d] start: %lld, elapsed: %lld", context->mediaType, context->dataTransferStartTime, elapsedMs);
+		if (elapsedMs > 0 && bytes > 0)
+		{
+			bps = bytes * BYTES_PER_MS_TO_BITS_PER_SEC / (double)elapsedMs;
+		}
+	}
+	return bps;
+}
+
+/**
+ * @brief Record the bandwidth for the rampdown that follows a low bandwidth bail out
+ *
+ * The aborted transfer closes the connection, so the retry pays the request setup time
+ * (DNS, TCP, TLS, time to first byte) again. The payload speed is reduced by the share of the
+ * fragment duration this setup time takes, so that the rampdown picks a profile that can still
+ * be downloaded in real time.
+ * @param aamp Player instance
+ * @param context Curl callback context of the aborted download
+ * @param transferBps Payload transfer speed of the aborted download
+ */
+static void SetBailoutBandwidth(PrivateInstanceAAMP *aamp, const CurlCallbackContext *context, double transferBps)
+{
+	long long setupMs = (context->downloadStartTime > 0) ? (context->dataTransferStartTime - context->downloadStartTime) : 0;
+	double bps = transferBps;
+	if (context->fragmentDurationMs > 0 && setupMs > 0)
+	{
+		// Adjust the transfer rate to account for the setup time
+		bps = transferBps * (double)(context->fragmentDurationMs - setupMs) / (double)context->fragmentDurationMs;
+	}
+	// A setup time longer than the fragment duration leaves no bandwidth, so the lowest profile is selected
+	BitsPerSecond bailoutBps = std::max((BitsPerSecond)bps, (BitsPerSecond)1);
+	aamp->mBailoutBandwidth = bailoutBps;
+	AAMPLOG_WARN("[%d] Bail out bandwidth %" BITSPERSECOND_FORMAT " bps (transfer %.0f bps, setup %lld ms, fragment %d ms)",
+		context->mediaType, bailoutBps, transferBps, setupMs, context->fragmentDurationMs);
+}
+
+/**
  * @brief Check if chunk download should be aborted early based on transfer rate
  * @param context Curl callback context
  * @retval true if chunk download should be aborted
@@ -1025,13 +1077,11 @@ bool PrivateInstanceAAMP::CheckForChunkEarlyAbort(CurlCallbackContext *context)
 	}
 	else if (context->dataTransferStartTime > 0 && context->earlyAbortEnabled)
 	{
-		// Calculate the bps based on the data received so far from dataTransferStartTime
+		// Calculate the payload bps from dataTransferStartTime, which excludes the request setup time
 		// If the bps is less than earlyAbortProfileBandwidthPercent% of the video bitrate, abort the download
-		long long dataTransferTime = NOW_STEADY_TS_MS - context->dataTransferStartTime;
-		AAMPLOG_DEBUG("[%d] start: %lld, elapsed: %lld", context->mediaType, context->dataTransferStartTime, dataTransferTime);
-		if (dataTransferTime > 0)
+		double bps = GetPayloadTransferBps(context, (double)context->buffer.size());
+		if (bps > 0)
 		{
-			double bps = (double)(context->buffer.size() * BYTES_PER_MS_TO_BITS_PER_SEC) / (double)dataTransferTime;
 			double coeff = GETCONFIGVALUE_PRIV(eAAMPConfig_EarlyAbortProfileBandwidthPercent) / 100.0;
 			if (context->profileBps > 0 && coeff > 0.0)
 			{
@@ -1040,6 +1090,7 @@ bool PrivateInstanceAAMP::CheckForChunkEarlyAbort(CurlCallbackContext *context)
 				{
 					AAMPLOG_WARN("[%d] Aborting chunk download; bps %.2lf < %.2lf (%.2f percent of video bitrate %" BITSPERSECOND_FORMAT ")",
 									context->mediaType, bps, expectedBps, coeff * 100.0, context->profileBps);
+					SetBailoutBandwidth(this, context, bps);
 					abort = true;
 				}
 			}
@@ -1104,8 +1155,9 @@ size_t PrivateInstanceAAMP::HandleSSLWriteCallback ( char *ptr, size_t size, siz
 			}
 			if (context->buffer.size() == 0)
 			{
-				// First byte received, record data transfer start time
+				// First byte received, record data transfer start time and the size of the first block
 				context->dataTransferStartTime = NOW_STEADY_TS_MS;
+				context->firstDataBytes = numBytesForBlock;
 			}
 			if( ISCONFIGSET_PRIV(eAAMPConfig_DebugChunkTransfer) && context->chunkedDownload )
 			{
@@ -1653,38 +1705,41 @@ int PrivateInstanceAAMP::HandleSSLProgressCallback ( void *clientp, double dltot
 			double elapsedTimeMs = (double)(NOW_STEADY_TS_MS - context->downloadStartTime);
 			if( elapsedTimeMs >= context->lowBWTimeout*1000 )
 			{
+				// The request setup time (DNS, TCP, TLS, time to first byte) is already spent, it says nothing about
+				// the time to receive the remaining bytes; use the payload transfer speed for that
+				double transferBps = GetPayloadTransferBps(context, dlnow);
 				if(dltotal)
 				{
-					double predictedTotalDownloadTimeMs = elapsedTimeMs*dltotal/dlnow;
+					double predictedTotalDownloadTimeMs = (transferBps > 0) ?
+						(elapsedTimeMs + (dltotal - dlnow) * BYTES_PER_MS_TO_BITS_PER_SEC / transferBps) :
+						(elapsedTimeMs * dltotal / dlnow);
 					if( predictedTotalDownloadTimeMs > aamp->mNetworkTimeoutMs )
 					{
-						AAMPLOG_WARN("lowBWTimeout=%ds; predictedTotalDownloadTime=%fs>%fs (network timeout)",
+						AAMPLOG_WARN("lowBWTimeout=%ds; predictedTotalDownloadTime=%fs>%fs (network timeout), transfer %.0f bps",
 								context->lowBWTimeout,
 								predictedTotalDownloadTimeMs/1000.0,
-								aamp->mNetworkTimeoutMs/1000.0 );
+								aamp->mNetworkTimeoutMs/1000.0,
+								transferBps );
 						context->abortReason = eCURL_ABORT_REASON_LOW_BANDWIDTH_TIMEDOUT;
 						rc = 1; // CURLE_ABORTED_BY_CALLBACK
 					}
 				}
-				else
+				else if(context->aamp->GetLLDashServiceData()->lowLatencyMode && !IsLocalAAMPTsb())
 				{
-					if(context->aamp->GetLLDashServiceData()->lowLatencyMode && !IsLocalAAMPTsb())
+					// LL-DASH chunks arrive at about the encoding rate, so bail only if the payload arrives much slower than the profile bitrate
+					double minBps = (double)context->profileBps * GETCONFIGVALUE_PRIV(eAAMPConfig_EarlyAbortProfileBandwidthPercent) / 100.0;
+					MediaStreamContext *mCtx = context->aamp->GetMediaStreamContext(context->mediaType);
+					if(transferBps > 0 && transferBps < minBps && mCtx && !mCtx->IsLocalTSBInjection())
 					{
-						BitsPerSecond downloadbps = getCurrentContentDownloadSpeed(aamp, context->mediaType, context->dlStarted, (long)context->downloadStartTime, dlnow);
-						BitsPerSecond currentProfilebps  = context->aamp->mpStreamAbstractionAAMP->GetVideoBitrate();
-						MediaStreamContext *mCtx = context->aamp->GetMediaStreamContext(context->mediaType);
-						if(downloadbps > 0 && mCtx && !mCtx->IsLocalTSBInjection())
-						{
-							if((downloadbps + DEFAULT_BITRATE_OFFSET_FOR_DOWNLOAD) < currentProfilebps)
-							{
-								AAMPLOG_WARN("Abort download as content is estimated to be expired current BW : %" BITSPERSECOND_FORMAT " bps, min required:%" BITSPERSECOND_FORMAT " bps", downloadbps, currentProfilebps);
-								context->abortReason = eCURL_ABORT_REASON_LOW_BANDWIDTH_TIMEDOUT;
-								rc = 1; // CURLE_ABORTED_BY_CALLBACK
-							}
-						}
+						AAMPLOG_WARN("Abort download as content is estimated to be expired current BW : %.0f bps, min required:%.0f bps (profile %" BITSPERSECOND_FORMAT " bps)", transferBps, minBps, context->profileBps);
+						context->abortReason = eCURL_ABORT_REASON_LOW_BANDWIDTH_TIMEDOUT;
+						rc = 1; // CURLE_ABORTED_BY_CALLBACK
 					}
 				}
-
+				if (context->abortReason == eCURL_ABORT_REASON_LOW_BANDWIDTH_TIMEDOUT && transferBps > 0)
+				{
+					SetBailoutBandwidth(aamp, context, transferBps);
+				}
 			}
 		}
 	}
@@ -4845,6 +4900,8 @@ bool PrivateInstanceAAMP::GetFile( std::string remoteUrl, AampMediaType mediaTyp
 			// Early abort and profile bps are relevant only for video fragments
 			if (mediaType == eMEDIATYPE_VIDEO)
 			{
+				// Drop a bail out bandwidth that no rampdown consumed, it belongs to an older download
+				mBailoutBandwidth = 0;
 				std::unique_lock<std::recursive_mutex> lock(mStreamLock, std::try_to_lock);
 				if (lock.owns_lock())
 				{

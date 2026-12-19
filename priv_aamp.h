@@ -1047,6 +1047,9 @@ public:
 	int mNetworkTimeoutMs;
 	int mManifestTimeoutMs;
 	int mPlaylistTimeoutMs;
+	/// Bandwidth measured by the last low bandwidth bail out of a video fragment, reduced for the
+	/// request setup time a retry pays again; consumed (reset to 0) by the next rampdown
+	std::atomic<BitsPerSecond> mBailoutBandwidth{0};
 	bool mAsyncTuneEnabled;
 	std::atomic<bool> mAsyncTaskAbortEnabled;
 	/// Set true once this player's downloads are flushed into the network-persona
