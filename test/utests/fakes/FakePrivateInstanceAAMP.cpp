@@ -1547,7 +1547,12 @@ void PrivateInstanceAAMP::LicenseRenewal(DrmHelperPtr drmHelper,void* userData)
 
 bool PrivateInstanceAAMP::IsEventListenerAvailable(AAMPEventType eventType)
 {
-	return false;
+	bool available = false;
+	if (g_mockPrivateInstanceAAMP != nullptr)
+	{
+		available = g_mockPrivateInstanceAAMP->IsEventListenerAvailable(eventType);
+	}
+	return available;
 }
 
 void PrivateInstanceAAMP::ID3MetadataHandler(AampMediaType, const uint8_t *, size_t, const SegmentInfo_t &, const char * scheme_uri)
