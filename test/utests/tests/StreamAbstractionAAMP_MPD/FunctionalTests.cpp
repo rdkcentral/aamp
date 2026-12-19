@@ -77,6 +77,10 @@ protected:
 			SeekInPeriod(seekPositionSeconds, skipToEnd);
 		}
 
+		/** @brief Expose MIME lookup and manifest refresh for synchronization tests. */
+		using StreamAbstractionAAMP_MPD::GetCurrentMimeType;
+		using StreamAbstractionAAMP_MPD::UpdateMPD;
+
 		/**
 		 * @brief Expose protected CalculateProducerReferenceTimeOffset for L1 testing.
 		 */
@@ -627,6 +631,11 @@ protected:
 			SeekInPeriod(seekPositionSeconds, skipToEnd);
 		}
 
+		AAMPStatusType CallUpdateMPD()
+		{
+			return UpdateMPD(false);
+		}
+
 		void CallApplyLiveOffsetWorkaroundForSAP(double seekPositionSeconds)
 		{
 			//TestableStreamAbstractionAAMP_MPD::FetchAndInjectInitFragments(false);
@@ -1169,6 +1178,83 @@ TEST_F(FunctionalTests, DynamicToStatic_RebasedPeriodPreservesAbsoluteEnd)
 	EXPECT_DOUBLE_EQ(mPrivateInstanceAAMP->culledSeconds, liveAst + 120.0);
 	EXPECT_DOUBLE_EQ(mPrivateInstanceAAMP->mAbsoluteEndPosition,
 		liveAst + 150.0);
+}
+
+TEST_F(FunctionalTests, CurrentMimeTypeWaitsForManifestIndexing)
+{
+	static const char *manifest = R"(
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="dynamic"
+	availabilityStartTime="2023-01-01T00:00:00Z" minBufferTime="PT2S">
+	<Period id="p0" start="PT0S">
+		<AdaptationSet contentType="video">
+			<Representation id="v0" mimeType="video/mp4"
+				codecs="avc1.640028" bandwidth="800000">
+				<SegmentTemplate timescale="1" initialization="init.mp4"
+					media="$Number$.m4s">
+					<SegmentTimeline><S t="0" d="2" r="29"/></SegmentTimeline>
+				</SegmentTemplate>
+			</Representation>
+		</AdaptationSet>
+	</Period>
+</MPD>)";
+	g_mockAampUtils = std::make_shared<StrictMock<MockAampUtils>>();
+	EXPECT_CALL(*g_mockAampUtils, aamp_GetCurrentTimeMS())
+		.WillRepeatedly(Return(1672531260000LL));
+	EXPECT_CALL(*g_mockMediaStreamContext,
+		CacheFragment(_, _, _, _, _, true, _, _, _))
+		.WillRepeatedly(Return(true));
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, SetLLDashChunkMode(_));
+	ASSERT_EQ(InitializeMPD(manifest), eAAMPSTATUS_OK);
+	auto *stream = static_cast<TestableFunctionalStreamAbstractionAAMP_MPD *>(
+		mStreamAbstractionAAMP_MPD);
+	auto response = GetManifestForMPDDownloader();
+	ASSERT_NE(response->mMPDInstance, nullptr);
+	EXPECT_CALL(*g_mockAampMPDDownloader, GetManifest(_, _, _))
+		.WillOnce(Return(response));
+
+	std::promise<void> beforeIndexing, resumeRefresh;
+	auto beforeIndexingFuture = beforeIndexing.get_future();
+	auto resumeFuture = resumeRefresh.get_future();
+	// The second DAI check is after manifest replacement, before indexing.
+	EXPECT_CALL(*g_mockAampConfig, IsConfigSet(eAAMPConfig_EnableClientDai))
+		.WillOnce(Return(false))
+		.WillOnce(Invoke([&]()
+		{
+			beforeIndexing.set_value();
+			resumeFuture.wait();
+			return false;
+		}))
+		.RetiresOnSaturation();
+	auto refresh = std::async(std::launch::async,
+		[&]() { return stream->UpdateMPD(); });
+	const auto paused =
+		beforeIndexingFuture.wait_for(std::chrono::seconds(5));
+	EXPECT_EQ(paused, std::future_status::ready);
+	if (paused != std::future_status::ready)
+	{
+		resumeRefresh.set_value();
+		refresh.get();
+		return;
+	}
+
+	std::promise<void> queryStarted;
+	auto started = queryStarted.get_future();
+	auto format = std::async(std::launch::async, [&]()
+	{
+		queryStarted.set_value();
+		StreamOutputFormat primaryOutputFormat = FORMAT_INVALID;
+		StreamOutputFormat audioOutputFormat = FORMAT_INVALID;
+		StreamOutputFormat subtitleOutputFormat = FORMAT_INVALID;
+		stream->GetStreamFormat(primaryOutputFormat, audioOutputFormat,
+			subtitleOutputFormat);
+		return primaryOutputFormat;
+	});
+	started.wait();
+	EXPECT_EQ(format.wait_for(std::chrono::milliseconds(100)),
+		std::future_status::timeout);
+	resumeRefresh.set_value();
+	EXPECT_EQ(refresh.get(), eAAMPSTATUS_OK);
+	EXPECT_EQ(format.get(), FORMAT_ISO_BMFF);
 }
 
 /**
