@@ -2370,6 +2370,15 @@ void TrackState::ProcessPlaylist(std::vector<uint8_t>& newPlaylist, int http_err
 		AcquirePlaylistLock();
 		playlist = std::move(newPlaylist);
 
+		// A refreshed video playlist (e.g. after an ABR profile switch) is realigned like the one loaded in Init
+		const TrackState *audioTrack = context->trackState[eTRACK_AUDIO];
+		if (eTRACK_VIDEO == type && ISCONFIGSET(eAAMPConfig_HlsVodRealignPeriodSegments)
+			&& audioTrack && audioTrack->enabled && audioTrack->playlist.size()
+			&& RealignVodPeriodSegments(playlist, audioTrack->playlist))
+		{
+			AAMPLOG_WARN("Video playlist realigned to audio period durations");
+		}
+
 		AampTime culled{};
 		IndexPlaylist(true, culled);
 
@@ -3597,6 +3606,21 @@ AAMPStatusType StreamAbstractionAAMP_HLS::Init(TuneType tuneType)
 		{
 			AAMPLOG_ERR("StreamAbstractionAAMP_HLS::Audio Playlist download failed");
 			return eAAMPSTATUS_PLAYLIST_AUDIO_DOWNLOAD_ERROR;
+		}
+
+		if (ISCONFIGSET(eAAMPConfig_HlsVodRealignPeriodSegments) && video && video->enabled && audio->enabled)
+		{
+			// each playlist is checked against the other's original, so one fix cannot feed into the other
+			const std::vector<uint8_t> originalVideo = video->playlist;
+			if (RealignVodPeriodSegments(video->playlist, audio->playlist))
+			{
+				AAMPLOG_WARN("Video playlist realigned to audio period durations");
+			}
+			// audio is not refreshed on ABR switches, so this is only needed here
+			if (RealignVodPeriodSegments(audio->playlist, originalVideo))
+			{
+				AAMPLOG_WARN("Audio playlist realigned to video period durations");
+			}
 		}
 
 		if (rate != AAMP_NORMAL_PLAY_RATE)
