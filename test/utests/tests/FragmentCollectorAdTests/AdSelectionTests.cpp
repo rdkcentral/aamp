@@ -2296,4 +2296,3 @@ TEST_F(AdSelectionTests, PushNextFragment_DoesNotFetchWhenCurrentAdCancelled)
 	bool ret = PushNextFragment(eTRACK_VIDEO);
 	EXPECT_FALSE(ret);
 }
- 
