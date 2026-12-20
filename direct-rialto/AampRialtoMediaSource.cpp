@@ -836,6 +836,7 @@ void AampRialtoMediaSource::handleAddSegmentCompletion(
 	if (addStatus == firebolt::rialto::AddSegmentStatus::OK)
 	{
 		const int64_t ptsMs = static_cast<int64_t>(samplePts * 1000.0);
+		m_addedSinceSeekDone.store(true, std::memory_order_relaxed);
 		int64_t expected = kFirstPtsNotSet;
 		if (m_firstPtsMs.compare_exchange_strong(
 				expected, ptsMs, std::memory_order_relaxed))

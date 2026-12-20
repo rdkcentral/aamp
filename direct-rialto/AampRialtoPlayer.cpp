@@ -1828,7 +1828,7 @@ bool AampRialtoPlayer::CanRepositionWithoutSeek(int rate) const
 	}
 	for (const auto &source : m_sources)
 	{
-		if (source && source->firstPtsMs() != AampRialtoMediaSource::kFirstPtsNotSet)
+		if (source && source->hasAddedSinceSeekDone())
 		{
 			return false;
 		}
@@ -2901,6 +2901,13 @@ void AampRialtoPlayer::OnPlaybackState(firebolt::rialto::PlaybackState state)
 			// for GetPositionMilliseconds() - the seek may have landed
 			// mid-fragment, so the first sample's own PTS is not reliable.
 			m_segmentStartPositionNs.store(posNs, std::memory_order_relaxed);
+			for (const auto &source : m_sources)
+			{
+				if (source)
+				{
+					source->markSeekDone();
+				}
+			}
 			m_seekDoneWithNoDataSince.store(true, std::memory_order_relaxed);
 
 			// m_positionPending was already cleared synchronously when
