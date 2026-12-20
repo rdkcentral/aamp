@@ -977,6 +977,11 @@ public:
 	class CDAIObject *mCdaiObject;      		/**< Client Side DAI Object */
 	std::queue<AAMPEventPtr> mAdEventsQ;   		/**< A Queue of Ad events */
 	std::mutex mAdEventQMtx;            		/**< Add events' queue protector */
+	uint64_t mLastQueuedAdEndTargetMs{0};		/**< Greatest queued END/ERROR target, protected by mAdEventQMtx; reset with the queue */
+
+	/** @brief Align START targets and track END/ERROR boundaries. Caller must hold mAdEventQMtx. */
+	void AlignAdEventTarget(bool isStart, bool isEnd, uint64_t &absolutePositionMs);
+
 	bool mInitSuccess;				/**< TODO: Need to replace with player state */
 	StreamOutputFormat mVideoFormat;
 	StreamOutputFormat mAudioFormat;

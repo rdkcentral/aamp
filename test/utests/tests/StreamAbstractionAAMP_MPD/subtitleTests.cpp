@@ -144,6 +144,7 @@ public:
 		g_mockAampConfig = new NiceMock<MockAampConfig>();
 		mPrivateInstanceAAMP->mIsDefaultOffset = true;
 		g_mockPrivateInstanceAAMP = new StrictMock<MockPrivateInstanceAAMP>();
+		EXPECT_CALL(*g_mockPrivateInstanceAAMP, GetTSBSessionManager()).WillRepeatedly(Return(nullptr));
 		g_mockMediaStreamContext = new StrictMock<MockMediaStreamContext>();
 		g_mockAampMPDDownloader = new StrictMock<MockAampMPDDownloader>();
 
