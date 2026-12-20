@@ -466,6 +466,80 @@ TEST_F(AdManagerMPDTests, FulFillAdObject_NoMatchingNodeReleasesMpd)
 }
 
 /**
+ * @brief Five one-second overruns are counted once, including after a seek.
+ */
+TEST_F(AdManagerMPDTests, AdOverrun_CountsEachCompletedBreakOnce)
+{
+	for (int index = 1; index <= 5; ++index)
+	{
+		const auto breakId = std::to_string(index);
+		mPrivateCDAIObjectMPD->mAdBreaks[breakId].brkDuration = 30000;
+		EXPECT_EQ(mPrivateCDAIObjectMPD->GetAdBreakEventOffset(
+			breakId).milliseconds(), (index - 1) * 1000);
+		mPrivateCDAIObjectMPD->AccumulateAdOverrun(breakId, 31000);
+		mPrivateCDAIObjectMPD->AccumulateAdOverrun(breakId, 31000);
+	}
+	EXPECT_EQ(mPrivateCDAIObjectMPD->mAdOverrun.milliseconds(), 5000);
+
+	mPrivateCDAIObjectMPD->ResetState();
+	for (int index = 1; index <= 5; ++index)
+	{
+		mPrivateCDAIObjectMPD->AccumulateAdOverrun(
+			std::to_string(index), 31000);
+	}
+	EXPECT_EQ(mPrivateCDAIObjectMPD->mAdOverrun.milliseconds(), 5000);
+
+	mPrivateCDAIObjectMPD->mAdBreaks["6"].brkDuration = 30000;
+	EXPECT_EQ(mPrivateCDAIObjectMPD->GetAdBreakEventOffset(
+		"6").milliseconds(), 5000);
+	mPrivateCDAIObjectMPD->AccumulateAdOverrun("6", 32000);
+	EXPECT_EQ(mPrivateCDAIObjectMPD->mAdOverrun.milliseconds(), 7000);
+}
+
+/**
+ * @brief Culling preserves accumulated time; clearing the recording resets it.
+ */
+TEST_F(AdManagerMPDTests, AdOverrun_PersistsUntilMapsAreCleared)
+{
+	mPrivateCDAIObjectMPD->mAdBreaks["1"].brkDuration = 30000;
+	EXPECT_EQ(mPrivateCDAIObjectMPD->GetAdBreakEventOffset(
+		"1").milliseconds(), 0);
+	mPrivateCDAIObjectMPD->AccumulateAdOverrun("1", 32000);
+	std::vector<std::string> remainingPeriods;
+	mPrivateCDAIObjectMPD->PrunePeriodMaps(remainingPeriods);
+	EXPECT_TRUE(mPrivateCDAIObjectMPD->mAdBreaks.empty());
+	EXPECT_EQ(mPrivateCDAIObjectMPD->mAdOverrun.milliseconds(), 2000);
+
+	mPrivateCDAIObjectMPD->mAdBreaks["1"].brkDuration = 30000;
+	EXPECT_EQ(mPrivateCDAIObjectMPD->GetAdBreakEventOffset(
+		"1").milliseconds(), 0);
+	mPrivateCDAIObjectMPD->AccumulateAdOverrun("1", 32000);
+	EXPECT_EQ(mPrivateCDAIObjectMPD->mAdOverrun.milliseconds(), 2000);
+
+	mPrivateCDAIObjectMPD->ClearMaps();
+	EXPECT_EQ(mPrivateCDAIObjectMPD->mAdOverrun.milliseconds(), 0);
+	mPrivateCDAIObjectMPD->mAdBreaks["1"].brkDuration = 30000;
+	EXPECT_EQ(mPrivateCDAIObjectMPD->GetAdBreakEventOffset(
+		"1").milliseconds(), 0);
+	mPrivateCDAIObjectMPD->AccumulateAdOverrun("1", 32000);
+	EXPECT_EQ(mPrivateCDAIObjectMPD->mAdOverrun.milliseconds(), 2000);
+}
+
+/**
+ * @brief Only aligned duration differences contribute; missing IDs add no break.
+ */
+TEST_F(AdManagerMPDTests, AdOverrun_RejectsMissingBreakAndUnalignedExcess)
+{
+	mPrivateCDAIObjectMPD->AccumulateAdOverrun("missing", 32000);
+	EXPECT_TRUE(mPrivateCDAIObjectMPD->mAdBreaks.empty());
+	mPrivateCDAIObjectMPD->mAdBreaks["trimmed"].brkDuration = 20000;
+	mPrivateCDAIObjectMPD->AccumulateAdOverrun("trimmed", 20000);
+	mPrivateCDAIObjectMPD->mAdBreaks["unaligned"].brkDuration = 30000;
+	mPrivateCDAIObjectMPD->AccumulateAdOverrun("unaligned", 32001);
+	EXPECT_EQ(mPrivateCDAIObjectMPD->mAdOverrun.milliseconds(), 0);
+}
+
+/**
  * @brief Tests the functionality of the UpdatePlacementObj function when adBrkId equals endPeriodId.
  *
  * This test case verifies that the `UpdatePlacementObj` function correctly sets the next placement object

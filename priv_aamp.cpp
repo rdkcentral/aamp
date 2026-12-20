@@ -10949,18 +10949,16 @@ void PrivateInstanceAAMP::SendAdReservationEvent(AAMPEventType type, const std::
 	{
 		AAMPLOG_INFO("PrivateInstanceAAMP: [CDAI] Pushed [%s] of adBreakId[%s] to Queue.", ADEVENT2STRING(type), adBreakId.c_str());
 
-		AdReservationEventPtr e = std::make_shared<AdReservationEvent>(type, adBreakId, position, absolutePositionMs, GetSessionId(), reason);
-
+		AdReservationEventPtr e;
 		{
-			{
-				std::lock_guard<std::mutex> lock(mAdEventQMtx);
-				mAdEventsQ.push(e);
-			}
-			if(immediate)
-			{
-				//dispatch all ad events now
-				DeliverAdEvents(true);
-			}
+			std::lock_guard<std::mutex> lock(mAdEventQMtx);
+			e = std::make_shared<AdReservationEvent>(type, adBreakId, position, absolutePositionMs, GetSessionId(), reason);
+			mAdEventsQ.push(e);
+		}
+		if(immediate)
+		{
+			//dispatch all ad events now
+			DeliverAdEvents(true);
 		}
 	}
 }
@@ -10974,18 +10972,16 @@ void PrivateInstanceAAMP::SendAdPlacementEvent(AAMPEventType type, const std::st
 	{
 		AAMPLOG_INFO("PrivateInstanceAAMP: [CDAI] Pushed [%s] of adId[%s] to Queue.", ADEVENT2STRING(type), adId.c_str());
 
-		AdPlacementEventPtr e = std::make_shared<AdPlacementEvent>(type, adId, position, absolutePositionMs, GetSessionId(), adOffset * 1000 /*MS*/, adDuration, error_code);
-
+		AdPlacementEventPtr e;
 		{
-			{
-				std::lock_guard<std::mutex> lock(mAdEventQMtx);
-				mAdEventsQ.push(e);
-			}
-			if(immediate)
-			{
-				//dispatch all ad events now
-				DeliverAdEvents(true);
-			}
+			std::lock_guard<std::mutex> lock(mAdEventQMtx);
+			e = std::make_shared<AdPlacementEvent>(type, adId, position, absolutePositionMs, GetSessionId(), adOffset * 1000 /*MS*/, adDuration, error_code);
+			mAdEventsQ.push(e);
+		}
+		if(immediate)
+		{
+			//dispatch all ad events now
+			DeliverAdEvents(true);
 		}
 	}
 }

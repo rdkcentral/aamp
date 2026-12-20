@@ -99,7 +99,7 @@ bool CDAIObjectMPD::IsAdPlaying()
  * @brief PrivateCDAIObjectMPD constructor
  */
 PrivateCDAIObjectMPD::PrivateCDAIObjectMPD(PrivateInstanceAAMP* aamp) : mAamp(aamp), mDaiMtx(), mIsFogTSB(false), mAdBreaks(), mPeriodMap(), mCurPlayingBreakId(), mAdObjThreadID(), mCurAds(nullptr),
-					mCurAdIdx(-1), mAdFulfillObj(), mPlacementObj(), mContentSeekOffset(0), mAdState(AdState::OUTSIDE_ADBREAK), currentAdPeriodClosed(false), mAdtoInsertInNextBreakVec(),
+					mCurAdIdx(-1), mAdFulfillObj(), mPlacementObj(), mContentSeekOffset(0), mAdOverrun(0.0), mAdState(AdState::OUTSIDE_ADBREAK), currentAdPeriodClosed(false), mAdtoInsertInNextBreakVec(),
 					mAdBrkVecMtx(), mAdFulfillMtx(), mAdFulfillCV(), mAdFulfillQ(), mExitFulfillAdLoop(false), mAdPlacementMtx(), mAdPlacementCV(),
 					mWaitForManifestUpdate(0), mVodAdBreaks(), mVodAdBreakOrder(), mNextVodBreakToCheck(std::numeric_limits<double>::max()), mVodResumeOffset(0.0), mVodManifestStitched(false),
 					mBaseMPDParseHelper(nullptr), mBaseMPDHelperMtx()
@@ -206,6 +206,43 @@ void PrivateCDAIObjectMPD::ClearCurrentAdBreak()
 	mCurAdIdx = -1;
 }
 
+AampTime PrivateCDAIObjectMPD::GetAdBreakEventOffset(
+	const std::string &breakId)
+{
+	std::lock_guard<std::recursive_mutex> lock(mDaiMtx);
+	return mAdBreakEventTiming.try_emplace(
+		breakId, AdBreakEventTiming{mAdOverrun, false}).first->second.offset;
+}
+
+void PrivateCDAIObjectMPD::AccumulateAdOverrun(
+	const std::string &breakId, uint32_t playedDurationMs)
+{
+	std::lock_guard<std::recursive_mutex> lock(mDaiMtx);
+	auto it = mAdBreaks.find(breakId);
+	if (it == mAdBreaks.end())
+	{
+		AAMPLOG_ERR("[CDAI] Cannot account for missing ad break %s",
+			breakId.c_str());
+		return;
+	}
+	auto &adBreak = it->second;
+	auto &timing = mAdBreakEventTiming.try_emplace(
+		breakId, AdBreakEventTiming{mAdOverrun, false}).first->second;
+	if (timing.accounted)
+	{
+		return;
+	}
+	timing.accounted = true;
+	const int64_t diffMs = static_cast<int64_t>(playedDurationMs) -
+		static_cast<int64_t>(adBreak.brkDuration);
+	if (diffMs != 0 && std::abs(diffMs) <= OFFSET_ALIGN_FACTOR)
+	{
+		mAdOverrun += AampTime(diffMs / 1000.0);
+		AAMPLOG_INFO("[CDAI] Ad break overran by %" PRId64 " ms, accumulated overrun %" PRId64 " ms",
+			diffMs, mAdOverrun.milliseconds());
+	}
+}
+
 /**
  * @brief Method to reset the state of the CDAI state machine
  */
@@ -217,9 +254,36 @@ void PrivateCDAIObjectMPD::ResetState()
 	std::lock_guard<std::recursive_mutex> lock(mDaiMtx);
 	mContentSeekOffset = 0;
 	mAdState = AdState::OUTSIDE_ADBREAK;
+	// Recording offsets and per-break accounting must survive playback seeks.
 	// NOTE: mVodAdBreaks and mNextVodBreakToCheck are intentionally NOT cleared here.
 	// They are populated by RegisterVodAdBreak() before Init() is called and must
-	// survive the ResetState() call that Init() makes at startup.
+	// survive the ResetState() call that Init() makes at startup.  They are cleared
+	// in ClearMaps() (called on Stop/retune) instead.
+}
+
+/**
+ * @brief Method to clear the maps in the CDAI object
+ */
+void PrivateCDAIObjectMPD::ClearMaps()
+{
+	std::lock_guard<std::recursive_mutex> lock(mDaiMtx);
+	mAdOverrun = 0.0;
+	mAdBreakEventTiming.clear();
+	std::unordered_map<std::string, AdBreakObject> tmpMap;
+	std::swap(mAdBreaks,tmpMap);
+	for(auto &adBrkObj: tmpMap)
+	{
+		auto adNodes = adBrkObj.second.ads;
+		if (adNodes)
+		{
+			for(AdNode &ad: *adNodes)
+			{
+				SAFE_DELETE(ad.mpd);
+			}
+		}
+	}
+
+	mPeriodMap.clear();
 }
 
 /**
@@ -1403,7 +1467,8 @@ bool PrivateCDAIObjectMPD::FulFillAdObject()
 
 				startMS = adbreakObj.adsDuration;
 				uint32_t availSpace = (uint32_t)(adbreakObj.brkDuration - startMS);
-				if(availSpace < durationMs)
+				// Excess up to OFFSET_ALIGN_FACTOR is observed slack in the ad durations and plays in full.
+				if(availSpace + OFFSET_ALIGN_FACTOR < durationMs)
 				{
 					AAMPLOG_MIL("Adbreak's available space[%u] < Ad's Duration[%u]. Trimming the Ad.",  availSpace, durationMs);
 					durationMs = availSpace;

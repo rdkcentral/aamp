@@ -1142,6 +1142,12 @@ BitsPerSecond AampTSBSessionManager::GetVideoBitrate()
 	return bitrate;
 }
 
+bool AampTSBSessionManager::AddAdMetaData(
+	const std::shared_ptr<AampTsbAdMetaData>& metaData)
+{
+	return mMetaDataManager.AddMetaData(metaData);
+}
+
 /**
  * @brief Start an ad reservation
  * @param[in] adBreakId - ID of the ad break
@@ -1156,7 +1162,7 @@ bool AampTSBSessionManager::StartAdReservation(const std::string &adBreakId, uin
 		absPosition,
 		adBreakId,
 		periodPosition);
-	return mMetaDataManager.AddMetaData(metaData);
+	return AddAdMetaData(metaData);
 }
 
 /**
@@ -1174,7 +1180,7 @@ bool AampTSBSessionManager::EndAdReservation(const std::string &adBreakId, uint6
 		adBreakId,
 		periodPosition,
 		reason);
-	return mMetaDataManager.AddMetaData(metaData);
+	return AddAdMetaData(metaData);
 }
 
 /**
@@ -1195,7 +1201,7 @@ bool AampTSBSessionManager::StartAdPlacement(const std::string &adId, uint32_t r
 		adId,
 		relativePosition,
 		offset);
-	return mMetaDataManager.AddMetaData(metaData);
+	return AddAdMetaData(metaData);
 }
 
 /**
@@ -1216,7 +1222,7 @@ bool AampTSBSessionManager::EndAdPlacement(const std::string &adId, uint32_t rel
 		adId,
 		relativePosition,
 		offset);
-	return mMetaDataManager.AddMetaData(metaData);
+	return AddAdMetaData(metaData);
 }
 
 /**
@@ -1237,13 +1243,14 @@ bool AampTSBSessionManager::EndAdPlacementWithError(const std::string &adId, uin
 		adId,
 		relativePosition,
 		offset);
-	return mMetaDataManager.AddMetaData(metaData);
+	return AddAdMetaData(metaData);
 }
 
 // Need a method that simulates the send immediate flag for ads
 // Shifts all current and future positions to the current position.
 void AampTSBSessionManager::ShiftFutureAdEvents()
 {
+	std::lock_guard<std::mutex> adLock(mAdMetaDataWriteMutex);
 	AampTime currentWritePosition;
 	{
 		// Protect this assignment with the write queue mutex

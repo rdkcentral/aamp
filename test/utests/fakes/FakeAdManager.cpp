@@ -41,7 +41,7 @@ void CDAIObjectMPD::SetAlternateContents(const std::string &adBreakId, const std
 }
 
 PrivateCDAIObjectMPD::PrivateCDAIObjectMPD(PrivateInstanceAAMP* aamp) : mAamp(aamp), mDaiMtx(), mIsFogTSB(false), mAdBreaks(), mPeriodMap(), mCurPlayingBreakId(), mAdObjThreadID(), mCurAds(nullptr),
-					mCurAdIdx(-1), mAdFulfillObj(), mPlacementObj(), mContentSeekOffset(0), mAdState(AdState::OUTSIDE_ADBREAK), currentAdPeriodClosed(false), mAdtoInsertInNextBreakVec(), mAdBrkVecMtx(),
+					mCurAdIdx(-1), mAdFulfillObj(), mPlacementObj(), mContentSeekOffset(0), mAdOverrun(0.0), mAdState(AdState::OUTSIDE_ADBREAK), currentAdPeriodClosed(false), mAdtoInsertInNextBreakVec(), mAdBrkVecMtx(),
 					mWaitForManifestUpdate(0), mVodAdBreaks(), mVodAdBreakOrder(), mNextVodBreakToCheck(std::numeric_limits<double>::max()), mVodResumeOffset(0.0), mVodManifestStitched(false),
 				mBaseMPDParseHelper(nullptr), mBaseMPDHelperMtx()
 {
@@ -100,6 +100,17 @@ void PrivateCDAIObjectMPD::PrunePeriodMaps(std::vector<std::string> &newPeriodId
 }
 
 void PrivateCDAIObjectMPD::ResetState()
+{
+}
+
+AampTime PrivateCDAIObjectMPD::GetAdBreakEventOffset(
+	const std::string &breakId)
+{
+	return 0.0;
+}
+
+void PrivateCDAIObjectMPD::AccumulateAdOverrun(
+	const std::string &breakId, uint32_t playedDurationMs)
 {
 }
 

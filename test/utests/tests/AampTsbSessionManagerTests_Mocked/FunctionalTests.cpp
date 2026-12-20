@@ -30,8 +30,13 @@
 #include "MockTSBStore.h"
 #include "MockTSBDataManager.h"
 #include "MockMediaStreamContext.h"
+#include "AampTsbAdMetaData.h"
+#include "MockTsbMetaDataManager.h"
+#include <array>
+#include <list>
 #include <memory>
 #include <string_view>
+#include <vector>
 
 using namespace std::literals;
 
@@ -41,6 +46,51 @@ using ::testing::NiceMock;
 using ::testing::StrictMock;
 
 AampConfig *gpGlobalConfig{nullptr};
+
+/**
+ * @brief Expose metadata processing for fragment-driven readback tests.
+ */
+class TestAampTSBSessionManager : public AampTSBSessionManager
+{
+public:
+	using AampTSBSessionManager::AampTSBSessionManager;
+	using AampTSBSessionManager::ProcessAdMetadata;
+};
+
+/**
+ * @brief Stored metadata seam with per-entry ordering and observable dispatch.
+ */
+class ReadbackAdMetaData : public AampTsbAdMetaData
+{
+public:
+	/**
+	 * @brief Describe an event already recorded on the playback timeline.
+	 */
+	ReadbackAdMetaData(AdType adType, EventType eventType,
+		AampTime position, uint32_t order)
+		: AampTsbAdMetaData(adType, eventType, position)
+	{
+		mOrderAdded = order;
+	}
+
+	Type GetType() const override
+	{
+		return mAdType == AdType::RESERVATION
+			? Type::AD_RESERVATION_METADATA_TYPE
+			: Type::AD_PLACEMENT_METADATA_TYPE;
+	}
+
+	uint32_t GetOrderAdded() const override
+	{
+		return mOrderAdded;
+	}
+
+	void Dump(const std::string &) const override
+	{
+	}
+
+	MOCK_METHOD(void, SendEvent, (PrivateInstanceAAMP *), (const, override));
+};
 
 // Test fixture.  Set up mocks here.
 class AampTsbSessionManagerTests : public ::testing::Test
@@ -77,7 +127,7 @@ protected:
 		mTsbStore = std::make_shared<TSB::Store>(expectedTSBConfig, TSB::LogFunction(), mAamp->mPlayerId, TSB::LogLevel::TRACE);
 
 		EXPECT_CALL(*g_mockPrivateInstanceAAMP, GetTSBStore(_, _, _)).WillRepeatedly(Return(mTsbStore));
-		mAampTSBSessionManager = std::make_shared<AampTSBSessionManager>(mAamp.get());
+		mAampTSBSessionManager = std::make_shared<TestAampTSBSessionManager>(mAamp.get());
 		mAampTSBSessionManager->Init();
 
 		// Create a new MediaStreamContext object with dummy data
@@ -86,6 +136,7 @@ protected:
 
 	void TearDown() override
 	{
+		g_mockAampTsbMetaDataManager.reset();
 		// reset all the shared pointers in Setup() in the reverse order they were created
 		g_mockTSBReader.reset();
 		g_mockTSBDataManager.reset();
@@ -104,13 +155,94 @@ protected:
 	}
 
 	std::shared_ptr<PrivateInstanceAAMP> mAamp;
-	std::shared_ptr<AampTSBSessionManager> mAampTSBSessionManager;
+	std::shared_ptr<TestAampTSBSessionManager> mAampTSBSessionManager;
 	std::shared_ptr<MediaStreamContext> mMediaStreamContext;
 	std::shared_ptr<AampTsbDataManager> mTsbDataManager;
 	std::shared_ptr<TSB::Store> mTsbStore;
 
 	constexpr static double kDefaultBandwidth{1000000}; // 1Mbps
 };
+
+/**
+ * @brief Unseen overlapping breaks retain event order at shared boundaries and
+ *        replay with identical targets after re-invoking the TSB readers.
+ */
+TEST_F(AampTsbSessionManagerTests, AdMetadata_UnseenOverlapsAndRepeatedReadback)
+{
+	using AdType = AampTsbAdMetaData::AdType;
+	using EventType = AampTsbAdMetaData::EventType;
+	const std::array<AdType, 8> adTypes{
+		AdType::RESERVATION, AdType::PLACEMENT,
+		AdType::PLACEMENT, AdType::RESERVATION,
+		AdType::RESERVATION, AdType::PLACEMENT,
+		AdType::PLACEMENT, AdType::RESERVATION
+	};
+	const std::array<EventType, 8> eventTypes{
+		EventType::START, EventType::START, EventType::END, EventType::END,
+		EventType::START, EventType::START, EventType::END, EventType::END
+	};
+	const std::array<double, 8> targets{30, 30, 62, 62, 62, 62, 74, 74};
+	std::list<std::shared_ptr<AampTsbMetaData>> reservations;
+	std::list<std::shared_ptr<AampTsbMetaData>> placements;
+	std::vector<uint32_t> dispatched;
+	for (uint32_t index = 0; index < targets.size(); ++index)
+	{
+		auto metadata = std::make_shared<StrictMock<ReadbackAdMetaData>>(
+			adTypes[index], eventTypes[index], AampTime(targets[index]),
+			index + 1);
+		EXPECT_CALL(*metadata, SendEvent(mAamp.get()))
+			.Times(2)
+			.WillRepeatedly([&dispatched, index](PrivateInstanceAAMP *)
+			{
+				dispatched.push_back(index);
+			});
+		auto &entries = adTypes[index] == AdType::RESERVATION
+			? reservations : placements;
+		entries.push_back(metadata);
+	}
+	g_mockAampTsbMetaDataManager =
+		std::make_shared<NiceMock<MockAampTsbMetaDataManager>>();
+	EXPECT_CALL(*g_mockAampTsbMetaDataManager,
+		IsRegisteredType(
+			AampTsbMetaData::Type::AD_RESERVATION_METADATA_TYPE, _, _))
+		.WillRepeatedly(::testing::DoAll(
+			::testing::SetArgReferee<1>(false),
+			::testing::SetArgPointee<2>(&reservations), Return(true)));
+	EXPECT_CALL(*g_mockAampTsbMetaDataManager,
+		IsRegisteredType(
+			AampTsbMetaData::Type::AD_PLACEMENT_METADATA_TYPE, _, _))
+		.WillRepeatedly(::testing::DoAll(
+			::testing::SetArgReferee<1>(true),
+			::testing::SetArgPointee<2>(&placements), Return(true)));
+
+	for (size_t pass = 0; pass < 2; ++pass)
+	{
+		double start = 28;
+		ASSERT_EQ(mAampTSBSessionManager->InvokeTsbReaders(
+			start, AAMP_NORMAL_PLAY_RATE, eTUNETYPE_SEEK), eAAMPSTATUS_OK);
+		for (double position : {28.0, 30.0, 60.0, 62.0, 72.0, 74.0, 76.0})
+		{
+			auto fragment = std::make_shared<TsbFragmentData>(
+				"fragment", eMEDIATYPE_VIDEO, AampTime(position),
+				2.0, position, false, "period", nullptr, 1000, 0.0);
+			mAampTSBSessionManager->ProcessAdMetadata(
+				eMEDIATYPE_VIDEO, fragment, AAMP_NORMAL_PLAY_RATE);
+			if (position == 28.0)
+			{
+				EXPECT_EQ(dispatched.size(), pass * 8);
+			}
+			if (position == 62.0)
+			{
+				EXPECT_EQ(dispatched.size(), pass * 8 + 6);
+			}
+		}
+		ASSERT_EQ(dispatched.size(), (pass + 1) * 8);
+		for (uint32_t index = 0; index < targets.size(); ++index)
+		{
+			EXPECT_EQ(dispatched[pass * 8 + index], index);
+		}
+	}
+}
 
 // Test the behaviour when reading the next fragment returns nullptr
 TEST_F(AampTsbSessionManagerTests, FindNextNull)
