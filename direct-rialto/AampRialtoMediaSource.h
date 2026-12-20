@@ -475,6 +475,20 @@ public:
 	 */
 	virtual int64_t firstPtsMs() const;
 
+	/// True if a sample has been accepted since the last markSeekDone().
+	/// Unlike firstPtsMs() this survives unblockInjection(), so a period
+	/// discontinuity does not look like "no data flowed".
+	bool hasAddedSinceSeekDone() const
+	{
+		return m_addedSinceSeekDone.load(std::memory_order_relaxed);
+	}
+
+	/// Start a new "no sample added yet" window (called on SEEK_DONE).
+	void markSeekDone()
+	{
+		m_addedSinceSeekDone.store(false, std::memory_order_relaxed);
+	}
+
 	/**
 	 * @brief Signal end-of-stream for this source.
 	 */
@@ -580,6 +594,9 @@ protected:
 	/// compare-exchange after addSegment(OK) in injectOneSample().
 	/// kFirstPtsNotSet = not set.
 	std::atomic<int64_t> m_firstPtsMs{kFirstPtsNotSet};
+
+	/// Set when addSegment(OK) succeeds; cleared by markSeekDone().
+	std::atomic<bool> m_addedSinceSeekDone{false};
 
 private:
 	// -----------------------------------------------------------------
