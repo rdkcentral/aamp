@@ -4519,7 +4519,7 @@ private:
 
 	/**
 	 *   @fn SubtitlesMuted
-	 *   @brief Decide whether subtitles or CC should currently be hidden: the app muted them, video is
+	 *   @brief Decide whether subtitles should currently be hidden: the app muted them, video is
 	 *          muted, or a VOD stitched ad is playing. Ad periods carry no subtitles, so cues of a
 	 *          content text segment that straddles the ad splice would otherwise display against the ad.
 	 *          The stitched ad state is the one found by the latest progress tick, so this can be called
