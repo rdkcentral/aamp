@@ -859,6 +859,10 @@ void AampRialtoPlayer::Configure(
 		if (src)
 		{
 			src->setFormat(videoFormat);
+			PrivateInstanceAAMP *aamp = m_aamp;
+			src->setSinkFullCallback([aamp]() {
+				aamp->NotifySinkBufferFull(eMEDIATYPE_VIDEO);
+			});
 			m_sources[eMEDIATYPE_VIDEO] = std::move(src);
 			// Hold (rather than drop) genuinely-wanted data for this new
 			// session until Stream()/CheckAllSourcesAttached() confirms

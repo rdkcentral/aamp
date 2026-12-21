@@ -1170,6 +1170,14 @@ void PrivateInstanceAAMP::StopTrackDownloads(AampMediaType type)
 	}
 }
 
+void PrivateInstanceAAMP::NotifySinkBufferFull(AampMediaType type)
+{
+	if (g_mockPrivateInstanceAAMP != nullptr)
+	{
+		g_mockPrivateInstanceAAMP->NotifySinkBufferFull(type);
+	}
+}
+
 void PrivateInstanceAAMP::StopTrackInjection(AampMediaType type, bool discard)
 {
 }
