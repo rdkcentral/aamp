@@ -55,6 +55,14 @@
 #if defined(__APPLE__)
 #include <gst/gstmacos.h>
 #endif
+#if defined(__linux__)
+// TEMPORARY DIAG: per-thread backtraces when stop() hangs.
+#include <dirent.h>
+#include <execinfo.h>
+#include <signal.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+#endif
 
 #include <atomic>
 #include <chrono>
@@ -76,6 +84,56 @@ using namespace firebolt::rialto;
 
 namespace
 {
+
+#if defined(__linux__)
+// TEMPORARY DIAG: each thread prints its own stack from a SIGUSR2 handler,
+// so a hung stop() can be diagnosed on CI without gdb or ptrace.
+void diagBacktraceHandler(int)
+{
+	void *frames[64];
+	const int count = backtrace(frames, 64);
+	char header[64];
+	const int len = snprintf(header, sizeof(header), "DIAG backtrace tid=%ld\n",
+	                         static_cast<long>(syscall(SYS_gettid)));
+	if (len > 0)
+	{
+		(void)!write(STDERR_FILENO, header, static_cast<size_t>(len));
+	}
+	backtrace_symbols_fd(frames, count, STDERR_FILENO);
+}
+
+void dumpAllThreadBacktraces()
+{
+	void *warmup[1];
+	(void)backtrace(warmup, 1); // loads the unwinder outside the signal handler
+	struct sigaction action
+	{
+	};
+	action.sa_handler = &diagBacktraceHandler;
+	sigemptyset(&action.sa_mask);
+	action.sa_flags = SA_RESTART;
+	sigaction(SIGUSR2, &action, nullptr);
+	const long self = static_cast<long>(syscall(SYS_gettid));
+	DIR *dir = opendir("/proc/self/task");
+	if (!dir)
+	{
+		return;
+	}
+	while (struct dirent *entry = readdir(dir))
+	{
+		const long tid = std::strtol(entry->d_name, nullptr, 10);
+		if (tid <= 0 || tid == self)
+		{
+			continue;
+		}
+		syscall(SYS_tgkill, static_cast<long>(getpid()), tid, SIGUSR2);
+		std::this_thread::sleep_for(std::chrono::milliseconds(50));
+	}
+	closedir(dir);
+}
+#else
+void dumpAllThreadBacktraces() {}
+#endif
 
 constexpr uint32_t kFramesPerRequest = 24;
 constexpr auto kPositionReportInterval = std::chrono::milliseconds(250);
@@ -552,6 +610,9 @@ public:
 				{
 					RREF_LOG("DIAG stop: set_state(NULL) still running - dumping pipeline");
 					dumpPipelineStates(pipeline);
+					RREF_LOG("DIAG stop: per-thread backtraces follow");
+					dumpAllThreadBacktraces();
+					RREF_LOG("DIAG stop: backtraces done");
 				}
 			});
 			const GstStateChangeReturn nullResult = gst_element_set_state(pipeline, GST_STATE_NULL);
