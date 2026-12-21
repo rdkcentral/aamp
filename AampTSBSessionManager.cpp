@@ -847,7 +847,11 @@ bool AampTSBSessionManager::NavigateToNextFragment(TsbFragmentDataPtr& fragment,
 
 	if (rate > AAMP_RATE_PAUSE)		// Fast forward
 	{
-		if (fragment->GetAbsolutePosition().inSeconds() >= mAamp->mTrickModePositionEOS)
+		const double fragmentPosition = fragment->GetAbsolutePosition().inSeconds();
+		const bool trickplayEosReached = fragmentPosition >= mAamp->mTrickModePositionEOS;
+		AAMPLOG_INFO("Trickplay EOS navigation check: fragmentPos %lfs endpoint %lfs exceeded %d",
+			fragmentPosition, mAamp->mTrickModePositionEOS, trickplayEosReached);
+		if (trickplayEosReached)
 		{
 			// It is not guaranteed that this INFO will be printed when the live play position is reached,
 			// as the reader may reach EOS before this function is called.

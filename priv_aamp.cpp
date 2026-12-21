@@ -4148,12 +4148,17 @@ void PrivateInstanceAAMP::NotifyEOSReached()
 		}
 		else if (rate > AAMP_NORMAL_PLAY_RATE)
 		{
+			AAMPLOG_INFO("Trickplay EOS received: position %lfs endpoint %lfs rate %f",
+				GetPositionSeconds(), mTrickModePositionEOS, rate);
 			ArmDeferredSpeedChangedEvent(false);
 			rate = AAMP_NORMAL_PLAY_RATE;
 			{
 				std::lock_guard<std::recursive_mutex> lock(mStreamLock);
 				TuneHelper(eTUNETYPE_SEEKTOLIVE);
 			}
+			AAMPLOG_INFO("Trickplay EOS recovery complete: position %lfs livePosition %lfs endpoint %lfs rate %f",
+				GetPositionSeconds(), GetLivePlayPosition(),
+				mTrickModePositionEOS, rate);
 			NotifySpeedChanged(rate);
 		}
 	}

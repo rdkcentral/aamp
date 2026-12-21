@@ -253,7 +253,12 @@ void AampTsbReader::ReadNext(TsbFragmentDataPtr nextFragmentData)
 		
 		if (mCurrentRate > AAMP_NORMAL_PLAY_RATE)
 		{
-			mEosReached = nextFragmentData->GetAbsolutePosition().inSeconds() >= mAamp->mTrickModePositionEOS;
+			const double fragmentPosition = nextFragmentData->GetAbsolutePosition().inSeconds();
+			const bool trickplayEosReached = fragmentPosition >= mAamp->mTrickModePositionEOS;
+			AAMPLOG_INFO("[%s] Trickplay EOS check: fragmentPos %lfs endpoint %lfs exceeded %d",
+				GetMediaTypeName(mMediaType), fragmentPosition,
+				mAamp->mTrickModePositionEOS, trickplayEosReached);
+			mEosReached = trickplayEosReached;
 		}
 		else if (mCurrentRate < 0.0)
 		{
