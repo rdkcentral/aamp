@@ -578,6 +578,25 @@ bool AampRialtoMediaSource::injectOneSample(
 			continue;
 		}
 
+		// The pipeline has taken data and stopped asking for more: tell the
+		// owner its buffer is full, as appsrc "enough-data" does for the
+		// GStreamer player (this is what ends initial fragment caching when
+		// AAMP's cache and the pipeline cannot hold initialBuffer).
+		if (m_onSinkFull && hasAddedSinceSeekDone())
+		{
+			bool sinkFull = false;
+			{
+				std::lock_guard<std::mutex> lock(m_state.mu);
+				sinkFull = m_state.generation == capturedGen &&
+				           !m_state.hasPending &&
+				           m_state.gateMode != GateMode::BLOCKED;
+			}
+			if (sinkFull)
+			{
+				m_onSinkFull();
+			}
+		}
+
 		// Stage 2: wait for a needData request.  Also wakes if gateMode
 		// is (re-)set to BLOCKED before one arrives (e.g. Configure()'s
 		// gateInjection(true), which — unlike unblockInjection() — does
