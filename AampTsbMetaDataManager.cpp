@@ -22,30 +22,10 @@
 #include "AampTsbMetaDataManager.h"
 #include "AampLogManager.h"
 
-// AampTsbMetaDataManager implementation
-AampTsbMetaDataManager::AampTsbMetaDataManager()
-	: mNextOrderAdded(1)
-{
-	// Constructor implementation
-}
-
-AampTsbMetaDataManager::~AampTsbMetaDataManager()
-{
-	Cleanup();
-}
-
 void AampTsbMetaDataManager::Initialize()
 {
 	std::lock_guard<std::mutex> lock(mTsbMetaDataMutex);
 	mMetaDataMap.clear();
-	mTypeTransienceMap.clear();
-}
-
-void AampTsbMetaDataManager::Cleanup()
-{
-	std::lock_guard<std::mutex> lock(mTsbMetaDataMutex);
-	mMetaDataMap.clear();
-	mTypeTransienceMap.clear();
 }
 
 /**
@@ -58,22 +38,14 @@ bool AampTsbMetaDataManager::RegisterMetaDataType(AampTsbMetaData::Type type, bo
 {
 	std::lock_guard<std::mutex> lock(mTsbMetaDataMutex);
 
-	bool ret = false;
-	// Check if type already exists
-	if (mMetaDataMap.find(type) != mMetaDataMap.end())
+	bool ret = mMetaDataMap.emplace(type, MetaDataTypeEntry{isTransient, {}}).second;
+	if (ret)
 	{
-		AAMPLOG_ERR("Metadata type %u already registered", (uint32_t)type);
+		AAMPLOG_INFO("Registered metadata type %u, isTransient=%d", (uint32_t)type, isTransient);
 	}
 	else
 	{
-		// Add type with empty list
-		mMetaDataMap[type] = std::list<std::shared_ptr<AampTsbMetaData>>();
-
-		// Store the transience property for this type
-		mTypeTransienceMap[type] = isTransient;
-
-		AAMPLOG_INFO("Registered metadata type %u, isTransient=%d", (uint32_t)type, isTransient);
-		ret = true;
+		AAMPLOG_ERR("Metadata type %u already registered", (uint32_t)type);
 	}
 	return ret;
 }
@@ -88,16 +60,15 @@ bool AampTsbMetaDataManager::RegisterMetaDataType(AampTsbMetaData::Type type, bo
 bool AampTsbMetaDataManager::IsRegisteredType(AampTsbMetaData::Type type, bool& isTransient,
 											std::list<std::shared_ptr<AampTsbMetaData>>** metadataList) const
 {
-	auto transIt = mTypeTransienceMap.find(type);
-	auto dataIt = mMetaDataMap.find(type);
-	bool registered = (transIt != mTypeTransienceMap.end() && dataIt != mMetaDataMap.end());
+	auto it = mMetaDataMap.find(type);
+	bool registered = (it != mMetaDataMap.end());
 
 	if (registered)
 	{
-		isTransient = transIt->second;
+		isTransient = it->second.isTransient;
 		if (metadataList)
 		{
-			*metadataList = const_cast<std::list<std::shared_ptr<AampTsbMetaData>>*>(&dataIt->second);
+			*metadataList = const_cast<std::list<std::shared_ptr<AampTsbMetaData>>*>(&it->second.list);
 		}
 	}
 
@@ -115,7 +86,7 @@ size_t AampTsbMetaDataManager::CalculateTotalCount() const
 	size_t totalCount = 0;
 	for (const auto& pair : mMetaDataMap)
 	{
-		totalCount += pair.second.size();
+		totalCount += pair.second.list.size();
 	}
 	return totalCount;
 }
@@ -251,14 +222,8 @@ size_t AampTsbMetaDataManager::RemoveMetaData(const AampTime &position)
 	for (auto& mapEntry : mMetaDataMap)
 	{
 		AampTsbMetaData::Type type = mapEntry.first;
-
-		// Process only metadata of the matching type
-		std::list<std::shared_ptr<AampTsbMetaData>>* list = nullptr;
-		bool isTransient = false;
-		if (!IsRegisteredType(type, isTransient, &list))
-		{
-			continue;
-		}
+		std::list<std::shared_ptr<AampTsbMetaData>>* list = &mapEntry.second.list;
+		bool isTransient = mapEntry.second.isTransient;
 
 		if (list->empty())
 		{
@@ -322,72 +287,10 @@ size_t AampTsbMetaDataManager::RemoveMetaData(const AampTime &position)
 	return totalRemoved;
 }
 
-size_t AampTsbMetaDataManager::RemoveMetaDataIf(std::function<bool(const std::shared_ptr<AampTsbMetaData>&)> filter)
-{
-	size_t totalRemoved = 0;
-
-	if (!filter)
-	{
-		AAMPLOG_WARN("Null filter provided to RemoveMetaDataIf");
-	}
-	else
-	{
-		std::lock_guard<std::mutex> lock(mTsbMetaDataMutex);
-
-		// Iterate through all types in the map
-		for (auto& mapEntry : mMetaDataMap) {
-			auto& list = mapEntry.second;
-			size_t sizeBefore = list.size();
-
-			for (auto it = list.begin(); it != list.end(); )
-			{
-				if (filter(*it))
-				{
-					(*it)->Dump("Erase ");
-					it = list.erase(it);
-				}
-				else
-				{
-					++it;
-				}
-			}
-
-			size_t removedFromType = sizeBefore - list.size();
-			totalRemoved += removedFromType;
-		}
-
-		if (totalRemoved > 0)
-		{
-			AAMPLOG_TRACE("Removed %zu metadata items via filter, remaining count: %zu",
-						 totalRemoved, CalculateTotalCount());
-		}
-	}
-	return totalRemoved;
-}
-
 size_t AampTsbMetaDataManager::GetSize() const
 {
 	std::lock_guard<std::mutex> lock(mTsbMetaDataMutex);
 	return CalculateTotalCount();
-}
-
-void AampTsbMetaDataManager::Dump()
-{
-	std::lock_guard<std::mutex> lock(mTsbMetaDataMutex);
-	size_t totalCount = CalculateTotalCount();
-
-	AAMPLOG_INFO("Dumping TSB Metadata - Start (%zu items)", totalCount);
-
-	for (const auto& pair : mMetaDataMap)
-	{
-		AAMPLOG_INFO("Metadata Type: %u, Count: %zu", (uint32_t)pair.first, pair.second.size());
-		for (const auto& metaData : pair.second)
-		{
-			metaData->Dump("Dump ");
-		}
-	}
-
-	AAMPLOG_INFO("Dumping TSB Metadata - End");
 }
 
 bool AampTsbMetaDataManager::ChangeMetaDataPosition(

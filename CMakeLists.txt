@@ -22,11 +22,22 @@ cmake_minimum_required (VERSION 3.5)
 function(xcode_define_schema new_schema)
 	message( "xcode_define_schema for ${new_schema}" )
 	set_property(TARGET ${new_schema} PROPERTY XCODE_GENERATE_SCHEME TRUE)
-	set_property(TARGET ${new_schema} PROPERTY XCODE_SCHEME_ADDRESS_SANITIZER TRUE)
-	set_property(TARGET ${new_schema} PROPERTY XCODE_SCHEME_ADDRESS_SANITIZER_USE_AFTER_RETURN TRUE)
+	set_property(TARGET ${new_schema}
+		PROPERTY XCODE_SCHEME_ADDRESS_SANITIZER ${SANITIZER_ENABLED})
+	set_property(TARGET ${new_schema}
+		PROPERTY XCODE_SCHEME_ADDRESS_SANITIZER_USE_AFTER_RETURN ${SANITIZER_ENABLED})
 endfunction()
 
 project (AAMP)
+
+if(APPLE)
+	set(_SANITIZER_DEFAULT ON)
+else()
+	set(_SANITIZER_DEFAULT OFF)
+endif()
+option(SANITIZER_ENABLED "Enable AddressSanitizer" ${_SANITIZER_DEFAULT})
+unset(_SANITIZER_DEFAULT)
+
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -59,6 +70,12 @@ find_package(Rialto)
 # can still compile.  The simulator drives DirectRialto callbacks for L2 tests.
 if(NOT RIALTO_FOUND)
 	message(STATUS "Rialto client library not found — building simulator from test/rialto/")
+	# Optional GStreamer reference pipeline, selectable at runtime in the
+	# simulator with RIALTO_SIM_BACKEND=gst (or the rialtoSimBackend config).
+	option(RIALTO_SIM_GST_REFERENCE "Build the GStreamer reference pipeline into the Rialto simulator" ON)
+	if(RIALTO_SIM_GST_REFERENCE)
+		add_subdirectory(rialto-reference)
+	endif()
 	add_subdirectory(test/rialto)
 	set(RIALTO_LIBRARIES RialtoSimulator)
 	if(NOT RIALTO_INCLUDE_DIRS)
@@ -264,6 +281,10 @@ include_directories(
 
 message("Adding tsb folder")
 add_subdirectory(tsb)
+
+# mp4demux: standalone ISO BMFF demuxer library, linked statically into libaamp
+add_subdirectory(mp4demux)
+install(FILES mp4demux/Mp4DemuxTypes.h DESTINATION include)
 
 install(TARGETS tsb
 		DESTINATION lib
@@ -555,7 +576,6 @@ set(LIBAAMP_SOURCES
 	AampFragmentDescriptor.cpp
 	AampTimeBasedBufferManager.cpp
 	mp4demux/AampMp4Demuxer.cpp mp4demux/AampMp4Demuxer.h
-	mp4demux/MP4Demux.cpp mp4demux/MP4Demux.h
 	AampDemuxDataTypes.h
 	net_trace.h
 	AampLatencyMonitor.cpp AampLatencyMonitor.h
@@ -569,9 +589,12 @@ endif()
 
 set(LIBAAMP_DEFINES "${LIBAAMP_DEFINES} -DAAMP_VANILLA_AES_SUPPORT -DAAMP_BUILD_INFO='${buildinfo}' -DSUPPORTS_MP4DEMUX")
 
-if (SANITIZER_ENABLED AND CMAKE_PLATFORM_UBUNTU)
+if (SANITIZER_ENABLED)
 	set(LIBAAMP_DEFINES "${LIBAAMP_DEFINES} -fsanitize=address")
-	set(LIBAAMP_DEPENDS "${LIBAAMP_DEPENDS} -fsanitize=address -static-libasan")
+	list(APPEND LIBAAMP_DEPENDS -fsanitize=address)
+	if(CMAKE_PLATFORM_UBUNTU)
+		set(LIBAAMP_DEPENDS "${LIBAAMP_DEPENDS} -static-libasan")
+	endif()
 endif()
 
 if(CMAKE_USE_RDK_PLUGINS)
@@ -611,7 +634,7 @@ set(COMMON_COMPILE_FLAGS "${LIBAAMP_DEFINES} ${OS_CXX_FLAGS}")
 
 set(LIBAAMP_SOURCES "${LIBAAMP_SOURCES}" "${LIBAAMP_MOCK_SOURCES}")
 add_library(aamp SHARED ${LIBAAMP_SOURCES})
-target_link_libraries(aamp tsb ${LIBAAMP_DEPENDS} ${LIBAAMP_MOCK_DEPENDS})
+target_link_libraries(aamp tsb mp4demux ${LIBAAMP_DEPENDS} ${LIBAAMP_MOCK_DEPENDS})
 set_target_properties(aamp PROPERTIES COMPILE_FLAGS "${COMMON_COMPILE_FLAGS}")
 set_target_properties(aamp PROPERTIES PUBLIC_HEADER "main_aamp.h")
 set_target_properties(aamp PROPERTIES PRIVATE_HEADER "priv_aamp.h")

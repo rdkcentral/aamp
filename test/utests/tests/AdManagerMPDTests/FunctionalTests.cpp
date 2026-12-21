@@ -27,9 +27,8 @@
 #include <memory>
 #include <thread>
 #include <mutex>
-#ifdef __GLIBC__
-#include <malloc.h>
-#endif
+#include <cstdlib>
+#include <new>
 #include "priv_aamp.h"
 #include "AampConfig.h"
 #include "AampUtils.h"
@@ -58,6 +57,33 @@ using ::testing::InvokeWithoutArgs;
 
 using namespace dash::xml;
 using namespace dash::mpd;
+
+// Live bytes obtained through operator new, used to detect leaks portably.
+// Each block carries a header holding its size so operator delete can subtract it.
+static std::atomic<size_t> gLiveHeapBytes{0};
+static constexpr size_t kHeapHeaderSize = alignof(std::max_align_t);
+
+void *operator new(size_t size)
+{
+  void *raw = std::malloc(size + kHeapHeaderSize);
+  if (!raw)
+  {
+    throw std::bad_alloc();
+  }
+  *static_cast<size_t *>(raw) = size;
+  gLiveHeapBytes += size;
+  return static_cast<char *>(raw) + kHeapHeaderSize;
+}
+
+void operator delete(void *ptr) noexcept
+{
+  if (ptr)
+  {
+    void *raw = static_cast<char *>(ptr) - kHeapHeaderSize;
+    gLiveHeapBytes -= *static_cast<size_t *>(raw);
+    std::free(raw);
+  }
+}
 
 AampConfig *gpGlobalConfig{nullptr};
 
@@ -393,8 +419,8 @@ TEST_F(AdManagerMPDTests, PrunePeriodMapsKeepsMpdAliveWhileCurAdsHoldsBreakTest)
  *
  * The ad break exists and is not empty, but none of its nodes has the fulfilled
  * ad id, so nothing takes ownership of the downloaded MPD and FulFillAdObject
- * has to release it. The ad nodes must stay untouched. Where glibc can report
- * heap usage, the test also checks the heap does not grow with each call.
+ * has to release it. The ad nodes must stay untouched. The test also checks
+ * the heap tracked by operator new does not grow with each call.
  */
 TEST_F(AdManagerMPDTests, FulFillAdObject_NoMatchingNodeReleasesMpd)
 {
@@ -422,19 +448,15 @@ TEST_F(AdManagerMPDTests, FulFillAdObject_NoMatchingNodeReleasesMpd)
   // Warm up so one-off allocations are not counted as growth
   fulfil();
 
-#if defined(__GLIBC__) && __GLIBC_PREREQ(2, 33)
-  const size_t before = mallinfo2().uordblks;
-#endif
+  const size_t before = gLiveHeapBytes.load();
   constexpr int kIterations = 200;
   for (int i = 0; i < kIterations; i++)
   {
     fulfil();
   }
-#if defined(__GLIBC__) && __GLIBC_PREREQ(2, 33)
-  const size_t growth = mallinfo2().uordblks - before;
+  const size_t growth = gLiveHeapBytes.load() - before;
   // A leaked MPD is several KB, so a leak would be well over 1 MB in total
   EXPECT_LT(growth, 256u * 1024u) << "Heap grew by " << growth << " bytes over " << kIterations << " calls";
-#endif
 
   ASSERT_EQ(ads->size(), 1);
   EXPECT_EQ(ads->at(0).adId, otherAdId);

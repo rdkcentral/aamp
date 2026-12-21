@@ -57,6 +57,16 @@ static MediaCodecInfo MakeH264CodecInfo(
 	return ci;
 }
 
+/// Same codec info as MakeH264CodecInfo, as returned by the mp4demux library.
+static mp4demux::CodecInfo MakeDemuxedH264CodecInfo(uint16_t width, uint16_t height)
+{
+	mp4demux::CodecInfo ci(mp4demux::Codec::VideoH264);
+	ci.mInfo.video.mWidth  = width;
+	ci.mInfo.video.mHeight = height;
+	ci.mCodecData          = {0x01, 0x02, 0x03};
+	return ci;
+}
+
 static MediaCodecInfo MakeHevcCodecInfo(
 	uint16_t width = 1920, uint16_t height = 1080,
 	bool naluLengthPrefixed = false)
@@ -1306,7 +1316,7 @@ TEST_F(AampRialtoVideoSourceWithDemuxTest,
 {
 	ON_CALL(*g_mockMp4Demux, Parse(_)).WillByDefault(Return(true));
 	ON_CALL(*g_mockMp4Demux, GetCodecInfo())
-		.WillByDefault([]() { return MakeH264CodecInfo(1280, 720); });
+		.WillByDefault([]() { return MakeDemuxedH264CodecInfo(1280, 720); });
 
 	auto buf = std::make_shared<std::vector<uint8_t>>(
 		std::vector<uint8_t>{0x00, 0x00, 0x00, 0x01});
@@ -1460,7 +1470,7 @@ TEST_F(AampRialtoVideoSourceWithDemuxTest,
 {
 	ON_CALL(*g_mockMp4Demux, Parse(_)).WillByDefault(Return(true));
 	ON_CALL(*g_mockMp4Demux, GetSamples())
-		.WillByDefault([]() { return std::vector<AampMediaSample>{}; });
+		.WillByDefault([]() { return std::vector<mp4demux::Sample>{}; });
 
 	EXPECT_CALL(*m_pipelinePtr, addSegment(_, _)).Times(0);
 
@@ -1492,14 +1502,14 @@ TEST_F(AampRialtoVideoSourceWithDemuxTest,
 	ON_CALL(*g_mockMp4Demux, Parse(_)).WillByDefault(Return(true));
 	ON_CALL(*g_mockMp4Demux, GetSamples())
 		.WillByDefault([]() {
-			AampMediaSample s;
+			mp4demux::Sample s;
 			static uint8_t rawData[] = {0x00, 0x01, 0x02};
 			s.mData = std::shared_ptr<const uint8_t>(
 				rawData, [](const uint8_t *){});
 			s.mDataSize = 3;
 			s.mPts      = 1.0;
 			s.mDuration = 0.033;
-			std::vector<AampMediaSample> v;
+			std::vector<mp4demux::Sample> v;
 			v.push_back(std::move(s));
 			return v;
 		});

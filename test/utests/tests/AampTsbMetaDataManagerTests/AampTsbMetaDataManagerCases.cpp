@@ -52,12 +52,7 @@ protected:
 
 	void TearDown() override
 	{
-		if (manager)
-		{
-			EXPECT_NO_THROW(manager->Cleanup())
-				<< "Cleanup should not throw";
-			manager.reset();
-		}
+		manager.reset();
 	}
 
 	std::unique_ptr<AampTsbMetaDataManager> manager;
@@ -601,81 +596,6 @@ TEST_F(AampTsbMetaDataManagerTest, RemoveTransientMetaDataByPositionTest)
 }
 
 /**
- * @brief Test removing metadata with custom filter
- */
-TEST_F(AampTsbMetaDataManagerTest, RemoveMetaDataIfTest)
-{
-	ASSERT_TRUE(manager->RegisterMetaDataType(AampTsbMetaData::Type::AD_RESERVATION_METADATA_TYPE, false))
-		<< "Failed to register metadata type";
-
-	// Add mock metadata
-	auto mockMetaData1 = std::make_shared<NiceMock<MockAampTsbMetaData>>();
-	auto mockMetaData2 = std::make_shared<NiceMock<MockAampTsbMetaData>>();
-	auto mockMetaData3 = std::make_shared<NiceMock<MockAampTsbMetaData>>();
-
-	EXPECT_CALL(*mockMetaData1, GetType()).WillRepeatedly(Return(AampTsbMetaData::Type::AD_RESERVATION_METADATA_TYPE));
-	EXPECT_CALL(*mockMetaData1, GetPosition()).WillRepeatedly(Return(AampTime(10.0)));
-	EXPECT_CALL(*mockMetaData1, SetOrderAdded(1)).Times(1);
-	EXPECT_CALL(*mockMetaData1, Dump(std::string("Add "))).Times(1);
-	EXPECT_CALL(*mockMetaData1, Dump("Erase ")).Times(1);  // Fixed format
-
-	EXPECT_CALL(*mockMetaData2, GetType()).WillRepeatedly(Return(AampTsbMetaData::Type::AD_RESERVATION_METADATA_TYPE));
-	EXPECT_CALL(*mockMetaData2, GetPosition()).WillRepeatedly(Return(AampTime(15.0)));
-	EXPECT_CALL(*mockMetaData2, SetOrderAdded(2)).Times(1);
-	EXPECT_CALL(*mockMetaData2, Dump(std::string("Add "))).Times(1);
-	EXPECT_CALL(*mockMetaData2, Dump("Erase ")).Times(1);  // Fixed format
-
-	EXPECT_CALL(*mockMetaData3, GetType()).WillRepeatedly(Return(AampTsbMetaData::Type::AD_RESERVATION_METADATA_TYPE));
-	EXPECT_CALL(*mockMetaData3, GetPosition()).WillRepeatedly(Return(AampTime(20.0)));
-	EXPECT_CALL(*mockMetaData3, SetOrderAdded(3)).Times(1);
-	EXPECT_CALL(*mockMetaData3, Dump(std::string("Add "))).Times(1);
-	EXPECT_CALL(*mockMetaData3, Dump("Erase ")).Times(1);  // Fixed format
-
-	ASSERT_TRUE(manager->AddMetaData(mockMetaData1))
-		<< "Failed to add mockMetaData1";
-	ASSERT_TRUE(manager->AddMetaData(mockMetaData2))
-		<< "Failed to add mockMetaData2";
-	ASSERT_TRUE(manager->AddMetaData(mockMetaData3))
-		<< "Failed to add mockMetaData3";
-	EXPECT_EQ(manager->GetSize(), 3)
-		<< "Expected 3 metadata items after adding";
-
-	// Remove metadata with position > 10.0
-	size_t removed = manager->RemoveMetaDataIf(
-		[](const std::shared_ptr<AampTsbMetaData>& md) {
-			return md->GetPosition() > AampTime(10.0);
-		});
-
-	EXPECT_EQ(removed, 2)
-		<< "Expected 2 metadata items to be removed";
-
-	auto result = manager->GetMetaDataByType<MockAampTsbMetaData>(
-		AampTsbMetaData::Type::AD_RESERVATION_METADATA_TYPE, 0, 30.0);
-	ASSERT_EQ(result.size(), 1)
-		<< "Expected exactly one metadata item to remain";
-	EXPECT_EQ(result.front()->GetPosition(), AampTime(10.0))
-		<< "Expected remaining metadata to be at position 10.0";
-
-	// Remove with a filter that matches nothing
-	removed = manager->RemoveMetaDataIf(
-		[](const std::shared_ptr<AampTsbMetaData>&) { return false; });
-
-	EXPECT_EQ(removed, 0)
-		<< "Expected no metadata items to be removed";
-	EXPECT_EQ(manager->GetSize(), 1)
-		<< "Expected 1 metadata item remaining";
-
-	// Remove remaining metadata
-	removed = manager->RemoveMetaDataIf(
-		[](const std::shared_ptr<AampTsbMetaData>&) { return true; });
-
-	EXPECT_EQ(removed, 1)
-		<< "Expected 1 metadata item to be removed";
-	EXPECT_EQ(manager->GetSize(), 0)
-		<< "Expected no metadata items remaining";
-}
-
-/**
  * @brief Test thread safety with concurrent access
  */
 TEST_F(AampTsbMetaDataManagerTest, ThreadSafetyTest)
@@ -846,40 +766,6 @@ TEST_F(AampTsbMetaDataManagerTest, ChangeMetaDataPositionTest)
 }
 
 /**
- * @brief Test manager's Dump functionality
- */
-TEST_F(AampTsbMetaDataManagerTest, DumpTest)
-{
-	// Verify Dump call with no registered metadata, no expectations to check
-	manager->Dump();
-
-	// Register different types
-	ASSERT_TRUE(manager->RegisterMetaDataType(AampTsbMetaData::Type::AD_RESERVATION_METADATA_TYPE, false));
-
-	// Verify Dump call with no metadata, no expectations to check
-	manager->Dump();
-
-	// Create metadata with different types and positions
-	auto mockMetaData1 = std::make_shared<NiceMock<MockAampTsbMetaData>>();
-	auto mockMetaData2 = std::make_shared<NiceMock<MockAampTsbMetaData>>();
-
-	EXPECT_CALL(*mockMetaData1, GetType()).WillRepeatedly(Return(AampTsbMetaData::Type::AD_RESERVATION_METADATA_TYPE));
-	EXPECT_CALL(*mockMetaData1, GetPosition()).WillRepeatedly(Return(AampTime(1.0)));
-	EXPECT_CALL(*mockMetaData1, Dump(_)).Times(AtLeast(1));
-
-	EXPECT_CALL(*mockMetaData2, GetType()).WillRepeatedly(Return(AampTsbMetaData::Type::AD_RESERVATION_METADATA_TYPE));
-	EXPECT_CALL(*mockMetaData2, GetPosition()).WillRepeatedly(Return(AampTime(2.0)));
-	EXPECT_CALL(*mockMetaData2, Dump(_)).Times(AtLeast(1));
-
-	// Add metadata
-	ASSERT_TRUE(manager->AddMetaData(mockMetaData1));
-	ASSERT_TRUE(manager->AddMetaData(mockMetaData2));
-
-	// Verify Dump call
-	manager->Dump();
-}
-
-/**
  * @brief Test handling of null metadata
  */
 TEST_F(AampTsbMetaDataManagerTest, NullMetadataTest)
@@ -1002,44 +888,6 @@ TEST_F(AampTsbMetaDataManagerTest, IsRegisteredTypeOutputTest)
 		<< "Metadata list should not be null for registered type";
 	EXPECT_TRUE(metadataList->empty())
 		<< "Metadata list should be empty initially";
-}
-
-/**
- * @brief Test RemoveMetaDataIf with nullptr filter
- */
-TEST_F(AampTsbMetaDataManagerTest, RemoveMetaDataIfNullptrTest)
-{
-	ASSERT_TRUE(manager->RegisterMetaDataType(AampTsbMetaData::Type::AD_RESERVATION_METADATA_TYPE, false));
-
-	// Add some test metadata
-	auto mockMetaData = std::make_shared<NiceMock<MockAampTsbMetaData>>();
-	EXPECT_CALL(*mockMetaData, GetType()).WillRepeatedly(Return(AampTsbMetaData::Type::AD_RESERVATION_METADATA_TYPE));
-	EXPECT_CALL(*mockMetaData, GetPosition()).WillRepeatedly(Return(AampTime(1.0)));
-	EXPECT_CALL(*mockMetaData, SetOrderAdded(1)).Times(1);
-	EXPECT_CALL(*mockMetaData, Dump(std::string("Add "))).Times(1);
-	// Should not be removed by nullptr filter, but should be removed by valid filter
-	EXPECT_CALL(*mockMetaData, Dump("Erase ")).Times(1);
-
-	ASSERT_TRUE(manager->AddMetaData(mockMetaData));
-	EXPECT_EQ(manager->GetSize(), 1)
-		<< "Should have one item before removal";
-
-	// Test RemoveMetaDataIf with nullptr - should remove nothing
-	size_t removed = manager->RemoveMetaDataIf(nullptr);
-
-	EXPECT_EQ(removed, 0)
-		<< "nullptr filter should remove nothing";
-	EXPECT_EQ(manager->GetSize(), 1)
-		<< "All items should remain with nullptr filter";
-
-	// Verify we can still remove with a valid filter
-	removed = manager->RemoveMetaDataIf(
-		[](const std::shared_ptr<AampTsbMetaData>&) { return true; });
-
-	EXPECT_EQ(removed, 1)
-		<< "Should remove item with valid filter";
-	EXPECT_EQ(manager->GetSize(), 0)
-		<< "No items should remain after removal with valid filter";
 }
 
 /**

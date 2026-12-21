@@ -6900,7 +6900,6 @@ void PrivateInstanceAAMP::TuneHelper(TuneType tuneType, bool seekWhilePaused)
  */
 void PrivateInstanceAAMP::ReloadTSB()
 {
-	mEventManager->SetPlayerState(eSTATE_IDLE);
 	mManifestUrl = mTsbSessionRequestUrl + "&reloadTSB=true";
 	// To post player configurations to fog on 1st time tune
 	long configPassCode = -1;
@@ -6961,7 +6960,6 @@ void PrivateInstanceAAMP::Tune(const char *mainManifestUrl,
 			SETCONFIGVALUE_PRIV(AAMP_TUNE_SETTING,eAAMPConfig_LicenseServerUrl,std::string(remapLicenseUrl));
 		}
 	}
-	mEventManager->SetPlayerState(eSTATE_IDLE);
 	mConfig->CustomSearch(mainManifestUrl,mPlayerId,mAppName);
 	AampLogManager::setLogLevel(eLOGLEVEL_INFO);
 	SetSessionId(std::move(sid));
@@ -13638,6 +13636,13 @@ void PrivateInstanceAAMP::SetPreferredLanguages(const char *languageList, const 
 									AAMPLOG_INFO("Recreate the TSB Session Manager");
 									CreateTsbSessionManager();
 									SetLocalAAMPTsbInjection(false);
+									{
+										// Local TSB keeps the StreamAbstraction object across the retune, so its
+										// destructor does not release the curl handles; TuneHelper() will call
+										// Init(), which takes a fresh set and would otherwise leak these.
+										auto syncLock = SyncLock();
+										CurlTerm(eCURLINSTANCE_VIDEO, DEFAULT_CURL_INSTANCE_COUNT);
+									}
 									TuneHelper(eTUNETYPE_SEEKTOLIVE);
 								}
 								else
@@ -14133,6 +14138,13 @@ void PrivateInstanceAAMP::SetPreferredTextLanguages(const char *param)
 							AAMPLOG_INFO("Recreate the TSB Session Manager and Tune to Live");
 							CreateTsbSessionManager();
 							SetLocalAAMPTsbInjection(false);
+							{
+								// Local TSB keeps the StreamAbstraction object across the retune, so its
+								// destructor does not release the curl handles; TuneHelper() will call
+								// Init(), which takes a fresh set and would otherwise leak these.
+								auto syncLock = SyncLock();
+								CurlTerm(eCURLINSTANCE_VIDEO, DEFAULT_CURL_INSTANCE_COUNT);
+							}
 							TuneHelper(eTUNETYPE_SEEKTOLIVE);
 						}
 						else

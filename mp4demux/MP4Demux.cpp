@@ -18,16 +18,70 @@
  */
 /**
  * @file MP4Demux.cpp
- * @brief MP4 Demultiplexer implementation for AAMP
+ * @brief MP4 Demultiplexer implementation
  */
 #include "MP4Demux.h"
-#include "AampDefine.h"
+#include <atomic>
+#include <cstdarg>
 #include <inttypes.h>
 #include <cstdio>
 #include <cstring>
 
 #include <memory>
 #include <utility>
+
+namespace mp4demux
+{
+
+namespace
+{
+std::atomic<LogWriteFn> gLogWrite{nullptr};
+std::atomic<LogEnabledFn> gLogEnabled{nullptr};
+
+bool LogEnabled(LogLevel level)
+{
+	if (!gLogWrite.load(std::memory_order_relaxed))
+	{
+		return false;
+	}
+	LogEnabledFn enabled = gLogEnabled.load(std::memory_order_relaxed);
+	return !enabled || enabled(level);
+}
+
+__attribute__((format(printf, 5, 6)))
+void LogPrintf(LogLevel level, const char *file, const char *function, int line, const char *format, ...)
+{
+	LogWriteFn write = gLogWrite.load(std::memory_order_relaxed);
+	if (!write)
+	{
+		return;
+	}
+	char message[1024];
+	va_list args;
+	va_start(args, format);
+	vsnprintf(message, sizeof(message), format, args);
+	va_end(args);
+	write(level, file, function, line, message);
+}
+} // namespace
+
+void SetLogSink(LogWriteFn write, LogEnabledFn enabled)
+{
+	gLogEnabled.store(enabled, std::memory_order_relaxed);
+	gLogWrite.store(write, std::memory_order_relaxed);
+}
+
+#define MP4_LOG(LEVEL, FORMAT, ...) \
+	do { \
+		if (LogEnabled(LEVEL)) \
+		{ \
+			LogPrintf(LEVEL, __FILE__, __FUNCTION__, __LINE__, FORMAT, ##__VA_ARGS__); \
+		} \
+	} while (0)
+#define MP4_LOG_WARN(FORMAT, ...)  MP4_LOG(LogLevel::Warn, FORMAT, ##__VA_ARGS__)
+#define MP4_LOG_ERR(FORMAT, ...)   MP4_LOG(LogLevel::Error, FORMAT, ##__VA_ARGS__)
+#define MP4_LOG_INFO(FORMAT, ...)  MP4_LOG(LogLevel::Info, FORMAT, ##__VA_ARGS__)
+#define MP4_LOG_DEBUG(FORMAT, ...) MP4_LOG(LogLevel::Debug, FORMAT, ##__VA_ARGS__)
 
 // Each subsample entry is 6 bytes (2 bytes for clear + 4 bytes for encrypted)
 #define MP4_SUBSAMPLE_ENTRY_SIZE 6
@@ -75,7 +129,7 @@
 struct CodecMapping
 {
 	uint32_t fourCC;
-	GstStreamOutputFormat format;
+	Codec codec;
 };
 
 /**
@@ -84,33 +138,41 @@ struct CodecMapping
 struct CipherMapping
 {
 	uint32_t fourCC;
-	CipherType cipher;
+	Cipher cipher;
 };
 
 /**
- * @brief Mapping of FourCC codes to GstStreamOutputFormat
+ * @brief Mapping of FourCC codes to Codec
  */
 constexpr CodecMapping gCodecMappings[] = {
-	{ MultiChar_Constant("avcC"), GST_FORMAT_VIDEO_ES_H264 },
-	{ MultiChar_Constant("hvcC"), GST_FORMAT_VIDEO_ES_HEVC },
-	{ MultiChar_Constant("esds"), GST_FORMAT_AUDIO_ES_AAC_RAW },
-	{ MultiChar_Constant("dac3"), GST_FORMAT_AUDIO_ES_AC3 }, // AC-3 decoder config box
-	{ MultiChar_Constant("dec3"), GST_FORMAT_AUDIO_ES_EC3 },
-	{ MultiChar_Constant("dac4"), GST_FORMAT_AUDIO_ES_AC4 }, // AC-4 decoder config box
-	{ MultiChar_Constant("stpp"), GST_FORMAT_SUBTITLE_TTML }, // TTML in MP4
-	{ MultiChar_Constant("wvtt"), GST_FORMAT_SUBTITLE_WEBVTT } // WebVTT in MP4
+	{ FourCC("avcC"), Codec::VideoH264 },
+	{ FourCC("hvcC"), Codec::VideoHevc },
+	{ FourCC("esds"), Codec::AudioAacRaw },
+	{ FourCC("dac3"), Codec::AudioAc3 }, // AC-3 decoder config box
+	{ FourCC("dec3"), Codec::AudioEc3 },
+	{ FourCC("dac4"), Codec::AudioAc4 }, // AC-4 decoder config box
+	{ FourCC("stpp"), Codec::SubtitleTtml }, // TTML in MP4
+	{ FourCC("wvtt"), Codec::SubtitleWebVtt } // WebVTT in MP4
 };
 
 /**
- * @brief Mapping of FourCC codes to CipherType
+ * @brief Mapping of FourCC codes to Cipher
  */
 constexpr CipherMapping gCipherMappings[] = {
-	{ MultiChar_Constant("cenc"), CIPHER_TYPE_CENC },
-	{ MultiChar_Constant("cbcs"), CIPHER_TYPE_CBCS }
+	{ FourCC("cenc"), Cipher::Cenc },
+	{ FourCC("cbcs"), Cipher::Cbcs }
 };
 
+std::string FourCCToString(uint32_t fourCC)
+{
+	return std::string({ static_cast<char>((fourCC >> 24) & 0xFF),
+		static_cast<char>((fourCC >> 16) & 0xFF),
+		static_cast<char>((fourCC >> 8) & 0xFF),
+		static_cast<char>(fourCC & 0xFF) });
+}
+
 /**
- * @brief Convert FourCC code to stream output format
+ * @brief Convert FourCC code to codec
  * - avcC: H.264 video
  * - hvcC: HEVC video
  * - esds: AAC audio (raw)
@@ -118,30 +180,30 @@ constexpr CipherMapping gCipherMappings[] = {
  * - dec3: Enhanced AC3 audio
  *
  * @param fourCC Four character code from MP4 container
- * @return StreamOutputFormat corresponding to the codec type
+ * @return Codec corresponding to the codec type
  */
-GstStreamOutputFormat GetGstStreamOutputFormatFromFourCC(const uint32_t fourCC)
+Codec CodecFromFourCC(uint32_t fourCC)
 {
 	for (const auto& mapping : gCodecMappings)
 	{
 		if (mapping.fourCC == fourCC)
 		{
-			return mapping.format;
+			return mapping.codec;
 		}
 	}
-	return GST_FORMAT_UNKNOWN;
+	return Codec::Unknown;
 }
 
 /**
  * @brief Convert FourCC code to cipher type
- * Maps MP4 encryption scheme FourCC codes to CipherType:
+ * Maps MP4 encryption scheme FourCC codes to Cipher:
  * - cenc: AES-CTR encryption
  * - cbcs: AES-CBC encryption with pattern
  *
  * @param fourCC Four character code from MP4 container
- * @return CipherType corresponding to the encryption scheme
+ * @return Cipher corresponding to the encryption scheme
  */
-CipherType GetCipherTypeFromFourCC(const uint32_t fourCC)
+Cipher CipherFromFourCC(uint32_t fourCC)
 {
 	for (const auto& mapping : gCipherMappings)
 	{
@@ -150,7 +212,7 @@ CipherType GetCipherTypeFromFourCC(const uint32_t fourCC)
 			return mapping.cipher;
 		}
 	}
-	return CIPHER_TYPE_NONE;
+	return Cipher::None;
 }
 
 /**
@@ -166,24 +228,24 @@ Mp4Demux::Mp4Demux() :
 	cryptByteBlock(), skipByteBlock(),
 	constantIvSize(), constantIv(), timeScale(), fallbackTimeScale(),
 	samples(), defaultKid(), gotAuxiliaryInformationOffset(),
-	auxiliaryInformationOffset(), schemeType(CIPHER_TYPE_NONE),
+	auxiliaryInformationOffset(), schemeType(Cipher::None),
 	originalMediaType(), cencAuxInfoSizes(), protectionData(),
 	moofPtr(),
 	ptr(), endPtr(nullptr),
+	mdatStart(nullptr), mdatEnd(nullptr),
 	version(), flags(), baseMediaDecodeTime(),
 	trackId(), handlerType(), baseDataOffset(),
-	mdatStart(nullptr), mdatEnd(nullptr),
 	defaultSampleDescriptionIndex(), defaultSampleDuration(), defaultSampleSize(),
 	defaultSampleFlags(),
 	duration(),
 	sampleOffset(), sencPresent(false),
 	handledEncryptedSamples(false),
 	mSampleInfo(),
-	codecInfo(GST_FORMAT_INVALID), parseError(MP4_PARSE_OK),
-	mLastLogTime(std::chrono::steady_clock::now()),
-	mLogIntervalSeconds(MP4DEMUX_METRICS_LOG_INTERVAL_SECONDS),
+	codecInfo(Codec::Invalid), parseError(MP4_PARSE_OK),
 	mDemuxTimeMs(),
-	mFramesPerSecond()
+	mFramesPerSecond(),
+	mLastLogTime(std::chrono::steady_clock::now()),
+	mLogIntervalSeconds(MP4DEMUX_METRICS_LOG_INTERVAL_SECONDS)
 {
 	MP4_LOG_WARN("MP4Demux created and metrics will be logged every %d seconds",
 		 static_cast<int>(mLogIntervalSeconds.count()));
@@ -391,7 +453,7 @@ void Mp4Demux::ParseTrackEncryptionBox()
 	ReadHeader();
 	SkipBytes(1); // skip reserved
 	uint8_t pattern = static_cast<uint8_t>(ReadBytes(1));
-	if (schemeType == CIPHER_TYPE_CBCS)
+	if (schemeType == Cipher::Cbcs)
 	{
 		cryptByteBlock = (pattern >> 4) & 0xf;
 		skipByteBlock = pattern & 0xf;
@@ -457,7 +519,7 @@ void Mp4Demux::ParseProtectionSystemSpecificHeaderBox(const uint8_t *next)
 		throw Mp4ParseException(MP4_PARSE_ERROR_DATA_BOUNDARY_MISMATCH, "pssh: short systemID");
 	// Add new entry into protection data vector
 	protectionData.emplace_back();
-	MediaProtectionInfo &psshData = protectionData.back();
+	ProtectionInfo &psshData = protectionData.back();
 	// Format UUID (systemID)
 	char systemIdBuffer[FORMATTED_SYSTEM_ID_LENGTH + 1]; // 36 chars + null terminator
 	snprintf(systemIdBuffer, sizeof(systemIdBuffer),
@@ -480,7 +542,7 @@ void Mp4Demux::ParseProtectionSystemSpecificHeaderBox(const uint8_t *next)
 		if (ptr + kidBytes > next) {
 			throw Mp4ParseException(MP4_PARSE_ERROR_DATA_BOUNDARY_MISMATCH, "pssh[v1]: KIDs OOB");
 		}
-		// Optional: store KIDs in psshData if your MediaProtectionInfo supports it
+		// Optional: store KIDs in psshData if your ProtectionInfo supports it
 		ptr += kidBytes;
 	}
 	// data_size (u32) + data (blob)
@@ -532,15 +594,15 @@ void Mp4Demux::ProcessAuxiliaryInformation()
 			samples[i].mDrmMetadata.mIsEncrypted = true;
 			samples[i].mDrmMetadata.mKeyId = defaultKid;
 			// TODO: Original media type is skipped for now
-			if (schemeType == CIPHER_TYPE_CBCS)
+			if (schemeType == Cipher::Cbcs)
 			{
-				samples[i].mDrmMetadata.mCipher = CIPHER_TYPE_CBCS;
+				samples[i].mDrmMetadata.mCipher = Cipher::Cbcs;
 				samples[i].mDrmMetadata.mCryptByteBlock = cryptByteBlock;
 				samples[i].mDrmMetadata.mSkipByteBlock = skipByteBlock;
 			}
 			else
 			{
-				samples[i].mDrmMetadata.mCipher = CIPHER_TYPE_CENC;
+				samples[i].mDrmMetadata.mCipher = Cipher::Cenc;
 			}
 			// Skip IV data if present (comes before subsample data in auxiliary info)
 			if (ivSize)
@@ -556,7 +618,7 @@ void Mp4Demux::ProcessAuxiliaryInformation()
 				}
 				ptr += ivSize;
 			}
-			else if (schemeType == CIPHER_TYPE_CBCS && !constantIv.empty())
+			else if (schemeType == Cipher::Cbcs && !constantIv.empty())
 			{
 				samples[i].mDrmMetadata.mIV = std::vector<uint8_t>(constantIv.begin(), constantIv.end());
 			}
@@ -621,8 +683,8 @@ void Mp4Demux::ParseSampleAuxiliaryInformationSizes()
 void Mp4Demux::ParseProtectionSchemeInfo()
 {
 	uint32_t type = ReadU32();
-	auto cipher = GetCipherTypeFromFourCC(type);
-	if (cipher == CIPHER_TYPE_NONE)
+	auto cipher = CipherFromFourCC(type);
+	if (cipher == Cipher::None)
 	{
 		throw Mp4ParseException(MP4_PARSE_ERROR_UNSUPPORTED_ENCRYPTION_SCHEME, "schm: unsupported cipher");
 	}
@@ -693,7 +755,7 @@ void Mp4Demux::ParseSampleEncryption(const uint8_t *next)
 		samples[iSample].mDrmMetadata.mIsEncrypted = true;
 		samples[iSample].mDrmMetadata.mKeyId = defaultKid;
 		samples[iSample].mDrmMetadata.mCipher = schemeType;
-		if (schemeType == CIPHER_TYPE_CBCS)
+		if (schemeType == Cipher::Cbcs)
 		{
 			samples[iSample].mDrmMetadata.mCryptByteBlock = cryptByteBlock;
 			samples[iSample].mDrmMetadata.mSkipByteBlock = skipByteBlock;
@@ -707,7 +769,7 @@ void Mp4Demux::ParseSampleEncryption(const uint8_t *next)
 			samples[iSample].mDrmMetadata.mIV = std::vector<uint8_t>(ptr, ptr + ivSize);
 			ptr += ivSize;
 		}
-		else if (schemeType == CIPHER_TYPE_CBCS && !constantIv.empty())
+		else if (schemeType == Cipher::Cbcs && !constantIv.empty())
 		{
 			samples[iSample].mDrmMetadata.mIV = std::vector<uint8_t>(constantIv.begin(), constantIv.end());
 		}
@@ -820,7 +882,7 @@ void Mp4Demux::ParseTrackRun()
  *
  * Called immediately after mdatStart/mdatEnd are set from an mdat box.
  * Iterates over mSampleInfo, validates each sample's data
- * pointer against the mdat extent, and copies the payload into the corresponding AampMediaSample.
+ * pointer against the mdat extent, and copies the payload into the corresponding Sample.
  * Clears mSampleInfo on exit.
  */
 void Mp4Demux::ProcessSamples()
@@ -843,7 +905,7 @@ void Mp4Demux::ProcessSamples()
 		{
 			throw Mp4ParseException(MP4_PARSE_ERROR_DATA_BOUNDARY_MISMATCH, "trun: sample payload OOB");
 		}
-		AampMediaSample& s = samples[pending.sampleIdx];
+		Sample& s = samples[pending.sampleIdx];
 		// Aliasing constructor: mData shares mCurrentSegment's refcount but
 		// points directly at the sample payload within that buffer.
 		s.mData       = std::shared_ptr<const uint8_t>(mCurrentSegment, dataPtr);
@@ -1077,30 +1139,30 @@ void Mp4Demux::ParseStreamFormatBox(uint32_t type, const uint8_t *next)
 	streamFormat = type;
 	switch (streamFormat)
 	{
-		case MultiChar_Constant("hev1"):
-		case MultiChar_Constant("avc1"):
-		case MultiChar_Constant("hvc1"):
-		case MultiChar_Constant("encv"):
+		case FourCC("hev1"):
+		case FourCC("avc1"):
+		case FourCC("hvc1"):
+		case FourCC("encv"):
 			mMediaTypeName = "video";
 			ParseVideoInformation();
 			break;
-		case MultiChar_Constant("mp4a"):
-		case MultiChar_Constant("ac-3"):
-		case MultiChar_Constant("ec-3"):
-		case MultiChar_Constant("ac-4"):
-		case MultiChar_Constant("enca"):
+		case FourCC("mp4a"):
+		case FourCC("ac-3"):
+		case FourCC("ec-3"):
+		case FourCC("ac-4"):
+		case FourCC("enca"):
 			mMediaTypeName = "audio";
 			ParseAudioInformation();
 			break;
-		case MultiChar_Constant("stpp"): // TTML subtitle in MP4
-		case MultiChar_Constant("wvtt"): // WebVTT subtitle in MP4
+		case FourCC("stpp"): // TTML subtitle in MP4
+		case FourCC("wvtt"): // WebVTT subtitle in MP4
 			mMediaTypeName = "subtitle";
 			// Subtitle sample entries carry no codec-config child box
 			// (unlike hev1→hvcC or avc1→avcC). Set the codec format
 			// directly from the sample entry FourCC so that
 			// GetCodecInfo() returns a valid format and
 			// AampMp4Demuxer::sendSegment() can call SetStreamCaps().
-			codecInfo.mCodecFormat = GetGstStreamOutputFormatFromFourCC(type);
+			codecInfo.mCodecFormat = CodecFromFourCC(type);
 			break;
 		default:
 			mMediaTypeName = "unknown";
@@ -1211,12 +1273,12 @@ void Mp4Demux::ParseEsdsCodecConfigHelper(const uint8_t *next)
  */
 void Mp4Demux::ParseCodecConfigurationBox(uint32_t type, const uint8_t *next)
 {
-	codecInfo.mCodecFormat = GetGstStreamOutputFormatFromFourCC(type);
+	codecInfo.mCodecFormat = CodecFromFourCC(type);
 	// avcC/hvcC imply ISO/IEC 14496-15 length-prefixed NAL units (never
 	// Annex-B). Consumers (e.g. Rialto) use this to pick the stream format.
 	codecInfo.mNaluLengthPrefixed =
-		(type == MultiChar_Constant("avcC") || type == MultiChar_Constant("hvcC"));
-	if (type == MultiChar_Constant("esds"))
+		(type == FourCC("avcC") || type == FourCC("hvcC"));
+	if (type == FourCC("esds"))
 	{
 		// Skip FullBox header: version (1 byte) + flags (3 bytes) = 4 bytes
 		// The box size and type were already consumed by DemuxHelper
@@ -1227,7 +1289,7 @@ void Mp4Demux::ParseCodecConfigurationBox(uint32_t type, const uint8_t *next)
 	{
 		size_t codecDataLen = next - ptr;
 		// No need to read this for dac3/dec3 boxes. Expand the filter later if needed.
-		if (type != MultiChar_Constant("dac3") && type != MultiChar_Constant("dec3"))
+		if (type != FourCC("dac3") && type != FourCC("dec3"))
 		{
 			codecInfo.mCodecData = std::vector<uint8_t>(ptr, ptr + codecDataLen);
 		}
@@ -1287,7 +1349,7 @@ void Mp4Demux::ParseMetaBox(const uint8_t *next)
 	const uint32_t firstWord  = ReadU32();
 	const uint32_t secondWord = ReadU32();
 	ptr = savedPtr;
-	if (secondWord == MultiChar_Constant("hdlr"))
+	if (secondWord == FourCC("hdlr"))
 	{
 		// QTFF variant: no FullBox header; children start at ptr.
 		MP4_LOG_DEBUG("meta: QTFF short variant");
@@ -1470,78 +1532,78 @@ void Mp4Demux::DemuxHelper(const uint8_t *fin)
 		MP4_LOG_DEBUG("Box type: %s, size: %" PRIu64, FourCCToString(type).c_str(), size);
 		switch (type)
 		{
-			case MultiChar_Constant("free"):
-			case MultiChar_Constant("skip"):
+			case FourCC("free"):
+			case FourCC("skip"):
 				// free and skip are ISO BMFF padding boxes containing unused space
 				ptr = next;
 				break;
-			case MultiChar_Constant("hev1"):
-			case MultiChar_Constant("hvc1"):
-			case MultiChar_Constant("avc1"):
-			case MultiChar_Constant("mp4a"):
-			case MultiChar_Constant("ac-3"):
-			case MultiChar_Constant("ec-3"):
-			case MultiChar_Constant("ac-4"):
-			case MultiChar_Constant("enca"):
-			case MultiChar_Constant("encv"):
-			case MultiChar_Constant("stpp"): // TTML subtitle
-			case MultiChar_Constant("wvtt"): // WebVTT subtitle
+			case FourCC("hev1"):
+			case FourCC("hvc1"):
+			case FourCC("avc1"):
+			case FourCC("mp4a"):
+			case FourCC("ac-3"):
+			case FourCC("ec-3"):
+			case FourCC("ac-4"):
+			case FourCC("enca"):
+			case FourCC("encv"):
+			case FourCC("stpp"): // TTML subtitle
+			case FourCC("wvtt"): // WebVTT subtitle
 				ParseStreamFormatBox(type, next);
 				break;
-			case MultiChar_Constant("hvcC"):
-			case MultiChar_Constant("dac3"): // AC-3 DecoderSpecific box
-			case MultiChar_Constant("dac4"): // AC-4 DecoderSpecific box
-			case MultiChar_Constant("dec3"):
-			case MultiChar_Constant("avcC"):
-			case MultiChar_Constant("esds"): // Elementary Stream Descriptor
+			case FourCC("hvcC"):
+			case FourCC("dac3"): // AC-3 DecoderSpecific box
+			case FourCC("dac4"): // AC-4 DecoderSpecific box
+			case FourCC("dec3"):
+			case FourCC("avcC"):
+			case FourCC("esds"): // Elementary Stream Descriptor
 				ParseCodecConfigurationBox(type, next);
 				break;
-			case MultiChar_Constant("pssh"):
+			case FourCC("pssh"):
 				ParseProtectionSystemSpecificHeaderBox(next);
 				break;
-			case MultiChar_Constant("saio"): // points to first IV in senc box
+			case FourCC("saio"): // points to first IV in senc box
 				ParseSampleAuxiliaryInformationOffsets();
 				break;
-			case MultiChar_Constant("saiz"): // defines size of senc entries
+			case FourCC("saiz"): // defines size of senc entries
 				ParseSampleAuxiliaryInformationSizes();
 				break;
-			case MultiChar_Constant("senc"): // modern, optional
+			case FourCC("senc"): // modern, optional
 				ParseSampleEncryption(next);
 				break;
-			case MultiChar_Constant("tfhd"):
+			case FourCC("tfhd"):
 				ParseTrackFragmentHeader();
 				break;
-			case MultiChar_Constant("trun"):
+			case FourCC("trun"):
 				ParseTrackRun();
 				break;
-			case MultiChar_Constant("tfdt"):
+			case FourCC("tfdt"):
 				ParseTrackFragmentDecodeTime();
 				break;
-			case MultiChar_Constant("mvhd"):
+			case FourCC("mvhd"):
 				ParseMovieHeader();
 				break;
-			case MultiChar_Constant("trex"):
+			case FourCC("trex"):
 				ParseTrackExtendsBox();
 				break;
-			case MultiChar_Constant("tkhd"):
+			case FourCC("tkhd"):
 				ParseTrackHeader();
 				break;
-			case MultiChar_Constant("mdhd"):
+			case FourCC("mdhd"):
 				ParseMediaHeader();
 				break;
-			case MultiChar_Constant("stsd"): // Sample Description
+			case FourCC("stsd"): // Sample Description
 				ParseSampleDescriptionBox(next);
 				break;
-			case MultiChar_Constant("schm"):
+			case FourCC("schm"):
 				ParseSchemeManagementBox();
 				break;
-			case MultiChar_Constant("frma"):
+			case FourCC("frma"):
 				ParseOriginalFormat();
 				break;
-			case MultiChar_Constant("tenc"):
+			case FourCC("tenc"):
 				ParseTrackEncryptionBox();
 				break;
-			case MultiChar_Constant("moof"): // Movie Fragment
+			case FourCC("moof"): // Movie Fragment
 				// Update moofPtr to current moof box start
 				moofPtr = ptr - 8;
 				// For LLD streams, we may have multiple moof boxes
@@ -1562,57 +1624,57 @@ void Mp4Demux::DemuxHelper(const uint8_t *fin)
 					ProcessAuxiliaryInformation();
 				}
 				break;
-			case MultiChar_Constant("schi"): // Scheme Information
-			case MultiChar_Constant("traf"): // Track Fragment
-			case MultiChar_Constant("moov"): // Movie
-			case MultiChar_Constant("trak"): // Track
-			case MultiChar_Constant("minf"): // Media Information
-			case MultiChar_Constant("dinf"): // Data Information
-			case MultiChar_Constant("mvex"): // Movie Extends
-			case MultiChar_Constant("mdia"): // Media
-			case MultiChar_Constant("stbl"): // Sample Table
-			case MultiChar_Constant("sinf"): // Protection Scheme Information
+			case FourCC("schi"): // Scheme Information
+			case FourCC("traf"): // Track Fragment
+			case FourCC("moov"): // Movie
+			case FourCC("trak"): // Track
+			case FourCC("minf"): // Media Information
+			case FourCC("dinf"): // Data Information
+			case FourCC("mvex"): // Movie Extends
+			case FourCC("mdia"): // Media
+			case FourCC("stbl"): // Sample Table
+			case FourCC("sinf"): // Protection Scheme Information
 				// Recursive parsing for container boxes
 				DemuxHelper(next);
 				break;
-			case MultiChar_Constant("meta"): // Metadata container (QTFF or ISO BMFF variant)
+			case FourCC("meta"): // Metadata container (QTFF or ISO BMFF variant)
 				ParseMetaBox(next);
 				break;
-			case MultiChar_Constant("hdlr"): // Handler Reference (handler, name)
+			case FourCC("hdlr"): // Handler Reference (handler, name)
 				ParseHandlerReference();
 				ptr = next;
 				break;
-			case MultiChar_Constant("mehd"): // Movie Extends Header
-			case MultiChar_Constant("mfhd"): // Movie Fragment Header
-			case MultiChar_Constant("ftyp"): // FileType (major_brand, minor_version, compatible_brands)
-			case MultiChar_Constant("ilst"): // Apple metadata item list (child of meta)
-			case MultiChar_Constant("keys"): // Apple metadata key declarations (child of meta)
-			case MultiChar_Constant("vmhd"): // Video Media Header (graphics_mode, op_color)
-			case MultiChar_Constant("smhd"): // Sound Media Header (balance)
-			case MultiChar_Constant("dref"): // Data Reference (url) (under dinf box)
-			case MultiChar_Constant("stts"): // Decoding Time To Sample (under stbl box)
-			case MultiChar_Constant("stsc"): // Sample To Chunk (under stbl box)
-			case MultiChar_Constant("stsz"): // Sample Size Boxes (under stbl box)
-			case MultiChar_Constant("stco"): // Chunk Offsets (under stbl box)
-			case MultiChar_Constant("stss"): // Sync Sample (under stbl box)
-			case MultiChar_Constant("prft"): // Producer Reference Time
-			case MultiChar_Constant("edts"): // Edit (under trak box)
-			case MultiChar_Constant("fiel"): // Field (progressive or interlaced)
-			case MultiChar_Constant("colr"): // Color Pattern Atom
-			case MultiChar_Constant("pasp"): // Pixel Aspect Ratio (hSpacing, vSpacing)
-			case MultiChar_Constant("btrt"): // Buffer Time to Render Time (bufferSizeDB, maxBitrate, avgBitrate)
-			case MultiChar_Constant("styp"): // Segment Type (under file box)
-			case MultiChar_Constant("sidx"): // Segment Index
-			case MultiChar_Constant("udta"): // User Data (can appear under moov, trak, moof, traf)
+			case FourCC("mehd"): // Movie Extends Header
+			case FourCC("mfhd"): // Movie Fragment Header
+			case FourCC("ftyp"): // FileType (major_brand, minor_version, compatible_brands)
+			case FourCC("ilst"): // Apple metadata item list (child of meta)
+			case FourCC("keys"): // Apple metadata key declarations (child of meta)
+			case FourCC("vmhd"): // Video Media Header (graphics_mode, op_color)
+			case FourCC("smhd"): // Sound Media Header (balance)
+			case FourCC("dref"): // Data Reference (url) (under dinf box)
+			case FourCC("stts"): // Decoding Time To Sample (under stbl box)
+			case FourCC("stsc"): // Sample To Chunk (under stbl box)
+			case FourCC("stsz"): // Sample Size Boxes (under stbl box)
+			case FourCC("stco"): // Chunk Offsets (under stbl box)
+			case FourCC("stss"): // Sync Sample (under stbl box)
+			case FourCC("prft"): // Producer Reference Time
+			case FourCC("edts"): // Edit (under trak box)
+			case FourCC("fiel"): // Field (progressive or interlaced)
+			case FourCC("colr"): // Color Pattern Atom
+			case FourCC("pasp"): // Pixel Aspect Ratio (hSpacing, vSpacing)
+			case FourCC("btrt"): // Buffer Time to Render Time (bufferSizeDB, maxBitrate, avgBitrate)
+			case FourCC("styp"): // Segment Type (under file box)
+			case FourCC("sidx"): // Segment Index
+			case FourCC("udta"): // User Data (can appear under moov, trak, moof, traf)
 				ptr = next;
 				break;
-			case MultiChar_Constant("sgpd"): // Sample Group Description
+			case FourCC("sgpd"): // Sample Group Description
 				ParseSampleGroupDescription(next);
 				break;
-			case MultiChar_Constant("sbgp"): // Sample to Group
+			case FourCC("sbgp"): // Sample to Group
 				ParseSampleToGroup(next);
 				break;
-			case MultiChar_Constant("mdat"): // Movie Data (under file box)
+			case FourCC("mdat"): // Movie Data (under file box)
 				// Track mdat payload range for TRUN validation
 				mdatStart = ptr; // start of payload (after header bytes)
 				mdatEnd   = next; // end of payload
@@ -1767,12 +1829,12 @@ void Mp4Demux::SetFallbackTimeScale(uint32_t ts)
  *
  * @return Codec information with ownership transferred to caller
  */
-MediaCodecInfo Mp4Demux::GetCodecInfo()
+CodecInfo Mp4Demux::GetCodecInfo()
 {
 	// std::move is required here because codecInfo is a member variable.
 	// NRVO (Named Return Value Optimization) only applies to local variables,
 	// not class members. Without std::move, the compiler would attempt to copy
-	// (which fails since MediaCodecInfo has deleted copy constructor).
+	// (which fails since CodecInfo has deleted copy constructor).
 	return std::move(codecInfo);
 }
 
@@ -1783,7 +1845,7 @@ MediaCodecInfo Mp4Demux::GetCodecInfo()
  *
  * @return Protection data vector with ownership transferred to caller
  */
-std::vector<MediaProtectionInfo> Mp4Demux::GetProtectionEvents()
+std::vector<ProtectionInfo> Mp4Demux::GetProtectionEvents()
 {
 	// std::move is required here because codecInfo is a member variable.
 	return std::move(protectionData);
@@ -1800,7 +1862,7 @@ std::vector<MediaProtectionInfo> Mp4Demux::GetProtectionEvents()
  *
  * @return Media samples vector with ownership transferred to caller.
  */
-std::vector<AampMediaSample> Mp4Demux::GetSamples()
+std::vector<Sample> Mp4Demux::GetSamples()
 {
 	return std::move(samples);
 }
@@ -1824,7 +1886,7 @@ void Mp4Demux::RecordDemuxMetrics(double demuxTimeMs, double fps)
 	}
 }
 /**
- * @brief Log accumulated metrics to AAMP logs
+ * @brief Log accumulated metrics to the log sink
  * Outputs min/max/avg for demux time and frames per second,
  * then resets the accumulators and updates the last-log timestamp.
  */
@@ -1853,3 +1915,5 @@ bool Mp4Demux::ShouldLogMetrics() const
 	auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(now - mLastLogTime);
 	return elapsed >= mLogIntervalSeconds;
 }
+
+} // namespace mp4demux
