@@ -293,6 +293,12 @@ playlistTimeout			Playlist download time out in sec. Default: 10s
 ```
 ---
 
+### Middleware runtime environment variables
+
+| Variable | Description |
+|---|---|
+| `PLAYER_RIALTO_EARLY_CAPS` | Default on. Set to `0` or `false` to disable; unset, `1`, or `true` enables pushing pending DRM decryptor caps downstream before DRM session creation in Rialto mode, allowing the sink to attach and configure while the licence is fetched. Buffers still wait for the key. Logs whether caps were pushed or skipped. |
+
 # Channel Override Settings
 
 Overriding channels in aamp.cfg

@@ -98,3 +98,16 @@ endif()
 target_link_libraries(${EXEC_NAME} fakes ${UUID_LINK_LIBRARIES} ${OS_LD_FLAGS} -lpthread ${GLIB_LINK_LIBRARIES} ${LIBCJSON_LINK_LIBRARIES} ${GMOCK_LINK_LIBRARIES} ${GTEST_LINK_LIBRARIES} ${GOBJECT_LINK_LIBRARIES} ${GSTREAMERBASE_LINK_LIBRARIES} ${GSTREAMER_LINK_LIBRARIES})
 
 player_utest_run_add(${EXEC_NAME})
+
+set(EARLY_CAPS_TEST_EXEC_NAME GstDrmEarlyCapsTests)
+add_executable(${EARLY_CAPS_TEST_EXEC_NAME}
+			   GstDrmEarlyCapsTests.cpp
+			   ${PLAYER_ROOT}/gst-plugins/drm/gst/gstdrmearlycaps.cpp)
+target_link_libraries(${EARLY_CAPS_TEST_EXEC_NAME}
+					  ${GLIB_LINK_LIBRARIES}
+					  ${GTEST_LINK_LIBRARIES}
+					  ${GOBJECT_LINK_LIBRARIES}
+					  ${GSTREAMERBASE_LINK_LIBRARIES}
+					  ${GSTREAMER_LINK_LIBRARIES})
+set_target_properties(${EARLY_CAPS_TEST_EXEC_NAME} PROPERTIES FOLDER "utests")
+player_utest_run_add(${EARLY_CAPS_TEST_EXEC_NAME})
