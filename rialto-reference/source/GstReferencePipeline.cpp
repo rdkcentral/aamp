@@ -535,10 +535,17 @@ public:
 						std::chrono::milliseconds(m_options.stopStepMs));
 				}
 			}
-			gst_element_set_state(pipeline, GST_STATE_NULL);
+			const auto diagStart = std::chrono::steady_clock::now(); // TEMPORARY DIAG
+			RREF_LOG("DIAG stop: set_state(NULL) from %s", gst_element_state_get_name(GST_STATE(pipeline)));
+			const GstStateChangeReturn nullResult = gst_element_set_state(pipeline, GST_STATE_NULL);
+			RREF_LOG("DIAG stop: set_state(NULL)=%s after %lld ms", gst_element_state_change_return_get_name(nullResult),
+			         static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(
+			                                    std::chrono::steady_clock::now() - diagStart)
+			                                    .count()));
 			gst_object_unref(pipeline);
 		}
 		notifyState(PlaybackState::STOPPED);
+		RREF_LOG("DIAG stop: done"); // TEMPORARY DIAG
 		return true;
 	}
 
@@ -691,7 +698,18 @@ public:
 			stream->eos = true;
 			if (GstElement *appsrc = stream->appsrc.load())
 			{
-				gst_app_src_end_of_stream(GST_APP_SRC(appsrc));
+				// TEMPORARY DIAG: appsrc fill level and EOS result.
+				guint64 levelTime = 0;
+				if (g_object_class_find_property(G_OBJECT_GET_CLASS(appsrc), "current-level-time"))
+				{
+					g_object_get(appsrc, "current-level-time", &levelTime, nullptr);
+				}
+				const GstFlowReturn eosResult = gst_app_src_end_of_stream(GST_APP_SRC(appsrc));
+				RREF_LOG("DIAG sourceId=%d end_of_stream=%s level bytes=%" G_GUINT64_FORMAT
+				         " time=%" GST_TIME_FORMAT " pipeline=%s",
+				         stream->id, gst_flow_get_name(eosResult),
+				         gst_app_src_get_current_level_bytes(GST_APP_SRC(appsrc)), GST_TIME_ARGS(levelTime),
+				         m_pipeline ? gst_element_state_get_name(GST_STATE(m_pipeline)) : "null");
 			}
 			return true;
 		}
@@ -1517,7 +1535,83 @@ private:
 			                  &GstReferencePipeline::onSinkEvent, &stream,
 			                  nullptr);
 		}
+		// TEMPORARY DIAG: trace EOS/segment/flush at each sink.
+		gst_pad_add_probe(pad,
+		                  static_cast<GstPadProbeType>(GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM |
+		                                               GST_PAD_PROBE_TYPE_EVENT_FLUSH),
+		                  &GstReferencePipeline::onDiagEvent, &stream, nullptr);
 		gst_object_unref(pad);
+		if (GstElement *appsrc = stream.appsrc.load())
+		{
+			addAppSrcDiagProbe(stream, appsrc);
+		}
+	}
+
+	// TEMPORARY DIAG: trace EOS/segment/flush leaving each appsrc.
+	static void addAppSrcDiagProbe(Stream &stream, GstElement *appsrc)
+	{
+		GstPad *srcPad = gst_element_get_static_pad(appsrc, "src");
+		if (!srcPad)
+		{
+			return;
+		}
+		gst_pad_add_probe(srcPad,
+		                  static_cast<GstPadProbeType>(GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM |
+		                                               GST_PAD_PROBE_TYPE_EVENT_FLUSH),
+		                  &GstReferencePipeline::onDiagEvent, &stream, nullptr);
+		gst_object_unref(srcPad);
+	}
+
+	// TEMPORARY DIAG.
+	static GstPadProbeReturn onDiagEvent(GstPad *pad, GstPadProbeInfo *info, gpointer user)
+	{
+		GstEvent *event = GST_PAD_PROBE_INFO_EVENT(info);
+		if (!event)
+		{
+			return GST_PAD_PROBE_OK;
+		}
+		auto *stream = static_cast<Stream *>(user);
+		GstElement *parent = GST_ELEMENT(gst_pad_get_parent(pad));
+		const char *where = parent ? GST_ELEMENT_NAME(parent) : "?";
+		switch (GST_EVENT_TYPE(event))
+		{
+			case GST_EVENT_EOS:
+			case GST_EVENT_FLUSH_START:
+			case GST_EVENT_STREAM_START:
+				RREF_LOG("DIAG sourceId=%d (%s) %s at %s:%s", stream->id, toString(stream->type),
+				         GST_EVENT_TYPE_NAME(event), where, GST_PAD_NAME(pad));
+				break;
+			case GST_EVENT_FLUSH_STOP:
+			{
+				gboolean resetTime = FALSE;
+				gst_event_parse_flush_stop(event, &resetTime);
+				RREF_LOG("DIAG sourceId=%d (%s) flush-stop reset=%d at %s:%s", stream->id,
+				         toString(stream->type), resetTime, where, GST_PAD_NAME(pad));
+				break;
+			}
+			case GST_EVENT_SEGMENT:
+			{
+				const GstSegment *segment = nullptr;
+				gst_event_parse_segment(event, &segment);
+				if (segment)
+				{
+					RREF_LOG("DIAG sourceId=%d (%s) segment start=%" GST_TIME_FORMAT
+					         " time=%" GST_TIME_FORMAT " stop=%" GST_TIME_FORMAT
+					         " rate=%f applied=%f at %s:%s",
+					         stream->id, toString(stream->type), GST_TIME_ARGS(segment->start),
+					         GST_TIME_ARGS(segment->time), GST_TIME_ARGS(segment->stop), segment->rate,
+					         segment->applied_rate, where, GST_PAD_NAME(pad));
+				}
+				break;
+			}
+			default:
+				break;
+		}
+		if (parent)
+		{
+			gst_object_unref(parent);
+		}
+		return GST_PAD_PROBE_OK;
 	}
 
 	void applyMuteLocked(Stream &stream)
@@ -1807,10 +1901,12 @@ private:
 			m_pipeline = nullptr;
 			m_bus = nullptr;
 		}
+		RREF_LOG("DIAG teardown: begin"); // TEMPORARY DIAG
 		if (pipeline)
 		{
 			gst_element_set_state(pipeline, GST_STATE_NULL);
 		}
+		RREF_LOG("DIAG teardown: pipeline NULL"); // TEMPORARY DIAG
 		if (bus)
 		{
 			gst_bus_set_sync_handler(bus, nullptr, nullptr, nullptr);
@@ -1819,6 +1915,7 @@ private:
 		// The worker may still hold queued tasks that touch streams; stop it
 		// before the streams go.
 		m_worker.stop();
+		RREF_LOG("DIAG teardown: worker stopped"); // TEMPORARY DIAG
 		{
 			std::lock_guard<std::mutex> lock(m_mutex);
 			m_streams.clear();
@@ -1834,6 +1931,10 @@ private:
 	static GstBusSyncReply onBusSync(GstBus *, GstMessage *message, gpointer user)
 	{
 		auto *self = static_cast<GstReferencePipeline *>(user);
+		if (GST_MESSAGE_TYPE(message) == GST_MESSAGE_EOS)
+		{
+			RREF_LOG("DIAG bus EOS from %s (queued to worker)", GST_OBJECT_NAME(GST_MESSAGE_SRC(message))); // TEMPORARY DIAG
+		}
 		std::shared_ptr<GstMessage> held(message, [](GstMessage *m) { gst_message_unref(m); });
 		self->m_worker.post([self, held]() { self->handleMessage(held.get()); });
 		return GST_BUS_DROP;
@@ -1849,6 +1950,7 @@ private:
 			case GST_MESSAGE_EOS:
 			{
 				std::lock_guard<std::mutex> lock(m_mutex);
+				RREF_LOG("DIAG handling bus EOS notified=%d", m_eosNotified); // TEMPORARY DIAG
 				if (!m_eosNotified)
 				{
 					m_eosNotified = true;
@@ -2024,6 +2126,7 @@ private:
 			gst_object_unref(old);
 		}
 		stream->ownsAppsrcRef = true;
+		addAppSrcDiagProbe(*stream, source); // TEMPORARY DIAG
 		RREF_LOG("source-setup %s for sourceId=%d",
 		         GST_OBJECT_NAME(source), stream->id);
 	}
