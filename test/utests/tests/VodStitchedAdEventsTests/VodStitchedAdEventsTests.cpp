@@ -374,6 +374,31 @@ TEST_F(VodStitchedAdEventsTests, Reset_AllFlagsCleared_EventsRefireAfterReset)
 }
 
 // ===========================================================================
+// IsVodStitchedAdPosition — true only while the playhead is inside an ad
+// ===========================================================================
+TEST_F(VodStitchedAdEventsTests, IsVodStitchedAdPosition_OnlyInsideAdWindows)
+{
+    // Positions are built from whole milliseconds so the edges are exact
+    auto at = [](int64_t ms) { AampTicks ticks(ms, AampTime::milli); return AampTime(ticks); };
+
+    EXPECT_FALSE(mCdai->IsVodStitchedAdPosition(at(15000)));
+
+    // Two chained ads at 10s-20s and 20s-25s, then another break at 60s-70s
+    AddEntry("brk1", "ad1", 10.0, 10.0, 10.0, 10.0);
+    AddEntry("brk2", "ad2", 20.0, 5.0, 20.0, 5.0);
+    AddEntry("brk3", "ad3", 60.0, 10.0, 60.0, 10.0);
+
+    EXPECT_FALSE(mCdai->IsVodStitchedAdPosition(at(9999)));
+    EXPECT_TRUE(mCdai->IsVodStitchedAdPosition(at(10000)));
+    EXPECT_TRUE(mCdai->IsVodStitchedAdPosition(at(19999)));
+    EXPECT_TRUE(mCdai->IsVodStitchedAdPosition(at(20000)));  // chained ads leave no content gap
+    EXPECT_FALSE(mCdai->IsVodStitchedAdPosition(at(25000)));
+    EXPECT_FALSE(mCdai->IsVodStitchedAdPosition(at(59999)));
+    EXPECT_TRUE(mCdai->IsVodStitchedAdPosition(at(65000)));
+    EXPECT_FALSE(mCdai->IsVodStitchedAdPosition(at(70000)));
+}
+
+// ===========================================================================
 // 8. Seek forward past ad — PLACEMENT_START fires but END fires on same tick
 // ===========================================================================
 TEST_F(VodStitchedAdEventsTests, SeekPastAd_StartAndEndFireSameTick)
