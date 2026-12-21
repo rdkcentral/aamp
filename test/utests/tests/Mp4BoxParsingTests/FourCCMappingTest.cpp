@@ -22,6 +22,8 @@
 #include <utility>
 #include "MP4Demux.h"
 
+using namespace mp4demux;
+
 class FourCCMappingTest : public ::testing::Test
 {
 	void SetUp() override
@@ -37,34 +39,34 @@ class FourCCMappingTest : public ::testing::Test
 
 TEST_F(FourCCMappingTest, TestCodecMappings)
 {
-	std::vector< std::pair<uint32_t, GstStreamOutputFormat> > testCases = {
-		{ MultiChar_Constant("avcC"), GST_FORMAT_VIDEO_ES_H264 },
-		{ MultiChar_Constant("hvcC"), GST_FORMAT_VIDEO_ES_HEVC },
-		{ MultiChar_Constant("esds"), GST_FORMAT_AUDIO_ES_AAC_RAW },
-		{ MultiChar_Constant("dac3"), GST_FORMAT_AUDIO_ES_AC3 },
-		{ MultiChar_Constant("dec3"), GST_FORMAT_AUDIO_ES_EC3 },
-		{ MultiChar_Constant("dac4"), GST_FORMAT_AUDIO_ES_AC4},
-		{ MultiChar_Constant("xvid"), GST_FORMAT_UNKNOWN } // Unknown FourCC
+	std::vector< std::pair<uint32_t, Codec> > testCases = {
+		{ FourCC("avcC"), Codec::VideoH264 },
+		{ FourCC("hvcC"), Codec::VideoHevc },
+		{ FourCC("esds"), Codec::AudioAacRaw },
+		{ FourCC("dac3"), Codec::AudioAc3 },
+		{ FourCC("dec3"), Codec::AudioEc3 },
+		{ FourCC("dac4"), Codec::AudioAc4},
+		{ FourCC("xvid"), Codec::Unknown } // Unknown FourCC
 	};
 
 	for (const auto& testCase : testCases)
 	{
-		GstStreamOutputFormat format = GetGstStreamOutputFormatFromFourCC(testCase.first);
+		Codec format = CodecFromFourCC(testCase.first);
 		EXPECT_EQ(format, testCase.second) << "Failed for FourCC: " << FourCCToString(testCase.first);
 	}
 }
 
 TEST_F(FourCCMappingTest, TestCipherTypeMappings)
 {
-	std::vector< std::pair<uint32_t, CipherType> > testCases = {
-		{ MultiChar_Constant("cenc"), CIPHER_TYPE_CENC },
-		{ MultiChar_Constant("cbcs"), CIPHER_TYPE_CBCS },
-		{ MultiChar_Constant("abcd"), CIPHER_TYPE_NONE } // Unknown FourCC
+	std::vector< std::pair<uint32_t, Cipher> > testCases = {
+		{ FourCC("cenc"), Cipher::Cenc },
+		{ FourCC("cbcs"), Cipher::Cbcs },
+		{ FourCC("abcd"), Cipher::None } // Unknown FourCC
 	};
 
 	for (const auto& testCase : testCases)
 	{
-		CipherType cipher = GetCipherTypeFromFourCC(testCase.first);
+		Cipher cipher = CipherFromFourCC(testCase.first);
 		EXPECT_EQ(cipher, testCase.second) << "Failed for FourCC: " << FourCCToString(testCase.first);
 	}
 }

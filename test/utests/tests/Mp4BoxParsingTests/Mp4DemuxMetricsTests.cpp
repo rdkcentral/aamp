@@ -24,6 +24,8 @@
 #include <gtest/gtest.h>
 #include "MP4Demux.h"
 
+using namespace mp4demux;
+
 /**
  * @class Mp4DemuxMetricsTests
  * @brief L1 unit test fixture for Mp4Demux metrics and logging.

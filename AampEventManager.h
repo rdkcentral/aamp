@@ -34,17 +34,8 @@
 #include <signal.h>
 #include <mutex>
 #include <queue>
+#include <vector>
 #include <glib.h>
-
-
-/**
- * @struct ListenerData
- * @brief  Structure of the event listener list
- */
-struct ListenerData {
-	std::shared_ptr<EventListener> eventListener;   /**< Event listener */
-	ListenerData* pNext;            /**< Next listener */
-};
 
 /**
  * @class AampEventManager
@@ -58,11 +49,10 @@ private:
 
 	bool mIsFakeTune;			 		  /**< Flag indicating if fake tune enabled or not  */
 	bool mAsyncTuneEnabled;			   		  /**< Flag indicating if Async tune enabled or not  */
-	AAMPPlayerState mPlayerState;	    		  	  /**< Player state flag , updated only at start and Release */
 	std::mutex mMutexVar ;        			  /**< Mutex variable to handle pending and dispatch operation */
 	int mEventPriority;		    			  /**< Async Event task Priority  */
 	// Separate registration for each event
-	ListenerData* mEventListeners[AAMP_MAX_NUM_EVENTS];	  /**< Event listener registration */
+	std::vector<std::shared_ptr<EventListener>> mEventListeners[AAMP_MAX_NUM_EVENTS];	  /**< Event listener registration, in registration order */
 	int mEventStats[AAMP_MAX_NUM_EVENTS];			  /**< Event stats */
 	/**
 	 * @struct AsyncEventEntry
@@ -158,12 +148,6 @@ public:
 	 */
 	void SetAsyncTuneState(bool isAsyncTuneSetting);
 	/**
-	 * @fn SetPlayerState
-	 * @param state - Aamp Player state
-	 * @return void
-	 */
-	void SetPlayerState(AAMPPlayerState state);
-	/**
 	 * @fn SetEventProfilingConfig
 	 * @brief Configure runtime event round-trip time profiling.
 	 *        For async events the measured time is queue dwell time + sync delivery time.
@@ -182,32 +166,39 @@ public:
 	 */
 	void SendEvent(const AAMPEventPtr &eventData, AAMPEventMode eventMode=AAMP_EVENT_DEFAULT_MODE);
 	/**
-	 * @fn AddListenerForAllEvents
-	 * @param eventListener - listener for events
-	 * @return void
-	 */
-	void AddListenerForAllEvents(EventListener* eventListener);
-	/**
-	 * @fn RemoveListenerForAllEvents
-	 * @param eventListener - listener for events
-	 * @return void
-	 */
-	void RemoveListenerForAllEvents(EventListener* eventListener);
-	/**
 	 * @fn AddEventListener
-	 * @param eventType - Aamp Event type
+	 * @param eventType - Aamp Event type (AAMP_EVENT_ALL_EVENTS for all events)
 	 * @param eventListener - shared pointer to listener for events
 	 * @return void
 	 */
-	void AddEventListener(AAMPEventType eventType, std::shared_ptr<EventListener>& eventListener);
+	void AddEventListener(AAMPEventType eventType, const std::shared_ptr<EventListener>& eventListener);
+	/**
+	 * @fn AddEventListener
+	 * @brief Register a listener whose lifetime is managed by the caller
+	 * @param eventType - Aamp Event type (AAMP_EVENT_ALL_EVENTS for all events)
+	 * @param eventListener - listener for events, not owned
+	 * @return void
+	 */
+	void AddEventListener(AAMPEventType eventType, EventListener* eventListener);
 
 	/**
 	 * @fn RemoveEventListener
-	 * @param eventType - Aamp Event type
+	 * @brief Remove the most recent registration of eventListener for eventType
+	 * @param eventType - Aamp Event type (AAMP_EVENT_ALL_EVENTS for all events)
 	 * @param eventListener - listener for events
 	 * @return void
 	 */
-	void RemoveEventListener(AAMPEventType eventType, std::shared_ptr<EventListener>& eventListener);
+	void RemoveEventListener(AAMPEventType eventType, EventListener* eventListener);
+	/**
+	 * @fn RemoveEventListener
+	 * @param eventType - Aamp Event type (AAMP_EVENT_ALL_EVENTS for all events)
+	 * @param eventListener - listener for events
+	 * @return void
+	 */
+	void RemoveEventListener(AAMPEventType eventType, const std::shared_ptr<EventListener>& eventListener)
+	{
+		RemoveEventListener(eventType, eventListener.get());
+	}
 
 	/**
 	 * @fn IsEventListenerAvailable - Check if any listeners present for this event

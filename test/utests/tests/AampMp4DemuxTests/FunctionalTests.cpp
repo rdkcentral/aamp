@@ -118,8 +118,8 @@ TEST_F(AampMp4DemuxerTests, SendSegmentWithSamples)
 
 	EXPECT_CALL(*g_mockMp4Demux, GetSamples())
 		.WillOnce([]() {
-			std::vector<AampMediaSample> mockSamples;
-			AampMediaSample sample1, sample2;
+			std::vector<mp4demux::Sample> mockSamples;
+			mp4demux::Sample sample1, sample2;
 
 			// Set only the timing information, not the buffer data
 			sample1.mPts = 1000;
@@ -194,8 +194,8 @@ TEST_F(AampMp4DemuxerTests, SendSegmentDifferentMediaTypes)
 	EXPECT_CALL(*g_mockMp4Demux, Parse(_)).WillOnce(Return(true));
 	EXPECT_CALL(*g_mockMp4Demux, GetSamples())
 		.WillOnce([]() {
-			std::vector<AampMediaSample> samples;
-			AampMediaSample sample;
+			std::vector<mp4demux::Sample> samples;
+			mp4demux::Sample sample;
 			const char* audioSample = "audio_sample";
 			auto seg = std::make_shared<std::vector<uint8_t>>(audioSample, audioSample + strlen(audioSample));
 			sample.mData     = std::shared_ptr<const uint8_t>(seg, seg->data());
@@ -224,12 +224,12 @@ TEST_F(AampMp4DemuxerTests, SendInitSegmentWithValidCodecInfo)
 	EXPECT_CALL(*g_mockMp4Demux, Parse(_)).WillOnce(Return(true));
 	EXPECT_CALL(*g_mockMp4Demux, GetSamples())
 		.WillOnce([]() {
-			return std::vector<AampMediaSample>(); // No samples
+			return std::vector<mp4demux::Sample>(); // No samples
 		});
 	EXPECT_CALL(*g_mockMp4Demux, GetCodecInfo())
 		.WillOnce([]() {
-			MediaCodecInfo codecInfo;
-			codecInfo.mCodecFormat = GST_FORMAT_VIDEO_ES_H264;
+			mp4demux::CodecInfo codecInfo;
+			codecInfo.mCodecFormat = mp4demux::Codec::VideoH264;
 			codecInfo.mNaluLengthPrefixed = true; // avcC: length-prefixed AVCC
 			return codecInfo;
 		}); // Return codec info
@@ -263,12 +263,12 @@ TEST_F(AampMp4DemuxerTests, SendInitSegmentWithInvalidCodecInfo)
 	EXPECT_CALL(*g_mockMp4Demux, Parse(_)).WillOnce(Return(true));
 	EXPECT_CALL(*g_mockMp4Demux, GetSamples())
 		.WillOnce([]() {
-			return std::vector<AampMediaSample>(); // No samples
+			return std::vector<mp4demux::Sample>(); // No samples
 		});
 	EXPECT_CALL(*g_mockMp4Demux, GetCodecInfo())
 		.WillOnce([]() {
-			MediaCodecInfo codecInfo;
-			codecInfo.mCodecFormat = GST_FORMAT_INVALID;
+			mp4demux::CodecInfo codecInfo;
+			codecInfo.mCodecFormat = mp4demux::Codec::Invalid;
 			codecInfo.mIsEncrypted = false;
 			return codecInfo;
 		}); // Return explicit invalid codec info
@@ -342,8 +342,8 @@ TEST_F(AampMp4DemuxerTests, SendSegmentWithPtsRestampEnabled)
 	//		.WillOnce(Return(90000));
 	EXPECT_CALL(*g_mockMp4Demux, GetSamples())
 		.WillOnce([]() {
-			std::vector<AampMediaSample> mockSamples;
-			AampMediaSample sample;
+			std::vector<mp4demux::Sample> mockSamples;
+			mp4demux::Sample sample;
 			sample.mPts = 10.0;
 			sample.mDts = 9.5;
 			mockSamples.push_back(std::move(sample));
@@ -389,11 +389,11 @@ TEST_F(AampMp4DemuxerTests, TrickplayPtsRestamp_InitFragmentStateReset)
 
 	EXPECT_CALL(*g_mockMp4Demux, Parse(_)).WillOnce(Return(true));
 	EXPECT_CALL(*g_mockMp4Demux, GetSamples())
-		.WillOnce([]() { return std::vector<AampMediaSample>(); });
+		.WillOnce([]() { return std::vector<mp4demux::Sample>(); });
 	EXPECT_CALL(*g_mockMp4Demux, GetCodecInfo())
 		.WillOnce([]() {
-			MediaCodecInfo codecInfo;
-			codecInfo.mCodecFormat = GST_FORMAT_VIDEO_ES_H264;
+			mp4demux::CodecInfo codecInfo;
+			codecInfo.mCodecFormat = mp4demux::Codec::VideoH264;
 			return codecInfo;
 		});
 	EXPECT_CALL(*g_mockPrivateInstanceAAMP, SetStreamCaps(eMEDIATYPE_VIDEO, _)).Times(1);
@@ -412,8 +412,8 @@ TEST_F(AampMp4DemuxerTests, TrickplayPtsRestamp_InitFragmentStateReset)
 	EXPECT_CALL(*g_mockMp4Demux, Parse(_)).WillOnce(Return(true));
 	EXPECT_CALL(*g_mockMp4Demux, GetSamples())
 		.WillOnce([]() {
-			std::vector<AampMediaSample> samples;
-			AampMediaSample sample;
+			std::vector<mp4demux::Sample> samples;
+			mp4demux::Sample sample;
 			sample.mPts = 5000.0; // arbitrary large original PTS
 			sample.mDts = 5000.0;
 			sample.mDuration = 200.0;
@@ -459,12 +459,12 @@ TEST_F(AampMp4DemuxerTests, TrickplayPtsRestamp_FirstMediaFragment)
 	EXPECT_CALL(*g_mockMp4Demux, Parse(_)).WillOnce(Return(true));
 	EXPECT_CALL(*g_mockMp4Demux, GetSamples())
 		.WillOnce([]() {
-			return std::vector<AampMediaSample>();
+			return std::vector<mp4demux::Sample>();
 		});
 	EXPECT_CALL(*g_mockMp4Demux, GetCodecInfo())
 		.WillOnce([]() {
-			MediaCodecInfo codecInfo;
-			codecInfo.mCodecFormat = GST_FORMAT_VIDEO_ES_H264;
+			mp4demux::CodecInfo codecInfo;
+			codecInfo.mCodecFormat = mp4demux::Codec::VideoH264;
 			return codecInfo;
 		});
 	EXPECT_CALL(*g_mockPrivateInstanceAAMP, SetStreamCaps(eMEDIATYPE_VIDEO, _));
@@ -481,8 +481,8 @@ TEST_F(AampMp4DemuxerTests, TrickplayPtsRestamp_FirstMediaFragment)
 	EXPECT_CALL(*g_mockMp4Demux, Parse(_)).WillOnce(Return(true));
 	EXPECT_CALL(*g_mockMp4Demux, GetSamples())
 		.WillOnce([]() {
-			std::vector<AampMediaSample> samples;
-			AampMediaSample sample;
+			std::vector<mp4demux::Sample> samples;
+			mp4demux::Sample sample;
 			sample.mPts = 1000.0;
 			sample.mDts = 1000.0;
 			sample.mDuration = 100.0;
@@ -530,12 +530,12 @@ TEST_F(AampMp4DemuxerTests, TrickplayPtsRestamp_RewindModeMultipleFragments)
 	EXPECT_CALL(*g_mockMp4Demux, Parse(_)).WillOnce(Return(true));
 	EXPECT_CALL(*g_mockMp4Demux, GetSamples())
 		.WillOnce([]() {
-			return std::vector<AampMediaSample>();
+			return std::vector<mp4demux::Sample>();
 		});
 	EXPECT_CALL(*g_mockMp4Demux, GetCodecInfo())
 		.WillOnce([]() {
-			MediaCodecInfo codecInfo;
-			codecInfo.mCodecFormat = GST_FORMAT_VIDEO_ES_H264;
+			mp4demux::CodecInfo codecInfo;
+			codecInfo.mCodecFormat = mp4demux::Codec::VideoH264;
 			return codecInfo;
 		});
 	EXPECT_CALL(*g_mockPrivateInstanceAAMP, SetStreamCaps(_, _));
@@ -561,8 +561,8 @@ TEST_F(AampMp4DemuxerTests, TrickplayPtsRestamp_RewindModeMultipleFragments)
 		EXPECT_CALL(*g_mockMp4Demux, Parse(_)).WillOnce(Return(true));
 		EXPECT_CALL(*g_mockMp4Demux, GetSamples())
 			.WillOnce([originalPts, kFragmentDuration]() {
-				std::vector<AampMediaSample> samples;
-				AampMediaSample sample;
+				std::vector<mp4demux::Sample> samples;
+				mp4demux::Sample sample;
 				sample.mPts = originalPts;
 				sample.mDts = originalPts;
 				sample.mDuration = kFragmentDuration;
@@ -619,8 +619,8 @@ TEST_F(AampMp4DemuxerTests, TrickplayPtsRestamp_NormalToTrickplayTransition)
 	EXPECT_CALL(*g_mockMp4Demux, Parse(_)).WillOnce(Return(true));
 	EXPECT_CALL(*g_mockMp4Demux, GetSamples())
 		.WillOnce([]() {
-			std::vector<AampMediaSample> samples;
-			AampMediaSample sample;
+			std::vector<mp4demux::Sample> samples;
+			mp4demux::Sample sample;
 			sample.mPts = 1000.0;
 			sample.mDts = 1000.0;
 			sample.mDuration = 100.0;
@@ -649,12 +649,12 @@ TEST_F(AampMp4DemuxerTests, TrickplayPtsRestamp_NormalToTrickplayTransition)
 	EXPECT_CALL(*g_mockMp4Demux, Parse(_)).WillOnce(Return(true));
 	EXPECT_CALL(*g_mockMp4Demux, GetSamples())
 		.WillOnce([]() {
-			return std::vector<AampMediaSample>();
+			return std::vector<mp4demux::Sample>();
 		});
 	EXPECT_CALL(*g_mockMp4Demux, GetCodecInfo())
 		.WillOnce([]() {
-			MediaCodecInfo codecInfo;
-			codecInfo.mCodecFormat = GST_FORMAT_VIDEO_ES_H264;
+			mp4demux::CodecInfo codecInfo;
+			codecInfo.mCodecFormat = mp4demux::Codec::VideoH264;
 			return codecInfo;
 		});
 	EXPECT_CALL(*g_mockPrivateInstanceAAMP, SetStreamCaps(_, _));
@@ -667,8 +667,8 @@ TEST_F(AampMp4DemuxerTests, TrickplayPtsRestamp_NormalToTrickplayTransition)
 	EXPECT_CALL(*g_mockMp4Demux, Parse(_)).WillOnce(Return(true));
 	EXPECT_CALL(*g_mockMp4Demux, GetSamples())
 		.WillOnce([]() {
-			std::vector<AampMediaSample> samples;
-			AampMediaSample sample;
+			std::vector<mp4demux::Sample> samples;
+			mp4demux::Sample sample;
 			sample.mPts = 3000.0;
 			sample.mDts = 3000.0;
 			sample.mDuration = 100.0;
@@ -695,8 +695,8 @@ TEST_F(AampMp4DemuxerTests, TrickplayPtsRestamp_NormalToTrickplayTransition)
 	EXPECT_CALL(*g_mockMp4Demux, Parse(_)).WillOnce(Return(true));
 	EXPECT_CALL(*g_mockMp4Demux, GetSamples())
 		.WillOnce([]() {
-			std::vector<AampMediaSample> samples;
-			AampMediaSample sample;
+			std::vector<mp4demux::Sample> samples;
+			mp4demux::Sample sample;
 			sample.mPts = 5000.0;
 			sample.mDts = 5000.0;
 			sample.mDuration = 100.0;
@@ -735,12 +735,12 @@ TEST_F(AampMp4DemuxerTests, TrickplayPtsRestamp_NoDuplicateInitAtSameRate)
 	EXPECT_CALL(*g_mockMp4Demux, Parse(_)).WillOnce(Return(true));
 	EXPECT_CALL(*g_mockMp4Demux, GetSamples())
 		.WillOnce([]() {
-			return std::vector<AampMediaSample>();
+			return std::vector<mp4demux::Sample>();
 		});
 	EXPECT_CALL(*g_mockMp4Demux, GetCodecInfo())
 		.WillOnce([]() {
-			MediaCodecInfo codecInfo;
-			codecInfo.mCodecFormat = GST_FORMAT_VIDEO_ES_H264;
+			mp4demux::CodecInfo codecInfo;
+			codecInfo.mCodecFormat = mp4demux::Codec::VideoH264;
 			return codecInfo;
 		});
 	EXPECT_CALL(*g_mockPrivateInstanceAAMP, SetStreamCaps(_, _));
@@ -755,8 +755,8 @@ TEST_F(AampMp4DemuxerTests, TrickplayPtsRestamp_NoDuplicateInitAtSameRate)
 	EXPECT_CALL(*g_mockMp4Demux, Parse(_)).WillOnce(Return(true));
 	EXPECT_CALL(*g_mockMp4Demux, GetSamples())
 		.WillOnce([]() {
-			std::vector<AampMediaSample> samples;
-			AampMediaSample sample;
+			std::vector<mp4demux::Sample> samples;
+			mp4demux::Sample sample;
 			sample.mPts = 1000.0;
 			sample.mDts = 1000.0;
 			sample.mDuration = 100.0;
@@ -780,12 +780,12 @@ TEST_F(AampMp4DemuxerTests, TrickplayPtsRestamp_NoDuplicateInitAtSameRate)
 	EXPECT_CALL(*g_mockMp4Demux, Parse(_)).WillOnce(Return(true));
 	EXPECT_CALL(*g_mockMp4Demux, GetSamples())
 		.WillOnce([]() {
-			return std::vector<AampMediaSample>();
+			return std::vector<mp4demux::Sample>();
 		});
 	EXPECT_CALL(*g_mockMp4Demux, GetCodecInfo())
 		.WillOnce([]() {
-			MediaCodecInfo codecInfo;
-			codecInfo.mCodecFormat = GST_FORMAT_VIDEO_ES_H264;
+			mp4demux::CodecInfo codecInfo;
+			codecInfo.mCodecFormat = mp4demux::Codec::VideoH264;
 			return codecInfo;
 		});
 	EXPECT_CALL(*g_mockPrivateInstanceAAMP, SetStreamCaps(_, _));
@@ -800,8 +800,8 @@ TEST_F(AampMp4DemuxerTests, TrickplayPtsRestamp_NoDuplicateInitAtSameRate)
 	EXPECT_CALL(*g_mockMp4Demux, Parse(_)).WillOnce(Return(true));
 	EXPECT_CALL(*g_mockMp4Demux, GetSamples())
 		.WillOnce([]() {
-			std::vector<AampMediaSample> samples;
-			AampMediaSample sample;
+			std::vector<mp4demux::Sample> samples;
+			mp4demux::Sample sample;
 			sample.mPts = 3000.0; // 2 seconds later
 			sample.mDts = 3000.0;
 			sample.mDuration = 100.0;
@@ -868,11 +868,11 @@ TEST_F(AampMp4DemuxerTests, TrickplayPtsRestamp_DashLive_ContentToAdContinuity)
 	std::vector<uint8_t> initBuffer(initData, initData + strlen(initData));
 	EXPECT_CALL(*g_mockMp4Demux, Parse(_)).WillOnce(Return(true));
 	EXPECT_CALL(*g_mockMp4Demux, GetSamples())
-		.WillOnce([]() { return std::vector<AampMediaSample>(); });
+		.WillOnce([]() { return std::vector<mp4demux::Sample>(); });
 	EXPECT_CALL(*g_mockMp4Demux, GetCodecInfo())
 		.WillOnce([]() {
-			MediaCodecInfo codecInfo;
-			codecInfo.mCodecFormat = GST_FORMAT_VIDEO_ES_H264;
+			mp4demux::CodecInfo codecInfo;
+			codecInfo.mCodecFormat = mp4demux::Codec::VideoH264;
 			return codecInfo;
 		});
 	EXPECT_CALL(*g_mockPrivateInstanceAAMP, SetStreamCaps(eMEDIATYPE_VIDEO, _)).Times(1);
@@ -891,8 +891,8 @@ TEST_F(AampMp4DemuxerTests, TrickplayPtsRestamp_DashLive_ContentToAdContinuity)
 		EXPECT_CALL(*g_mockMp4Demux, Parse(_)).WillOnce(Return(true));
 		EXPECT_CALL(*g_mockMp4Demux, GetSamples())
 			.WillOnce([samplePts]() {
-				std::vector<AampMediaSample> samples;
-				AampMediaSample s;
+				std::vector<mp4demux::Sample> samples;
+				mp4demux::Sample s;
 				s.mPts = samplePts;
 				s.mDts = samplePts;
 				s.mDuration = kStep;
