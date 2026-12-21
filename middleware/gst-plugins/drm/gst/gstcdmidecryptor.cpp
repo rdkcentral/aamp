@@ -24,6 +24,9 @@
 #include <open_cdm_adapter.h>
 #include <dlfcn.h>
 #include <stdio.h>
+#include <memory>
+#include <string>
+#include <vector>
 #include "DrmConstants.h"
 #include "SocInterface.h"
 
@@ -232,6 +235,7 @@ static void gst_cdmidecryptor_init(
 	cdmidecryptor->mediaType = eGST_MEDIATYPE_MANIFEST;
 	cdmidecryptor->firstsegprocessed = false;
 	cdmidecryptor->selectedProtection = NULL;
+	cdmidecryptor->sessionPending = FALSE;
 	cdmidecryptor->decryptFailCount = 0;
 	cdmidecryptor->hdcpOpProtectionFailCount = 0;
 	cdmidecryptor->notifyDecryptError = true;
@@ -518,6 +522,14 @@ static GstFlowReturn gst_cdmidecryptor_transform_ip(
 	g_mutex_lock(&cdmidecryptor->mutex);
 	mutexLocked = TRUE;
 
+	/* The DRM session is created on a separate thread from the PROTECTION event handler, so that the
+	 * CAPS event can reach the sink without waiting for the license. Wait here, before the first sample
+	 * is processed, for that task to finish. A state change to READY clears canWait and wakes us. */
+	while (cdmidecryptor->sessionPending && cdmidecryptor->canWait)
+	{
+		g_cond_wait(&cdmidecryptor->condition, &cdmidecryptor->mutex);
+	}
+
 	if (cdmidecryptor->sinkCaps == NULL && cdmidecryptor->streamReceived) {
 		// Caps negotiation hasn't completed yet - wait briefly
 		gint64 end_time = g_get_monotonic_time() + 500 * G_TIME_SPAN_MILLISECOND;
@@ -781,6 +793,88 @@ static GstFlowReturn gst_cdmidecryptor_transform_ip(
 }
 #endif // USE_OPENCDM_ADAPTER
 
+/**
+ * @brief Arguments for the DRM session creation task started from the PROTECTION event handler
+ */
+struct CdmiSessionTask
+{
+	GstCDMIDecryptor *decryptor;           /**< element, a reference is held until the task completes */
+	std::string systemId;                  /**< protection system id */
+	std::vector<unsigned char> initData;   /**< copy of the init data (PSSH) */
+};
+
+/**
+ * @brief Create the DRM session and publish the result to the decryptor.
+ *
+ * Runs off the streaming thread so that the CAPS event is not held up while the license is acquired.
+ * Consumes the task and the element reference taken by the caller.
+ */
+static gpointer gst_cdmidecryptor_session_task(gpointer data)
+{
+	std::unique_ptr<CdmiSessionTask> task(static_cast<CdmiSessionTask *>(data));
+	GstCDMIDecryptor *cdmidecryptor = task->decryptor;
+	DrmSessionManager *sessionManager = cdmidecryptor->sessionManager;
+
+	std::shared_ptr<void> e = sessionManager->DrmMetaDataCb();
+	int err = -1;
+	int responseCode = -1;
+	DrmSession *drmSession = sessionManager->createDrmSession(responseCode, err,
+			task->systemId.c_str(), eMEDIAFORMAT_DASH,
+			task->initData.data(), (uint16_t)task->initData.size(),
+			(int)cdmidecryptor->mediaType, cdmidecryptor->player, e.get(), nullptr, false);
+	if (err != -1)
+	{
+		sessionManager->setfailureCb(e.get(), err);
+	}
+
+	g_mutex_lock(&cdmidecryptor->mutex);
+	cdmidecryptor->drmSession = drmSession;
+	if (NULL == drmSession)
+	{
+		/* Need to reset canWait to skip conditional wait in gst_cdmidecryptor_transform_ip to avoid deadlock
+		 * scenario on drm session failure. 'streamReceived' is intentionally left unchanged.
+		 */
+		cdmidecryptor->canWait = false;
+		/* session manager fails to create session when state is inactive. Skip sending error event
+		 * in this scenario. Later player will change it to active after processing SetLanguage(), or for the next Tune.
+		 */
+		if (SessionMgrState::eSESSIONMGR_ACTIVE == sessionManager->getSessionMgrState())
+		{
+			sessionManager->laprofileErrorCb(e.get());
+			GST_ERROR_OBJECT(cdmidecryptor, "Failed to create DRM Session\n");
+		}
+	}
+	else
+	{
+		cdmidecryptor->streamReceived = TRUE;
+		sessionManager->laprofileEndCb(cdmidecryptor->mediaType);
+		if (!cdmidecryptor->firstsegprocessed)
+		{
+			/** profilebegin -0, profileEnd -1 , profileError -2 */
+			if (sessionManager->profileDecryptProfileCb)
+			{
+				sessionManager->profileDecryptProfileCb(((int)cdmidecryptor->mediaType), 0, 0);
+			}
+		}
+	}
+	cdmidecryptor->sessionPending = FALSE;
+	g_cond_broadcast(&cdmidecryptor->condition);
+	g_mutex_unlock(&cdmidecryptor->mutex);
+
+	g_object_unref(cdmidecryptor);
+	return NULL;
+}
+
+/**
+ * @brief Wait for a running DRM session creation task to finish. Caller must hold the decryptor mutex.
+ */
+static void gst_cdmidecryptor_wait_session_task_locked(GstCDMIDecryptor *cdmidecryptor)
+{
+	while (cdmidecryptor->sessionPending)
+	{
+		g_cond_wait(&cdmidecryptor->condition, &cdmidecryptor->mutex);
+	}
+}
 
 /* sink event handlers */
 static gboolean gst_cdmidecryptor_sink_event(GstBaseTransform * trans,
@@ -923,69 +1017,40 @@ static gboolean gst_cdmidecryptor_sink_event(GstBaseTransform * trans,
 		}
 
 		cdmidecryptor->sessionManager->laprofileBeginCb(cdmidecryptor->mediaType);
-		g_mutex_lock(&cdmidecryptor->mutex);
-		GST_DEBUG_OBJECT(cdmidecryptor, "\n acquired lock for mutex\n");
-		std::shared_ptr<void> e = cdmidecryptor->sessionManager->DrmMetaDataCb();
-                int err = -1;
-		int responseCode =-1;
-		if (cdmidecryptor->sessionManager->m_drmConfigParam->mIsWVKIDWorkaround){
-			cdmidecryptor->drmSession =	cdmidecryptor->sessionManager->createDrmSession(responseCode, err,
-						reinterpret_cast<const char *>(systemId), eMEDIAFORMAT_DASH,
-						outData, outDataLen, (int)cdmidecryptor->mediaType, cdmidecryptor->player, e.get(), nullptr, false);
-		}else{
-			cdmidecryptor->drmSession =
-				cdmidecryptor->sessionManager->createDrmSession(responseCode, err,
-						reinterpret_cast<const char *>(systemId), eMEDIAFORMAT_DASH,
-						reinterpret_cast<const unsigned char *>(mapInfo.data),
-						mapInfo.size, (int)cdmidecryptor->mediaType, cdmidecryptor->player, e.get(), nullptr, false);
-		}
-		if(err != -1)
-                {
-                       cdmidecryptor->sessionManager->setfailureCb(e.get(),err);
-                }
-		if (NULL == cdmidecryptor->drmSession)
+		/* Create the DRM session (which includes the license acquisition) on a separate thread instead of
+		 * blocking the streaming thread. Blocking here would hold back the CAPS event that follows this
+		 * event, and so delay attaching the source to the sink until the license is available. Samples
+		 * wait for the session in transform_ip. */
 		{
-/* For  Avoided setting 'streamReceived' as FALSE if createDrmSession() failed after a successful case.
- * Set to FALSE is already handled on gst_cdmidecryptor_init() as part of initialization.
- */
-#if 0
-			cdmidecryptor->streamReceived = FALSE;
-#endif /* 0 */
+			CdmiSessionTask *task = new CdmiSessionTask();
+			task->decryptor = cdmidecryptor;
+			task->systemId = systemId;
+			const unsigned char *initDataSrc = outData ? outData : reinterpret_cast<const unsigned char *>(mapInfo.data);
+			size_t initDataSrcLen = outData ? outDataLen : mapInfo.size;
+			task->initData.assign(initDataSrc, initDataSrc + initDataSrcLen);
 
-			/* Need to reset canWait to skip conditional wait in "gst_cdmidecryptor_transform_ip to avoid deadlock
-			 *		scenario on drm session failure
-			 */
-			cdmidecryptor->canWait = false;
-		/* session manager fails to create session when state is inactive. Skip sending error event
-		 * in this scenario. Later player will change it to active after processing SetLanguage(), or for the next Tune.
-		 */
-		if(SessionMgrState::eSESSIONMGR_ACTIVE == cdmidecryptor->sessionManager->getSessionMgrState())
-		{
-			cdmidecryptor->sessionManager->laprofileErrorCb(e.get());
-			GST_ERROR_OBJECT(cdmidecryptor,"Failed to create DRM Session\n");
-		}
-			result = TRUE;
-		}
-	else
-		{
-			cdmidecryptor->streamReceived = TRUE;
-			cdmidecryptor->sessionManager->laprofileEndCb(cdmidecryptor->mediaType);
-			if (!cdmidecryptor->firstsegprocessed)
+			/* Serialise with any task still running for a previous protection event */
+			g_mutex_lock(&cdmidecryptor->mutex);
+			gst_cdmidecryptor_wait_session_task_locked(cdmidecryptor);
+			cdmidecryptor->sessionPending = TRUE;
+			g_mutex_unlock(&cdmidecryptor->mutex);
+
+			g_object_ref(cdmidecryptor);
+			GError *threadError = NULL;
+			GThread *thread = g_thread_try_new("cdmiDrmSession", gst_cdmidecryptor_session_task, task, &threadError);
+			if (thread)
 			{
-
-
-				/** profilebegin -0, profileEnd -1 , profileError -2 */
-				if(cdmidecryptor->sessionManager->profileDecryptProfileCb)
-				{
-				     cdmidecryptor->sessionManager->profileDecryptProfileCb(((int)cdmidecryptor->mediaType), 0, 0);
-				}
+				g_thread_unref(thread);
 			}
-
+			else
+			{
+				GST_WARNING_OBJECT(cdmidecryptor, "Unable to start DRM session thread (%s), creating session inline",
+						threadError ? threadError->message : "unknown");
+				g_clear_error(&threadError);
+				gst_cdmidecryptor_session_task(task);
+			}
 			result = TRUE;
 		}
-		g_cond_signal(&cdmidecryptor->condition);
-		g_mutex_unlock(&cdmidecryptor->mutex);
-		GST_DEBUG_OBJECT(cdmidecryptor, "\n releasing ...................... mutex\n");
 
 		gst_object_unref(sinkpad);
 		gst_buffer_unmap(initdatabuffer, &mapInfo);
@@ -1031,6 +1096,8 @@ static GstStateChangeReturn gst_cdmidecryptor_changestate(
 		g_mutex_lock(&cdmidecryptor->mutex);
 		cdmidecryptor->canWait = false;
 		g_cond_signal(&cdmidecryptor->condition);
+		/* Let a running DRM session task finish before the element is reused or torn down */
+		gst_cdmidecryptor_wait_session_task_locked(cdmidecryptor);
 		g_mutex_unlock(&cdmidecryptor->mutex);
 		break;
 	case GST_STATE_CHANGE_NULL_TO_READY:
@@ -1040,6 +1107,9 @@ static GstStateChangeReturn gst_cdmidecryptor_changestate(
 		break;
 	case GST_STATE_CHANGE_READY_TO_NULL:
 		GST_DEBUG_OBJECT(cdmidecryptor, "READY->NULL");
+		g_mutex_lock(&cdmidecryptor->mutex);
+		gst_cdmidecryptor_wait_session_task_locked(cdmidecryptor);
+		g_mutex_unlock(&cdmidecryptor->mutex);
 		if (cdmidecryptor->svpCtx) {
 			socInterface->SvpFreeContext(cdmidecryptor->svpCtx);
 			cdmidecryptor->svpCtx = NULL;	

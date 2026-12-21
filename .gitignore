@@ -18,6 +18,7 @@ test/l2test/*/aamp.*
 __pycache__
 
 glib/
+patch/
 subtec-app/
 Linux/googletest/
 .libs/
