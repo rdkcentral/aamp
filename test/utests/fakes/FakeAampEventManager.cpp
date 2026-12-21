@@ -45,7 +45,7 @@ void AampEventManager::SendEvent(const AAMPEventPtr &eventData, AAMPEventMode ev
     }
 }
 
-void AampEventManager::SendEventSync(const AAMPEventPtr &eventData, long long enqueueTimeMs)
+void AampEventManager::SendEventSync(const AAMPEventPtr &eventData)
 {
 }
 
@@ -96,8 +96,4 @@ void AampEventManager::SetPlayerState(AAMPPlayerState state)
 bool AampEventManager::IsSpecificEventListenerAvailable(AAMPEventType eventType)
 {	
     return false;
-}
-
-void AampEventManager::SetEventProfilingConfig(bool enabled, int thresholdMs)
-{
 }
