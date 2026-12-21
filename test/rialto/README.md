@@ -45,8 +45,14 @@ pipeline from the `RIALTO_SIM_BACKEND` environment variable. With
 
 The `gst` backend is built in when GStreamer is available and the CMake option
 `RIALTO_SIM_GST_REFERENCE` is on (the default). Otherwise a request for `gst`
-logs a warning and uses `sim`. The rest of this document describes the `sim`
-backend.
+logs a warning and uses `sim`.
+
+When `useTCPServerSink=true` (set by the L2 framework unless `--aamp_video` is
+given), AAMP exports `RIALTO_SIM_HEADLESS=1` and the `gst` backend renders to
+`fakesink` instead of `autovideosink`/`autoaudiosink`. `RIALTO_REF_VIDEO_SINK`
+and `RIALTO_REF_AUDIO_SINK` still override either sink.
+
+The rest of this document describes the `sim` backend.
 
 ## Runtime behaviour
 

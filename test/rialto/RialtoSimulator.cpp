@@ -1471,6 +1471,23 @@ public:
 			{
 				options.rateChange = "none";
 			}
+			// Headless runs render to fakesink, as the GStreamer player uses
+			// tcpserversink. Auto sinks probe the display and audio servers
+			// (about 1 s per pipeline on CI) and render on the host.
+			const char *envHeadless = std::getenv("RIALTO_SIM_HEADLESS");
+			if (envHeadless && std::string(envHeadless) == "1")
+			{
+				const char *envVideoSink = std::getenv("RIALTO_REF_VIDEO_SINK");
+				const char *envAudioSink = std::getenv("RIALTO_REF_AUDIO_SINK");
+				if (!envVideoSink || !*envVideoSink)
+				{
+					options.videoSink = "fakesink";
+				}
+				if (!envAudioSink || !*envAudioSink)
+				{
+					options.audioSink = "fakesink";
+				}
+			}
 			return rialto_reference::createGstMediaPipeline(client, videoRequirements, options);
 		}
 #else
