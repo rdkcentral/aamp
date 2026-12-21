@@ -39,6 +39,7 @@
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -490,6 +491,19 @@ public:
 	}
 
 	/**
+	 * @brief Set the callback run when the pipeline stops asking for data.
+	 *
+	 * Rialto's counterpart of appsrc "enough-data": a sample is ready, the
+	 * pipeline has taken data since the last SEEK_DONE, and no needData
+	 * request is outstanding. Called on the injector thread without the
+	 * source lock held; may be called repeatedly.
+	 */
+	void setSinkFullCallback(std::function<void()> callback)
+	{
+		m_onSinkFull = std::move(callback);
+	}
+
+	/**
 	 * @brief Signal end-of-stream for this source.
 	 */
 	void signalEos(firebolt::rialto::IMediaPipeline *pipeline);
@@ -597,6 +611,9 @@ protected:
 
 	/// Set when addSegment(OK) succeeds; cleared by markSeekDone().
 	std::atomic<bool> m_addedSinceSeekDone{false};
+
+	/// See setSinkFullCallback().
+	std::function<void()> m_onSinkFull;
 
 private:
 	// -----------------------------------------------------------------

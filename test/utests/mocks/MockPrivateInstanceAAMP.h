@@ -132,6 +132,7 @@ public:
 	MOCK_METHOD(void, UpdateUseSinglePipeline, ());
 	MOCK_METHOD(void, ResumeTrackDownloads, (AampMediaType type));
 	MOCK_METHOD(void, StopTrackDownloads, (AampMediaType type));
+	MOCK_METHOD(void, NotifySinkBufferFull, (AampMediaType type));
 	MOCK_METHOD(bool, HandleManifestRefreshFailureOnBuffering, ());
 };
 
