@@ -24,6 +24,8 @@
 #include <assert.h>
 #include <stdlib.h>
 #include <thread>
+#include <algorithm>
+#include <chrono>
 #include "PlayerLogManager.h"
 #include "GstUtils.h"
 #include <sys/time.h>
@@ -1661,7 +1663,7 @@ bool InterfacePlayerRDK::IsUsingRialtoSink()
 /**
  *  @brief Flush cached GstBuffers and set seek position & rate
  */
-bool InterfacePlayerRDK::Flush(double position, int rate, bool shouldTearDown, bool isAppSeek)
+bool InterfacePlayerRDK::Flush(double position, int rate, bool shouldTearDown, bool isAppSeek, bool isEarlyNewTune)
 {
 	GstState aud_current;
 	GstState aud_pending;
@@ -1702,6 +1704,11 @@ bool InterfacePlayerRDK::Flush(double position, int rate, bool shouldTearDown, b
 	{
 		MW_LOG_WARN("InterfacePlayerRDK: Pipeline is NULL");
 		return false;
+	}
+	if (isEarlyNewTune && interfacePlayerPriv->gstPrivateContext->usingRialtoSink)
+	{
+		MW_LOG_MIL("InterfacePlayerRDK: Deferring Rialto early-new-tune flush to per-stream source seeks");
+		return true;
 	}
 	bool bAsyncModify = false;
 	if (!interfacePlayerPriv->gstPrivateContext->usingRialtoSink)
@@ -3636,6 +3643,8 @@ static GstState validateStateWithMsTimeout( InterfacePlayerRDK *pInterfacePlayer
 	float timeout = 100.0;
 	InterfacePlayerPriv* privatePlayer = pInterfacePlayerRDK->GetPrivatePlayer();
 	gint gstGetStateCnt = GST_ELEMENT_GET_STATE_RETRY_CNT_MAX;
+	const auto deadline = std::chrono::steady_clock::now() +
+		std::chrono::milliseconds(static_cast<long>((GST_ELEMENT_GET_STATE_RETRY_CNT_MAX + 1) * (timeout + msTimeOut)));
 
 	do
 	{
