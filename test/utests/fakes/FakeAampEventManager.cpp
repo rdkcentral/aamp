@@ -29,14 +29,6 @@ AampEventManager::~AampEventManager()
 {
 }
 
-void AampEventManager::AddListenerForAllEvents(EventListener* eventListener)
-{
-}
-
-void AampEventManager::RemoveListenerForAllEvents(EventListener* eventListener)
-{
-}
-
 void AampEventManager::SendEvent(const AAMPEventPtr &eventData, AAMPEventMode eventMode)
 {
     if (g_mockAampEventManager != nullptr)
@@ -61,11 +53,15 @@ void AampEventManager::FlushPendingEvents()
     }
 }
 
-void AampEventManager::AddEventListener(AAMPEventType eventType, std::shared_ptr<EventListener>& eventListener)
+void AampEventManager::AddEventListener(AAMPEventType eventType, const std::shared_ptr<EventListener>& eventListener)
 {
 }
 
-void AampEventManager::RemoveEventListener(AAMPEventType eventType, std::shared_ptr<EventListener>& eventListener)
+void AampEventManager::AddEventListener(AAMPEventType eventType, EventListener* eventListener)
+{
+}
+
+void AampEventManager::RemoveEventListener(AAMPEventType eventType, EventListener* eventListener)
 {
 }
 
@@ -86,10 +82,6 @@ void AampEventManager::SetFakeTuneFlag(bool isFakeTuneSetting)
 }
 
 void AampEventManager::SetAsyncTuneState(bool isAsyncTuneSetting)
-{
-}
-
-void AampEventManager::SetPlayerState(AAMPPlayerState state)
 {
 }
 

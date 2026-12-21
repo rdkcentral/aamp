@@ -2583,7 +2583,28 @@ void PrivateInstanceAAMP::MonitorProgress(bool sync, bool beginningOfStream)
 				CDAIObjectMPD *cdaiMpd = dynamic_cast<CDAIObjectMPD *>(mCdaiObject);
 				PrivateCDAIObjectMPD *cdaiPriv = cdaiMpd ? cdaiMpd->GetPrivateCDAIObjectMPD() : nullptr;
 				if (cdaiPriv && cdaiPriv->mVodManifestStitched)
+				{
 					cdaiPriv->CheckVodStitchedAdEvents(position);
+					AampTicks positionTicks(static_cast<int64_t>(position), AampTime::milli);
+					bool inVodStitchedAd = cdaiPriv->IsVodStitchedAdPosition(AampTime(positionTicks));
+					if (inVodStitchedAd != mInVodStitchedAd)
+					{
+						mInVodStitchedAd = inVodStitchedAd;
+						AAMPLOG_INFO("[CDAI-VOD] %s VOD stitched ad at pos=%.3fs",
+									mInVodStitchedAd ? "enter" : "exit", position / 1000.0);
+						// Hide or restore subtitles as the playhead enters or leaves a stitched ad.
+						// In-band CC is handled by PlayerCCManager and is not hidden for stitched ads.
+						if (!mIsInbandCC && ISCONFIGSET_PRIV(eAAMPConfig_GstSubtecEnabled))
+						{
+							std::lock_guard<std::recursive_mutex> lock(mStreamLock);
+							SetCCStatusInternal();
+						}
+					}
+				}
+				else
+				{
+					mInVodStitchedAd = false;
+				}
 			}
 
 			if(ISCONFIGSET_PRIV(eAAMPConfig_ReportVideoPTS))
@@ -6923,7 +6944,6 @@ void PrivateInstanceAAMP::TuneHelper(TuneType tuneType, bool seekWhilePaused)
  */
 void PrivateInstanceAAMP::ReloadTSB()
 {
-	mEventManager->SetPlayerState(eSTATE_IDLE);
 	mManifestUrl = mTsbSessionRequestUrl + "&reloadTSB=true";
 	// To post player configurations to fog on 1st time tune
 	long configPassCode = -1;
@@ -6984,7 +7004,6 @@ void PrivateInstanceAAMP::Tune(const char *mainManifestUrl,
 			SETCONFIGVALUE_PRIV(AAMP_TUNE_SETTING,eAAMPConfig_LicenseServerUrl,std::string(remapLicenseUrl));
 		}
 	}
-	mEventManager->SetPlayerState(eSTATE_IDLE);
 	mConfig->CustomSearch(mainManifestUrl,mPlayerId,mAppName);
 	AampLogManager::setLogLevel(eLOGLEVEL_INFO);
 	SetSessionId(std::move(sid));
@@ -7394,6 +7413,7 @@ void PrivateInstanceAAMP::Tune(const char *mainManifestUrl,
 	}
 
 	SAFE_DELETE(mCdaiObject);
+	mInVodStitchedAd = false;
 
 	{
 		std::lock_guard<std::recursive_mutex> lock(mStreamLock);
@@ -8438,7 +8458,7 @@ void PrivateInstanceAAMP::SetSubtitleMute(bool muted)
 		std::lock_guard<std::recursive_mutex> lock(mStreamLock);
 		if (mpStreamAbstractionAAMP)
 		{
-			SetSubtitleMuteInternal(video_muted.load() || muted);
+			SetSubtitleMuteInternal(SubtitlesMuted());
 		}
 		else
 		{
@@ -8459,6 +8479,21 @@ void PrivateInstanceAAMP::SetSubtitleMuteInternal(bool muted)
 	{
 		sink->SetSubtitleMute(muted);
 	}
+}
+
+/**
+ * @brief Decide whether subtitles should currently be hidden
+ */
+bool PrivateInstanceAAMP::SubtitlesMuted()
+{
+	// Subtitles are muted while a VOD stitched CDAI ad is playing, as ad periods carry no subtitles
+	const bool videoMuted = video_muted.load();
+	const bool subtitlesMuted = subtitles_muted.load();
+	const bool inVodStitchedAd = mInVodStitchedAd.load();
+	const bool muted = videoMuted || subtitlesMuted || inVodStitchedAd;
+	AAMPLOG_INFO("video_muted %d subtitles_muted %d inVodStitchedAd %d -> muted %d",
+				videoMuted, subtitlesMuted, inVodStitchedAd, muted);
+	return muted;
 }
 
 /**
@@ -9123,6 +9158,7 @@ void PrivateInstanceAAMP::Stop( bool sendStateChangeEvent )
 	}
 
 	SAFE_DELETE(mCdaiObject);
+	mInVodStitchedAd = false;
 	mPendingVodAdBreaks.clear();
 	mPendingAlternateContents.clear();
 
@@ -9903,7 +9939,7 @@ void PrivateInstanceAAMP::UpdateVideoEndProfileResolution(AampMediaType mediaTyp
 /**
  *  @brief updates download metrics to VideoStat object, this is used for VideoFragment as it takes duration for calculation purpose.
  */
-void PrivateInstanceAAMP::UpdateVideoEndMetrics(AampMediaType mediaType, BitsPerSecond bitrate, int curlOrHTTPCode, std::string& strUrl, double duration, double curlDownloadTime)
+void PrivateInstanceAAMP::UpdateVideoEndMetrics(AampMediaType mediaType, BitsPerSecond bitrate, int curlOrHTTPCode, const std::string& strUrl, double duration, double curlDownloadTime)
 {
 	UpdateVideoEndMetrics(mediaType, bitrate, curlOrHTTPCode, strUrl,duration,curlDownloadTime, false,false);
 }
@@ -10024,7 +10060,7 @@ void PrivateInstanceAAMP::CancelVodAdBreak(const std::string &breakId)
 /**
  * @brief updates download metrics to VideoStat object, this is used for VideoFragment as it takes duration for calculation purpose.
  */
-void PrivateInstanceAAMP::UpdateVideoEndMetrics(AampMediaType mediaType, BitsPerSecond bitrate, int curlOrHTTPCode, std::string& strUrl, double duration, double curlDownloadTime, bool keyChanged, bool isEncrypted, ManifestData * manifestData)
+void PrivateInstanceAAMP::UpdateVideoEndMetrics(AampMediaType mediaType, BitsPerSecond bitrate, int curlOrHTTPCode, const std::string& strUrl, double duration, double curlDownloadTime, bool keyChanged, bool isEncrypted, ManifestData * manifestData)
 {
 	int audioIndex = 1;
 	// ignore for write and aborted errors
@@ -10220,7 +10256,7 @@ void PrivateInstanceAAMP::UpdateVideoEndMetrics(double adjustedRate)
 /**
  * @brief updates download metrics to VideoStat object, this is used for VideoFragment as it takes duration for calculation purpose.
  */
-void PrivateInstanceAAMP::UpdateVideoEndMetrics(AampMediaType mediaType, BitsPerSecond bitrate, int curlOrHTTPCode, std::string& strUrl, double curlDownloadTime, ManifestData * manifestData)
+void PrivateInstanceAAMP::UpdateVideoEndMetrics(AampMediaType mediaType, BitsPerSecond bitrate, int curlOrHTTPCode, const std::string& strUrl, double curlDownloadTime, ManifestData * manifestData)
 {
 	UpdateVideoEndMetrics(mediaType, bitrate, curlOrHTTPCode, strUrl,0,curlDownloadTime, false, false, manifestData);
 }
@@ -12520,10 +12556,11 @@ void PrivateInstanceAAMP::SetTextTrack(int trackId, char *data)
 					{
 						if(mMediaFormat == eMEDIAFORMAT_DASH)
 						{
-							const char* jsonData = createJsonData(track);
+							char* jsonData = createJsonData(track);
 							if(NULL != jsonData)
 							{
 								SetPreferredTextLanguages(jsonData);
+								cJSON_free(jsonData);
 							}
 						}
 						else
@@ -12694,8 +12731,10 @@ void PrivateInstanceAAMP::SetCCStatusInternal(void)
 	if (mpStreamAbstractionAAMP)
 	{
 		// Mute subtitles if either video is muted or subtitles are muted
-		bool mute_subtitles_applied = video_muted.load() || subtitles_muted.load();
 		bool isGstSubtecEnabled = ISCONFIGSET_PRIV(eAAMPConfig_GstSubtecEnabled);
+		// In-band CC is handled by PlayerCCManager and is not hidden for stitched ads
+		bool mute_subtitles_applied = (mIsInbandCC || !isGstSubtecEnabled) ?
+										(video_muted.load() || subtitles_muted.load()) : SubtitlesMuted();
 		AAMPLOG_INFO("mIsInbandCC %d GstSubtecEnabled %d mute_subtitles_applied %d video_muted %d subtitles_muted %d",
 					  mIsInbandCC, isGstSubtecEnabled, mute_subtitles_applied, video_muted.load(), subtitles_muted.load());
 
@@ -12999,16 +13038,33 @@ void PrivateInstanceAAMP::EnableContentRestrictions()
 /**
  *  @brief Add async task to scheduler
  */
-int PrivateInstanceAAMP::ScheduleAsyncTask(IdleTask task, void *arg, std::string taskName)
+int PrivateInstanceAAMP::ScheduleAsyncTask(IdleTask task, void *arg, std::string taskName, std::shared_ptr<void> owner)
 {
 	int taskId = AAMP_TASK_ID_INVALID;
 	if (mScheduler)
 	{
-		taskId = mScheduler->ScheduleTask(AsyncTaskObj(task, arg, std::move(taskName)));
+		taskId = mScheduler->ScheduleTask(AsyncTaskObj(task, arg, std::move(taskName), AAMP_TASK_ID_INVALID, std::move(owner)));
 		if (taskId == AAMP_TASK_ID_INVALID)
 		{
 			AAMPLOG_ERR("mScheduler returned invalid ID, dropping the schedule request!");
 		}
+	}
+	else if (owner)
+	{
+		// g_idle_add carries only a raw pointer, so wrap the owner with the task
+		struct IdleOwned
+		{
+			IdleTask task;
+			void *arg;
+			std::shared_ptr<void> owner;
+		};
+		auto *idle = new IdleOwned{task, arg, std::move(owner)};
+		taskId = g_idle_add_full(G_PRIORITY_DEFAULT_IDLE, [](gpointer data) -> gboolean {
+			auto *i = static_cast<IdleOwned *>(data);
+			return i->task(i->arg) ? G_SOURCE_CONTINUE : G_SOURCE_REMOVE;
+		}, idle, [](gpointer data) {
+			delete static_cast<IdleOwned *>(data);
+		});
 	}
 	else
 	{
@@ -13643,6 +13699,13 @@ void PrivateInstanceAAMP::SetPreferredLanguages(const char *languageList, const 
 									AAMPLOG_INFO("Recreate the TSB Session Manager");
 									CreateTsbSessionManager();
 									SetLocalAAMPTsbInjection(false);
+									{
+										// Local TSB keeps the StreamAbstraction object across the retune, so its
+										// destructor does not release the curl handles; TuneHelper() will call
+										// Init(), which takes a fresh set and would otherwise leak these.
+										auto syncLock = SyncLock();
+										CurlTerm(eCURLINSTANCE_VIDEO, DEFAULT_CURL_INSTANCE_COUNT);
+									}
 									TuneHelper(eTUNETYPE_SEEKTOLIVE);
 								}
 								else
@@ -14138,6 +14201,13 @@ void PrivateInstanceAAMP::SetPreferredTextLanguages(const char *param)
 							AAMPLOG_INFO("Recreate the TSB Session Manager and Tune to Live");
 							CreateTsbSessionManager();
 							SetLocalAAMPTsbInjection(false);
+							{
+								// Local TSB keeps the StreamAbstraction object across the retune, so its
+								// destructor does not release the curl handles; TuneHelper() will call
+								// Init(), which takes a fresh set and would otherwise leak these.
+								auto syncLock = SyncLock();
+								CurlTerm(eCURLINSTANCE_VIDEO, DEFAULT_CURL_INSTANCE_COUNT);
+							}
 							TuneHelper(eTUNETYPE_SEEKTOLIVE);
 						}
 						else

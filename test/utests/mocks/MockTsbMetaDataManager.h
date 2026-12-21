@@ -36,7 +36,6 @@
 class MockAampTsbMetaDataManager : public AampTsbMetaDataManager {
 public:
 	MOCK_METHOD(void, Initialize, (), ());
-	MOCK_METHOD(void, Cleanup, (), ());
 
 	MOCK_METHOD(std::list<std::shared_ptr<AampTsbMetaData>>, GetMetaDataByType,
 		(AampTsbMetaData::Type type, const AampTime& rangeStart, const AampTime& rangeEnd), ());
@@ -46,9 +45,7 @@ public:
 	MOCK_METHOD(size_t, RemoveMetaData, (const AampTime&), ());
 	MOCK_METHOD(bool, ChangeMetaDataPosition, (const std::list<std::shared_ptr<AampTsbMetaData>>&, const AampTime&), ());
 
-	MOCK_METHOD(size_t, RemoveMetaDataIf, (std::function<bool(const std::shared_ptr<AampTsbMetaData>&)>), ());
 	MOCK_METHOD(size_t, GetSize, (), (const));
-	MOCK_METHOD(void, Dump, (), ());
 	MOCK_METHOD(bool, RegisterMetaDataType, (AampTsbMetaData::Type, bool));
 	MOCK_METHOD(bool, IsRegisteredType, (AampTsbMetaData::Type, bool&, std::list<std::shared_ptr<AampTsbMetaData>>**), (const));
 };

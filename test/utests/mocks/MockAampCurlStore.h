@@ -27,6 +27,9 @@ class MockAampCurlStore
 {
 public:
 	MOCK_METHOD(int, GetCurlResponseCode, ( CURL *handle ));
+	MOCK_METHOD(void, CurlTerm, (PrivateInstanceAAMP *aamp,
+		AampCurlInstance startIdx, unsigned int instanceCount, bool isCloseFd,
+		const std::string &remoteHost));
 };
 
 extern std::shared_ptr<MockAampCurlStore> g_mockAampCurlStore;
