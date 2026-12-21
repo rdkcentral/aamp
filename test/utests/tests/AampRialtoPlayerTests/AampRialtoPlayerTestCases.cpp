@@ -3038,7 +3038,9 @@ TEST_F(AampRialtoPlayerWithDemuxTest,
 
 	// The subsequent flush cycle that finally resolves the re-armed
 	// position must still perform the deferred ungate/play once ITS
-	// SEEK_DONE arrives.
+	// SEEK_DONE arrives. Data flowed since the stale SEEK_DONE, so this is a
+	// real flushing seek rather than a reposition.
+	m_mockSources[eMEDIATYPE_VIDEO]->simulateDataAdded();
 	EXPECT_CALL(*m_mockPipelinePtr, setPosition(_)).WillOnce(Return(true));
 	m_player->Flush(/*position=*/6.0, /*rate=*/1, /*shouldTearDown=*/false);
 
@@ -6823,6 +6825,7 @@ TEST_F(AampRialtoPlayerTest,
 
 	ON_CALL(*m_mockSources[eMEDIATYPE_VIDEO], firstPtsMs())
 		.WillByDefault(Return(0));
+	m_mockSources[eMEDIATYPE_VIDEO]->simulateDataAdded();
 	EXPECT_CALL(*m_mockPipelinePtr, setPosition(5'000'000'000LL))
 		.WillOnce(Return(true));
 	m_player->Flush(5.0, 1, false);
