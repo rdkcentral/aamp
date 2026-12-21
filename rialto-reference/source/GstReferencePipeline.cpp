@@ -1654,6 +1654,18 @@ private:
 			return;
 		}
 		gst_element_send_event(appsrc, gst_event_new_flush_start());
+		// Before GStreamer 1.24 appsrc clears its EOS flag only on a
+		// FLUSH_STOP that reaches it through its pad, not one sent to the
+		// element, so a source that had ended would end again as soon as it
+		// restarted (the server's flushing pipeline seek clears it in
+		// do_seek). Deliver one through the pad while the source is still
+		// flushing and its task is paused; the element FLUSH_STOP below then
+		// flushes downstream and restarts the task as before.
+		if (GstPad *pad = gst_element_get_static_pad(appsrc, "src"))
+		{
+			gst_pad_send_event(pad, gst_event_new_flush_stop(FALSE));
+			gst_object_unref(pad);
+		}
 		gst_element_send_event(appsrc,
 		                       gst_event_new_flush_stop(resetTime ? TRUE
 		                                                         : FALSE));
