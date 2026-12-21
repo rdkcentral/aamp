@@ -3639,6 +3639,7 @@ static GstState validateStateWithMsTimeout( InterfacePlayerRDK *pInterfacePlayer
 
 	do
 	{
+		gint64 startUs = g_get_monotonic_time();
 		if ((GST_STATE_CHANGE_SUCCESS
 			 == gst_element_get_state(privatePlayer->gstPrivateContext->pipeline, &gst_current, &gst_pending, timeout * GST_MSECOND))
 			&& (gst_current == stateToValidate))
@@ -3648,7 +3649,11 @@ static GstState validateStateWithMsTimeout( InterfacePlayerRDK *pInterfacePlayer
 						gst_current, gst_pending);
 			return gst_current;
 		}
-		g_usleep (msTimeOut * 1000); // Let pipeline safely transition to required state
+		gint64 elapsedMs = (g_get_monotonic_time() - startUs) / 1000;
+		if (elapsedMs < (gint64)msTimeOut)
+		{
+			g_usleep ((msTimeOut - elapsedMs) * 1000);
+		}
 	}
 	while ((gst_current != stateToValidate) && (gstGetStateCnt-- != 0));
 
