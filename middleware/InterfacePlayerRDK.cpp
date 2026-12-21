@@ -3648,20 +3648,21 @@ static GstState validateStateWithMsTimeout( InterfacePlayerRDK *pInterfacePlayer
 
 	do
 	{
-		gint64 startUs = g_get_monotonic_time();
-		if ((GST_STATE_CHANGE_SUCCESS
-			 == gst_element_get_state(privatePlayer->gstPrivateContext->pipeline, &gst_current, &gst_pending, timeout * GST_MSECOND))
-			&& (gst_current == stateToValidate))
+		GstStateChangeReturn rc = gst_element_get_state(privatePlayer->gstPrivateContext->pipeline, &gst_current, &gst_pending, (timeout + msTimeOut) * GST_MSECOND);
+		if ((GST_STATE_CHANGE_SUCCESS == rc) && (gst_current == stateToValidate))
 		{
 			GST_WARNING(
 						"validateStateWithMsTimeout - PIPELINE gst_element_get_state - SUCCESS : State = %d, Pending = %d",
 						gst_current, gst_pending);
 			return gst_current;
 		}
-		gint64 elapsedMs = (g_get_monotonic_time() - startUs) / 1000;
-		if (elapsedMs < (gint64)msTimeOut)
+		if (GST_STATE_CHANGE_ASYNC != rc)
 		{
-			g_usleep ((msTimeOut - elapsedMs) * 1000);
+			auto remaining = std::chrono::duration_cast<std::chrono::microseconds>(deadline - std::chrono::steady_clock::now());
+			if (remaining.count() > 0)
+			{
+				g_usleep(static_cast<gulong>(std::min<long long>(remaining.count(), static_cast<long long>(msTimeOut) * 1000)));
+			}
 		}
 	}
 	while ((gst_current != stateToValidate) && (gstGetStateCnt-- != 0));
