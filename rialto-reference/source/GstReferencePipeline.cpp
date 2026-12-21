@@ -572,6 +572,9 @@ public:
 			{
 				entry.second->pendingRequestId = 0;
 				entry.second->dropStaged();
+				RREF_LOG("DIAG stop: sourceId=%d (%s) lastSinkPts=%lld", entry.second->id,
+				         toString(entry.second->type),
+				         static_cast<long long>(entry.second->lastSinkTimestampNs.load())); // TEMPORARY DIAG
 			}
 			pipeline = m_pipeline ? GST_ELEMENT(gst_object_ref(m_pipeline)) : nullptr;
 		}
@@ -1657,6 +1660,23 @@ private:
 						               : GST_TASK_STATE(task) == GST_TASK_STARTED ? "started"
 						               : GST_TASK_STATE(task) == GST_TASK_PAUSED  ? "paused"
 						                                                          : "stopped");
+					}
+					if (GST_IS_BASE_SINK(element))
+					{
+						// Fields read directly (no locks): the clock entry the
+						// streaming thread waits on and the time it targets.
+						GstBaseSink *sink = GST_BASE_SINK(element);
+						GstClockID clockId = sink->clock_id;
+						GstClock *clock = GST_ELEMENT_CLOCK(element);
+						const GstClockTime target = clockId ? gst_clock_id_get_time(clockId) : GST_CLOCK_TIME_NONE;
+						const GstClockTime now = clock ? gst_clock_get_time(clock) : GST_CLOCK_TIME_NONE;
+						RREF_LOG("DIAG dump   sink %s clock_id=%p target=%" G_GUINT64_FORMAT " now=%" G_GUINT64_FORMAT
+						         " base_time=%" G_GUINT64_FORMAT " segment start=%" G_GUINT64_FORMAT " stop=%" G_GUINT64_FORMAT
+						         " base=%" G_GUINT64_FORMAT " position=%" G_GUINT64_FORMAT " clock=%s",
+						         GST_ELEMENT_NAME(element), static_cast<void *>(clockId), target, now,
+						         GST_ELEMENT_CAST(element)->base_time, sink->segment.start, sink->segment.stop,
+						         sink->segment.base, sink->segment.position,
+						         clock ? GST_OBJECT_NAME(clock) : "none");
 					}
 					g_value_reset(&item);
 					break;
