@@ -20,6 +20,7 @@
 #include <gst/gst.h>
 #include <gst/base/gstbasetransform.h>
 #include "gstcdmidecryptor.h"
+#include "gstdrmearlycaps.h"
 #include <open_cdm.h>
 #include <open_cdm_adapter.h>
 #include <dlfcn.h>
@@ -1014,6 +1015,13 @@ static gboolean gst_cdmidecryptor_sink_event(GstBaseTransform * trans,
 				GST_ERROR_OBJECT(cdmidecryptor, "\nFailed to Apply WideVine KID workaround!\n");
 				break;
 			}
+		}
+
+		if (SocInterface::mIsRialtoMode && gst_drm_early_caps_enabled())
+		{
+			gboolean pushed = gst_drm_push_pending_caps(GST_BASE_TRANSFORM_SRC_PAD(trans));
+			MW_LOG_MIL("%s: early caps before DRM session %s", GST_ELEMENT_NAME(cdmidecryptor),
+					pushed ? "pushed" : "skipped (src pad not linked or no caps)");
 		}
 
 		cdmidecryptor->sessionManager->laprofileBeginCb(cdmidecryptor->mediaType);
