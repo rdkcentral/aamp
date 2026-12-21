@@ -1462,11 +1462,11 @@ TEST_F(AampConfigTests, TLSVersionMaxTLS12)
 	
 	// Set TLS version to CURL_SSLVERSION_MAX_TLSv1_2 (393216)
 	// This forces TLSv1.2 as the maximum version
-	const int CURL_SSLVERSION_MAX_TLSv1_2 = 393216;
-	EXPECT_TRUE(mAampConfig->SetConfigValue(AAMP_DEV_CFG_SETTING, eAAMPConfig_TLSVersion, CURL_SSLVERSION_MAX_TLSv1_2));
+	constexpr int maxTls12Version = CURL_SSLVERSION_MAX_TLSv1_2;
+	EXPECT_TRUE(mAampConfig->SetConfigValue(AAMP_DEV_CFG_SETTING, eAAMPConfig_TLSVersion, maxTls12Version));
 	
 	int tlsVersion = mAampConfig->GetConfigValue(eAAMPConfig_TLSVersion);
-	EXPECT_EQ(tlsVersion, CURL_SSLVERSION_MAX_TLSv1_2) 
+	EXPECT_EQ(tlsVersion, maxTls12Version)
 		<< "TLS version should be CURL_SSLVERSION_MAX_TLSv1_2 (393216) when explicitly set";
 	
 	// Verify config owner is DEV_CFG
@@ -1518,11 +1518,11 @@ TEST_F(AampConfigTests, TLSVersionWithCurlLogging)
 		<< "Default TLS version should be 6 even with curl logging enabled";
 	
 	// Set to MAX_TLSv1_2 and verify
-	const int CURL_SSLVERSION_MAX_TLSv1_2 = 393216;
-	EXPECT_TRUE(mAampConfig->SetConfigValue(AAMP_DEV_CFG_SETTING, eAAMPConfig_TLSVersion, CURL_SSLVERSION_MAX_TLSv1_2));
+	constexpr int maxTls12Version = CURL_SSLVERSION_MAX_TLSv1_2;
+	EXPECT_TRUE(mAampConfig->SetConfigValue(AAMP_DEV_CFG_SETTING, eAAMPConfig_TLSVersion, maxTls12Version));
 	
 	int tlsVersion = mAampConfig->GetConfigValue(eAAMPConfig_TLSVersion);
-	EXPECT_EQ(tlsVersion, CURL_SSLVERSION_MAX_TLSv1_2) 
+	EXPECT_EQ(tlsVersion, maxTls12Version)
 		<< "TLS version should be 393216 with curl logging enabled";
 }
 
@@ -1559,18 +1559,18 @@ TEST_F(AampConfigTests, TLSVersionAppliesGlobally)
 	
 	// The TLS version setting should apply globally to all HTTPS connections
 	// (both media segments and manifests use the same configuration)
-	const int CURL_SSLVERSION_TLSv1_2 = 6;
+	constexpr int tls12Version = CURL_SSLVERSION_TLSv1_2;
 	
 	int tlsVersion = mAampConfig->GetConfigValue(eAAMPConfig_TLSVersion);
-	EXPECT_EQ(tlsVersion, CURL_SSLVERSION_TLSv1_2) 
+	EXPECT_EQ(tlsVersion, tls12Version)
 		<< "TLS version configuration should apply to all downloads (media and manifests)";
 	
 	// Verify that changing the value affects the global setting
-	const int CURL_SSLVERSION_MAX_TLSv1_2 = 393216;
-	EXPECT_TRUE(mAampConfig->SetConfigValue(AAMP_OPERATOR_SETTING, eAAMPConfig_TLSVersion, CURL_SSLVERSION_MAX_TLSv1_2));
+	constexpr int maxTls12Version = CURL_SSLVERSION_MAX_TLSv1_2;
+	EXPECT_TRUE(mAampConfig->SetConfigValue(AAMP_OPERATOR_SETTING, eAAMPConfig_TLSVersion, maxTls12Version));
 	
 	tlsVersion = mAampConfig->GetConfigValue(eAAMPConfig_TLSVersion);
-	EXPECT_EQ(tlsVersion, CURL_SSLVERSION_MAX_TLSv1_2) 
+	EXPECT_EQ(tlsVersion, maxTls12Version)
 		<< "Updated TLS version should apply globally";
 	
 	EXPECT_EQ(mAampConfig->GetConfigOwner(eAAMPConfig_TLSVersion), AAMP_OPERATOR_SETTING)

@@ -6929,7 +6929,6 @@ void PrivateInstanceAAMP::TuneHelper(TuneType tuneType, bool seekWhilePaused)
  */
 void PrivateInstanceAAMP::ReloadTSB()
 {
-	mEventManager->SetPlayerState(eSTATE_IDLE);
 	mManifestUrl = mTsbSessionRequestUrl + "&reloadTSB=true";
 	// To post player configurations to fog on 1st time tune
 	long configPassCode = -1;
@@ -6990,7 +6989,6 @@ void PrivateInstanceAAMP::Tune(const char *mainManifestUrl,
 			SETCONFIGVALUE_PRIV(AAMP_TUNE_SETTING,eAAMPConfig_LicenseServerUrl,std::string(remapLicenseUrl));
 		}
 	}
-	mEventManager->SetPlayerState(eSTATE_IDLE);
 	mConfig->CustomSearch(mainManifestUrl,mPlayerId,mAppName);
 	AampLogManager::setLogLevel(eLOGLEVEL_INFO);
 	SetSessionId(std::move(sid));
@@ -12526,10 +12524,11 @@ void PrivateInstanceAAMP::SetTextTrack(int trackId, char *data)
 					{
 						if(mMediaFormat == eMEDIAFORMAT_DASH)
 						{
-							const char* jsonData = createJsonData(track);
+							char* jsonData = createJsonData(track);
 							if(NULL != jsonData)
 							{
 								SetPreferredTextLanguages(jsonData);
+								cJSON_free(jsonData);
 							}
 						}
 						else
@@ -13005,16 +13004,33 @@ void PrivateInstanceAAMP::EnableContentRestrictions()
 /**
  *  @brief Add async task to scheduler
  */
-int PrivateInstanceAAMP::ScheduleAsyncTask(IdleTask task, void *arg, std::string taskName)
+int PrivateInstanceAAMP::ScheduleAsyncTask(IdleTask task, void *arg, std::string taskName, std::shared_ptr<void> owner)
 {
 	int taskId = AAMP_TASK_ID_INVALID;
 	if (mScheduler)
 	{
-		taskId = mScheduler->ScheduleTask(AsyncTaskObj(task, arg, std::move(taskName)));
+		taskId = mScheduler->ScheduleTask(AsyncTaskObj(task, arg, std::move(taskName), AAMP_TASK_ID_INVALID, std::move(owner)));
 		if (taskId == AAMP_TASK_ID_INVALID)
 		{
 			AAMPLOG_ERR("mScheduler returned invalid ID, dropping the schedule request!");
 		}
+	}
+	else if (owner)
+	{
+		// g_idle_add carries only a raw pointer, so wrap the owner with the task
+		struct IdleOwned
+		{
+			IdleTask task;
+			void *arg;
+			std::shared_ptr<void> owner;
+		};
+		auto *idle = new IdleOwned{task, arg, std::move(owner)};
+		taskId = g_idle_add_full(G_PRIORITY_DEFAULT_IDLE, [](gpointer data) -> gboolean {
+			auto *i = static_cast<IdleOwned *>(data);
+			return i->task(i->arg) ? G_SOURCE_CONTINUE : G_SOURCE_REMOVE;
+		}, idle, [](gpointer data) {
+			delete static_cast<IdleOwned *>(data);
+		});
 	}
 	else
 	{
@@ -13649,6 +13665,13 @@ void PrivateInstanceAAMP::SetPreferredLanguages(const char *languageList, const 
 									AAMPLOG_INFO("Recreate the TSB Session Manager");
 									CreateTsbSessionManager();
 									SetLocalAAMPTsbInjection(false);
+									{
+										// Local TSB keeps the StreamAbstraction object across the retune, so its
+										// destructor does not release the curl handles; TuneHelper() will call
+										// Init(), which takes a fresh set and would otherwise leak these.
+										auto syncLock = SyncLock();
+										CurlTerm(eCURLINSTANCE_VIDEO, DEFAULT_CURL_INSTANCE_COUNT);
+									}
 									TuneHelper(eTUNETYPE_SEEKTOLIVE);
 								}
 								else
@@ -14144,6 +14167,13 @@ void PrivateInstanceAAMP::SetPreferredTextLanguages(const char *param)
 							AAMPLOG_INFO("Recreate the TSB Session Manager and Tune to Live");
 							CreateTsbSessionManager();
 							SetLocalAAMPTsbInjection(false);
+							{
+								// Local TSB keeps the StreamAbstraction object across the retune, so its
+								// destructor does not release the curl handles; TuneHelper() will call
+								// Init(), which takes a fresh set and would otherwise leak these.
+								auto syncLock = SyncLock();
+								CurlTerm(eCURLINSTANCE_VIDEO, DEFAULT_CURL_INSTANCE_COUNT);
+							}
 							TuneHelper(eTUNETYPE_SEEKTOLIVE);
 						}
 						else
