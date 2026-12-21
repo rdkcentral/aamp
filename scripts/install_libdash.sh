@@ -21,11 +21,14 @@ function install_build_libdash_fn()
     cd "$LOCAL_DEPS_BUILD_DIR" || { echo "Failed to change to LOCAL_DEPS_BUILD_DIR: ${LOCAL_DEPS_BUILD_DIR}"; return 1; }
 
     # Propagate sanitizer flags to libdash so it matches the ASAN
-    # instrumentation level of libaamp. ASAN is enabled by the build
-    # configuration (for example, on macOS builds or on Ubuntu via the
-    # -u flag).
+    # instrumentation level of libaamp. By default it is enabled on macOS
+    # and disabled on Linux unless requested with -u or the long option.
     local SANITIZER_FLAGS=""
-    if [[ "${PLATFORM}" == "darwin" || "${OPTION_UBUNTU_SANITIZER}" == "true" ]]; then
+    local ADDRESS_SANITIZER="${OPTION_ADDRESS_SANITIZER:-}"
+    if [[ -z "${ADDRESS_SANITIZER}" && "${PLATFORM}" == "darwin" ]]; then
+        ADDRESS_SANITIZER=ON
+    fi
+    if [[ "${ADDRESS_SANITIZER}" == "ON" ]]; then
         SANITIZER_FLAGS="-fsanitize=address"
     fi
 
@@ -42,6 +45,13 @@ function install_build_libdash_fn()
     local EXTRA_C_FLAGS="${SANITIZER_FLAGS}"
     local EXTRA_CXX_FLAGS="${SANITIZER_FLAGS} ${LIBCXX_FLAGS}"
     local EXTRA_LINK_FLAGS="${SANITIZER_FLAGS}"
+    # libaamp links the ASan runtime statically on Ubuntu (-static-libasan in
+    # CMakeLists.txt). libdash must do the same, otherwise libaamp's static
+    # runtime and libdash's dynamic libasan.so are both loaded and ASan aborts
+    # with "incompatible ASan runtimes".
+    if [[ "${PLATFORM}" != "darwin" && -n "${SANITIZER_FLAGS}" ]]; then
+        EXTRA_LINK_FLAGS="${EXTRA_LINK_FLAGS} -static-libasan"
+    fi
 
     # Record the flags libdash was built with so an existing install built
     # with different flags is rebuilt instead of being reused.

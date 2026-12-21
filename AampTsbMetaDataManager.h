@@ -26,7 +26,6 @@
 #include <mutex>
 #include <functional>
 #include <map>
-#include <unordered_map>
 #include <cinttypes>
 #include <memory>
 #include "AampLogManager.h"
@@ -38,24 +37,9 @@
 class AampTsbMetaDataManager {
 public:
 	/**
-	 * @brief Constructor
-	 */
-	AampTsbMetaDataManager();
-
-	/**
-	 * @brief Destructor
-	 */
-	~AampTsbMetaDataManager();
-
-	/**
-	 * @brief Initialize the metadata manager.
+	 * @brief Initialize the metadata manager, clearing all registered types and metadata.
 	 */
 	void Initialize();
-
-	/**
-	 * @brief Clean up the metadata manager.
-	 */
-	void Cleanup();
 
 	/**
 	 * @brief Register a metadata type to be used with the manager.
@@ -140,22 +124,10 @@ public:
 	size_t RemoveMetaData(const AampTime& position);
 
 	/**
-	 * @brief Remove metadata matching specific criteria.
-	 * @param[in] filter Function that returns true for metadata to remove
-	 * @return Number of items removed
-	 */
-	size_t RemoveMetaDataIf(std::function<bool(const std::shared_ptr<AampTsbMetaData>&)> filter);
-
-	/**
 	 * @brief Get count of items in the metadata list
 	 * @return Number of metadata items
 	 */
 	size_t GetSize() const;
-
-	/**
-	 * @brief Dump all metadata information.
-	 */
-	void Dump();
 
 	/**
 	 * @brief Change the position of a list of metadata items
@@ -166,10 +138,17 @@ public:
 	bool ChangeMetaDataPosition(const std::list<std::shared_ptr<AampTsbMetaData>>& metaDataList, const AampTime& newPosition);
 
 private:
-	std::map<AampTsbMetaData::Type, std::list<std::shared_ptr<AampTsbMetaData>>> mMetaDataMap; /**< Map of metadata type to list of metadata */
-	std::unordered_map<AampTsbMetaData::Type, bool> mTypeTransienceMap; /**< Map of metadata type to transience flag */
-	mutable std::mutex mTsbMetaDataMutex; /**< Protects the lists of metadata in the mMetaDataMap */
-	uint32_t mNextOrderAdded;   /**< Next order value to assign */
+	/**
+	 * @brief Registered metadata type and its metadata, ordered by position then order added.
+	 */
+	struct MetaDataTypeEntry
+	{
+		bool isTransient;
+		std::list<std::shared_ptr<AampTsbMetaData>> list;
+	};
+	std::map<AampTsbMetaData::Type, MetaDataTypeEntry> mMetaDataMap; /**< Map of registered metadata type to its entry */
+	mutable std::mutex mTsbMetaDataMutex; /**< Protects mMetaDataMap and the lists in it */
+	uint32_t mNextOrderAdded{1};   /**< Next order value to assign */
 
 	/**
 	 * @brief Calculate the total count of all metadata items across all types.
