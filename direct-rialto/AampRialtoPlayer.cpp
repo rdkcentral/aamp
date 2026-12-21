@@ -1848,9 +1848,25 @@ bool AampRialtoPlayer::Pause(bool pause, bool forceStopGstreamerPreBuffering)
 		}
 		else
 		{
-			UngateAllSources("Pause(false)");
-			bool async = false;
-			result = m_pipeline->play(async);
+			// Same rendezvous as Stream(): while the pipeline is being
+			// (re)built - e.g. an elementary-stream change reconfigure, or
+			// a retune - Rialto has no loaded player to play() yet. Record
+			// the resume and let CheckAllSourcesAttached() issue play(), so
+			// the caller (PausePipeline(false)) does not see a failure and
+			// leave mSinkPaused set for a pipeline that does resume.
+			m_playRequested.store(true, std::memory_order_seq_cst);
+			if (!m_allSourcesAttachedFlag.load(std::memory_order_seq_cst))
+			{
+				AAMPLOG_INFO("sources not all attached - resume deferred to allSourcesAttached()");
+				result = true;
+			}
+			else
+			{
+				m_playRequested.store(false, std::memory_order_relaxed);
+				UngateAllSources("Pause(false)");
+				bool async = false;
+				result = m_pipeline->play(async);
+			}
 		}
 	}
 	AAMPLOG_INFO("EXIT result=%d", result);
