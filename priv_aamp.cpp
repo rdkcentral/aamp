@@ -2586,9 +2586,13 @@ void PrivateInstanceAAMP::MonitorProgress(bool sync, bool beginningOfStream)
 						mInVodStitchedAd = inVodStitchedAd;
 						AAMPLOG_INFO("[CDAI-VOD] %s VOD stitched ad at pos=%.3fs",
 									mInVodStitchedAd ? "enter" : "exit", position / 1000.0);
-						// Hide or restore subtitles/CC as the playhead enters or leaves a stitched ad
-						std::lock_guard<std::recursive_mutex> lock(mStreamLock);
-						SetCCStatusInternal();
+						// Hide or restore subtitles as the playhead enters or leaves a stitched ad.
+						// In-band CC is handled by PlayerCCManager and is not hidden for stitched ads.
+						if (!mIsInbandCC && ISCONFIGSET_PRIV(eAAMPConfig_GstSubtecEnabled))
+						{
+							std::lock_guard<std::recursive_mutex> lock(mStreamLock);
+							SetCCStatusInternal();
+						}
 					}
 				}
 				else
@@ -12724,7 +12728,9 @@ void PrivateInstanceAAMP::SetCCStatusInternal(void)
 	{
 		// Mute subtitles if either video is muted or subtitles are muted
 		bool isGstSubtecEnabled = ISCONFIGSET_PRIV(eAAMPConfig_GstSubtecEnabled);
-		bool mute_subtitles_applied = SubtitlesMuted();
+		// In-band CC is handled by PlayerCCManager and is not hidden for stitched ads
+		bool mute_subtitles_applied = (mIsInbandCC || !isGstSubtecEnabled) ?
+										(video_muted.load() || subtitles_muted.load()) : SubtitlesMuted();
 		AAMPLOG_INFO("mIsInbandCC %d GstSubtecEnabled %d mute_subtitles_applied %d video_muted %d subtitles_muted %d",
 					  mIsInbandCC, isGstSubtecEnabled, mute_subtitles_applied, video_muted.load(), subtitles_muted.load());
 
