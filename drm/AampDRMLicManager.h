@@ -61,6 +61,7 @@ public:
 	std::mutex accessTokenMutex;
 	std::mutex cachedKeyMutex;
 	std::atomic<bool> licenseRequestAbort{ false };
+	std::atomic<bool> mDrmSessionCleanupPending{ false };
 	int mMaxDRMSessions;
 	std::vector<std::thread> mLicenseRenewalThreads;
 	AampLicensePreFetcher* mLicensePrefetcher; /**< DRM license prefetcher instance */
@@ -137,10 +138,27 @@ public:
 	/**
 	 * @fn		clearDrmSession
 	 *
+	 * Also clears all sessions, once, if scheduleDrmSessionCleanup() was called
+	 * since the last call.
+	 *
 	 * @param	forceClearSession clear the drm session irrespective of failed keys if LicenseCaching is false.
 	 * @return	void.
 	 */
 	void clearDrmSession(bool forceClearSession = false);
+
+	/**
+	 * @brief Schedule cached DRM sessions for cleanup during the next tune.
+	 *
+	 * Only clearDrmSession() acts on the request. The HLS and DASH collectors
+	 * call it at the start of each tune. Code that calls
+	 * mDrmSessionManager->clearDrmSession() directly, such as
+	 * AampDrmBridge::clearSessions(), does not see the request, which stays
+	 * pending until the next HLS or DASH tune.
+	 *
+	 * @param[in] session Session that reported the error.
+	 * @return true when cleanup was scheduled; false for an invalid session.
+	 */
+	bool scheduleDrmSessionCleanup(DrmSession* session);
 
 	/**
 	* @fn		clearFailedKeyIds

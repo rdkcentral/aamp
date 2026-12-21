@@ -342,6 +342,7 @@ static gboolean PrivateInstanceAAMP_Resume(gpointer ptr)
 		{
 			tuneType = eTUNETYPE_SEEKTOLIVE;
 		}
+		aamp->ArmDeferredSpeedChangedEvent(false);
 		aamp->rate = AAMP_NORMAL_PLAY_RATE;
 		aamp->mSinkPaused = false;
 		aamp->mSeekFromPausedState = false;
@@ -1204,8 +1205,8 @@ size_t PrivateInstanceAAMP::HandleSSLWriteCallback ( char *ptr, size_t size, siz
 			bool isChunkMode = context->aamp->GetLLDashServiceData()->lowLatencyMode &&
 							   context->aamp->GetLLDashChunkMode() &&
 							   !mCtx->IsLocalTSBInjection();
-			// Prevent injection if the user paused the playback, but not if the playback was paused due to underflow
-			bool injectionPaused = (IsLocalAAMPTsb() && mSinkPaused.load() && !context->aamp->GetBufUnderFlowStatus());
+			// Prevent injection if playback is paused, but not if it was paused due to underflow
+			bool injectionPaused = IsLocalAAMPTsbPausedWithoutUnderflow();
 			if (isChunkMode && ptr && (numBytesForBlock > 0) && !injectionPaused &&
 				(context->mediaType == eMEDIATYPE_VIDEO ||
 				context->mediaType ==  eMEDIATYPE_AUDIO ||
@@ -1554,7 +1555,7 @@ BitsPerSecond getCurrentContentDownloadSpeed(PrivateInstanceAAMP *aamp,
 int PrivateInstanceAAMP::HandleSSLProgressCallback ( void *clientp, double dltotal, double dlnow, double ultotal, double ulnow )
 {
 	int rc = 0;
-	CurlProgressCbContext *context = (CurlProgressCbContext *)clientp;
+	CurlCallbackContext *context = static_cast<CurlCallbackContext *>(clientp);
 	PrivateInstanceAAMP *aamp = context->aamp;
 	AampConfig *mConfig = context->aamp->mConfig;
 
@@ -1702,7 +1703,7 @@ int PrivateInstanceAAMP::HandleSSLProgressCallback ( void *clientp, double dltot
  */
 PrivateInstanceAAMP::PrivateInstanceAAMP(AampConfig *config) : mReportProgressPosn(0.0), mLastTelemetryTimeMS(0), mBufferingStartTimeMS(-1), mDiscontinuityFound(false), mTelemetryInterval(0), mLock(),
 	mpStreamAbstractionAAMP(NULL), mInitSuccess(false), mVideoFormat(FORMAT_INVALID), mAudioFormat(FORMAT_INVALID), mDownloadsDisabled(),
-	mDownloadsEnabled(true), profiler(), licenceFromManifest(false), previousAudioType(eAUDIO_UNKNOWN),isPreferredDRMConfigured(false),
+	mDownloadsEnabled(true), profiler(), licenceFromManifest(false), isPreferredDRMConfigured(false),
 	mbDownloadsBlocked(false), streamerIsActive(false), mFogTSBEnabled(false), mIscDVR(false), mLiveOffset(AAMP_LIVE_OFFSET),
 	seek_pos_seconds(-1), rate(0), mSinkPaused(false), mMaxLanguageCount(0), zoom_mode(VIDEO_ZOOM_NONE),
 	video_muted(false), subtitles_muted(true), audio_volume(100), subscribedTags(), manifestHeadersNeeded(), httpHeaderResponses(), timedMetadata(), timedMetadataNew(), IsTuneTypeNew(false), trickStartUTCMS(-1), durationSeconds(0.0), culledSeconds(0.0), culledOffset(0.0), maxRefreshPlaylistIntervalSecs(DEFAULT_INTERVAL_BETWEEN_PLAYLIST_UPDATES_MS/1000),
@@ -1753,7 +1754,7 @@ PrivateInstanceAAMP::PrivateInstanceAAMP(AampConfig *config) : mReportProgressPo
 	, vDynamicDrmData()
 	, midFragmentSeekCache(false)
 	, mLiveOffsetDrift(AAMP_DEFAULT_LIVE_OFFSET_DRIFT)
-	, mPreviousAudioType (FORMAT_INVALID)
+	, mPreviousAudioType (FORMAT_UNKNOWN)
 	, mTsbRecordingId()
 	, mthumbIndexValue(-1)
 	, mManifestRefreshCount (0)
@@ -2499,6 +2500,7 @@ bool PrivateInstanceAAMP::IsAtLivePoint()
 
 void PrivateInstanceAAMP::MonitorProgress(bool sync, bool beginningOfStream)
 {
+	SendDeferredSpeedChangedEventIfExpired();
 	AAMPPlayerState state = GetState();
 	if (state == eSTATE_SEEKING)
 	{
@@ -3530,6 +3532,32 @@ void PrivateInstanceAAMP::LicenseRenewal(DrmHelperPtr drmHelper, void* userData)
 }
 
 /**
+ * @brief Handle an unusable DRM session reported by middleware.
+ */
+void PrivateInstanceAAMP::DrmSessionError(
+	DrmSession* session, const std::string& message)
+{
+	AAMPLOG_ERR(
+		"DRM session %p reported an error: %s",
+		static_cast<void*>(session),
+		message.empty() ? "(no details)" : message.c_str());
+
+	if (mDRMLicenseManager == nullptr)
+	{
+		AAMPLOG_ERR(
+			"Cannot schedule DRM cleanup: license manager unavailable");
+		return;
+	}
+
+	if (!mDRMLicenseManager->scheduleDrmSessionCleanup(session))
+	{
+		AAMPLOG_WARN(
+			"DRM cleanup was not scheduled for session %p",
+			static_cast<void*>(session));
+	}
+}
+
+/**
  * @brief Send event to listeners
  */
 void PrivateInstanceAAMP::SendEvent(AAMPEventPtr eventData, AAMPEventMode eventMode)
@@ -3643,6 +3671,84 @@ void PrivateInstanceAAMP::ApplySpeedChangeEffects(float rate)
  */
 void PrivateInstanceAAMP::NotifySpeedChanged(float rate, bool changeState)
 {
+	NotifySpeedChangedInternal(rate, changeState, [this, rate] {
+		// This speed change supersedes any event still held back for an earlier trickplay rate
+		mDeferredSpeedChange.CancelAndRun([this, rate] {
+			SendSpeedChangedEvent(rate);
+		});
+	});
+}
+
+/**
+ * @brief Notify speed change, holding back the event until the first fragment at the new rate is injected
+ */
+void PrivateInstanceAAMP::NotifySpeedChangedDeferred(float rate, bool changeState)
+{
+	NotifySpeedChangedInternal(rate, changeState, [this, rate] {
+		mDeferredSpeedChange.DeferAndRun(rate, aamp_GetCurrentTimeMS(), [this, rate](bool sendNow) {
+			if (sendNow)
+			{
+				SendSpeedChangedEvent(rate);
+			}
+			else
+			{
+				AAMPLOG_MIL("Speed changed event for rate %.2f deferred until the first fragment is injected", rate);
+			}
+		});
+	});
+}
+
+/**
+ * @brief Arm the deferral of the speed changed event of a fast forward/rewind rate change
+ */
+bool PrivateInstanceAAMP::ArmDeferredSpeedChangedEvent(bool defer)
+{
+	const bool armed = defer && ISCONFIGSET_PRIV(eAAMPConfig_DeferTrickplaySpeedChangedEvent);
+	if (armed)
+	{
+		mDeferredSpeedChange.Arm();
+	}
+	else
+	{
+		// Also for a return to normal play: an event still held back for the previous rate must not be released by this one
+		mDeferredSpeedChange.Cancel();
+	}
+	return armed;
+}
+
+/**
+ * @brief Send a held back speed changed event if it has waited too long for the first fragment
+ */
+void PrivateInstanceAAMP::SendDeferredSpeedChangedEventIfExpired()
+{
+	mDeferredSpeedChange.ExpireAndRun(aamp_GetCurrentTimeMS(), DEFERRED_SPEED_CHANGED_EVENT_TIMEOUT_MS, [this](float rate) {
+		AAMPLOG_WARN("No fragment injected within %d ms of the rate change, sending speed changed event for rate %.2f",
+					 DEFERRED_SPEED_CHANGED_EVENT_TIMEOUT_MS, rate);
+		SendSpeedChangedEvent(rate);
+	});
+}
+
+/**
+ * @brief Send the speed changed event to listeners
+ */
+void PrivateInstanceAAMP::SendSpeedChangedEvent(float rate)
+{
+	if(ISCONFIGSET_PRIV(eAAMPConfig_RepairIframes))
+	{
+		AAMPLOG_WARN("mRepairIframes is set, sending pseudo rate %f for the actual rate %f", getPseudoTrickplayRate(rate), rate);
+		SendEvent(std::make_shared<SpeedChangedEvent>(getPseudoTrickplayRate(rate), GetSessionId()),AAMP_EVENT_ASYNC_MODE);
+	}
+	else
+	{
+		SendEvent(std::make_shared<SpeedChangedEvent>(rate, GetSessionId()),AAMP_EVENT_ASYNC_MODE);
+	}
+}
+
+/**
+ * @brief Apply a speed change and optionally send the speed changed event
+ */
+void PrivateInstanceAAMP::NotifySpeedChangedInternal(float rate, bool changeState, const std::function<void()> &sendEvent)
+{
 	if (changeState)
 	{
 		if (rate == 0)
@@ -3667,18 +3773,55 @@ void PrivateInstanceAAMP::NotifySpeedChanged(float rate, bool changeState)
 			PlayerCCManager::GetInstance()->SetTrickplayStatus(true);
 		}
 	}
-	if(ISCONFIGSET_PRIV(eAAMPConfig_RepairIframes))
-	{
-		AAMPLOG_WARN("mRepairIframes is set, sending pseudo rate %f for the actual rate %f", getPseudoTrickplayRate(rate), rate);
-		SendEvent(std::make_shared<SpeedChangedEvent>(getPseudoTrickplayRate(rate), GetSessionId()),AAMP_EVENT_ASYNC_MODE);
-	}
-	else
-	{
-		SendEvent(std::make_shared<SpeedChangedEvent>(rate, GetSessionId()),AAMP_EVENT_ASYNC_MODE);
-	}
+	sendEvent();
 	if(ISCONFIGSET_PRIV(eAAMPConfig_UseSecManager) || ISCONFIGSET_PRIV(eAAMPConfig_UseFireboltSDK))
 	{
 		mDRMLicenseManager->setPlaybackSpeedState(IsLive(), GetCurrentLatencyMs(), IsAtLivePoint(), GetLiveOffsetMs(),rate, GetStreamPositionMs());
+	}
+}
+
+/**
+ * @brief Called when a video media fragment has been cached for injection
+ */
+void PrivateInstanceAAMP::NotifyVideoFragmentCached()
+{
+	MarkTrickplayTransition(TrickplayTransitionStage::FirstFragmentCached);
+}
+
+/**
+ * @brief Called when a video media fragment has been injected
+ */
+void PrivateInstanceAAMP::NotifyVideoFragmentInjected()
+{
+	MarkTrickplayTransition(TrickplayTransitionStage::FirstFragmentInjected);
+	mDeferredSpeedChange.OnFragmentInjectedAndRun([this](float rate) {
+		AAMPLOG_MIL("First fragment injected, sending deferred speed changed event for rate %.2f", rate);
+		// The event is sent asynchronously, so the injector thread is not held up
+		SendSpeedChangedEvent(rate);
+	});
+}
+
+/**
+ * @brief Start timing a SetRate() transition
+ */
+void PrivateInstanceAAMP::StartTrickplayTransitionProfile(float fromRate, float toRate, long long startMs)
+{
+	std::string superseded = mTrickplayTransitionProfiler.Start(fromRate, toRate, startMs);
+	if (!superseded.empty())
+	{
+		AAMPLOG_MIL("Trickplay transition %s", superseded.c_str());
+	}
+}
+
+/**
+ * @brief Record a stage of the SetRate() transition in progress
+ */
+void PrivateInstanceAAMP::MarkTrickplayTransition(TrickplayTransitionStage stage)
+{
+	std::string summary;
+	if (mTrickplayTransitionProfiler.Mark(stage, aamp_GetCurrentTimeMS(), summary))
+	{
+		AAMPLOG_MIL("Trickplay transition %s", summary.c_str());
 	}
 }
 
@@ -3929,6 +4072,7 @@ void PrivateInstanceAAMP::PlayFromTsbStart()
 		ResetTrickStartUTCTime();
 		AAMPLOG_INFO("Resetting trickStartUTCMS to %lld since no first frame on trick play rate %f", trickStartUTCMS, rate);
 	}
+	ArmDeferredSpeedChangedEvent(false);
 	rate = AAMP_NORMAL_PLAY_RATE;
 	{
 		std::lock_guard<std::recursive_mutex> lock(mStreamLock);
@@ -4004,6 +4148,7 @@ void PrivateInstanceAAMP::NotifyEOSReached()
 		}
 		else if (rate > AAMP_NORMAL_PLAY_RATE)
 		{
+			ArmDeferredSpeedChangedEvent(false);
 			rate = AAMP_NORMAL_PLAY_RATE;
 			{
 				std::lock_guard<std::recursive_mutex> lock(mStreamLock);
@@ -4737,16 +4882,7 @@ bool PrivateInstanceAAMP::GetFile( std::string remoteUrl, AampMediaType mediaTyp
 			}
 			CURL_EASY_SETOPT_LONG(curl, CURLOPT_SSLVERSION, mSupportedTLSVersion);
 
-			CurlProgressCbContext progressCtx;
-			progressCtx.aamp = this;
-			progressCtx.mediaType = mediaType;
-			progressCtx.dlStarted = true;
-			progressCtx.fragmentDurationMs = fragmentDurationMs;
-
-			if ((mediaType == eMEDIATYPE_VIDEO) && (mAampLLDashServiceData.lowLatencyMode))
-			{
-				progressCtx.remoteUrl = remoteUrl;
-			}
+			context.fragmentDurationMs = fragmentDurationMs;
 
 			SetCMCDTrackData(mediaType);
 
@@ -4757,12 +4893,12 @@ bool PrivateInstanceAAMP::GetFile( std::string remoteUrl, AampMediaType mediaTyp
 			{
 				// For Manifest file : Set starttimeout to 0 ( no wait for first byte). Playlist/Manifest with DAI
 				// contents take more time , hence to avoid frequent timeout, its set as 0
-				progressCtx.startTimeout = 0;
+				context.startTimeout = 0;
 			}
 			else
 			{
 				// for Video/Audio segments , set the start timeout as configured by Application
-				progressCtx.startTimeout = GETCONFIGVALUE_PRIV(eAAMPConfig_CurlDownloadStartTimeout);
+				context.startTimeout = GETCONFIGVALUE_PRIV(eAAMPConfig_CurlDownloadStartTimeout);
 				// to enable lowBWTimeout based network timeout factor, if lowBWTimeout is not configured
 				int lowBWTimeout = GETCONFIGVALUE_PRIV(eAAMPConfig_CurlDownloadLowBWTimeout);
 				if ((0 == lowBWTimeout) && (AAMP_DEFAULT_SETTING == GETCONFIGOWNER_PRIV(eAAMPConfig_CurlDownloadLowBWTimeout)))
@@ -4781,16 +4917,16 @@ bool PrivateInstanceAAMP::GetFile( std::string remoteUrl, AampMediaType mediaTyp
 				if (mFogTSBEnabled)
 				{
 					AAMPLOG_DEBUG("Disable low bandwidth timeout in aamp, it will be done in fog");
-					progressCtx.lowBWTimeout = 0;
+					context.lowBWTimeout = 0;
 				}
 				else
 				{
-					progressCtx.lowBWTimeout = lowBWTimeout;
+					context.lowBWTimeout = lowBWTimeout;
 				}
 			}
-			progressCtx.stallTimeout = GETCONFIGVALUE_PRIV(eAAMPConfig_CurlStallTimeout);
+			context.stallTimeout = GETCONFIGVALUE_PRIV(eAAMPConfig_CurlStallTimeout);
 
-			AAMPLOG_INFO("lowBWTimeout:%d, stallTimeout:%d", progressCtx.lowBWTimeout, progressCtx.stallTimeout);
+			AAMPLOG_INFO("lowBWTimeout:%d, stallTimeout:%d", context.lowBWTimeout, context.stallTimeout);
 			// caller must pass either NULL or a string encoding range
 			// here we add sanity check to use null instead of empty string; this avoids undefined behavior
 			if( range && *range=='\0' ) range = NULL;
@@ -4841,15 +4977,10 @@ bool PrivateInstanceAAMP::GetFile( std::string remoteUrl, AampMediaType mediaTyp
 				context.ResetForNewDownload();
 				// The header callback only overwrites matching headers, so drop what a failed attempt left behind
 				httpRespHeaders[curlInstance] = respHeadersBeforeRequest;
-				progressCtx.downloadStartTime = NOW_STEADY_TS_MS;
-
-				progressCtx.downloadUpdatedTime = -1;
-				progressCtx.downloadSize = -1;
-				progressCtx.abortReason = eCURL_ABORT_REASON_NONE;
 				// Note: downloadStartTime is now set for all downloads (not just LL-DASH)
 				// so that timing/monitoring logic has a valid start timestamp in every case.
-				context.downloadStartTime = progressCtx.downloadStartTime;
-				CURL_EASY_SETOPT_POINTER(curl, CURLOPT_PROGRESSDATA, &progressCtx);
+				context.downloadStartTime = NOW_STEADY_TS_MS;
+				CURL_EASY_SETOPT_POINTER(curl, CURLOPT_PROGRESSDATA, &context);
 
 				buffer.clear();
 
@@ -4888,7 +5019,7 @@ bool PrivateInstanceAAMP::GetFile( std::string remoteUrl, AampMediaType mediaTyp
 			// Reset progress-callback start timestamps to after the TTFB sleep so
 			// that start/stall/low-BW timeout checks measure only actual curl
 			// transfer time, not the simulated pre-transfer delay.
-			progressCtx.downloadStartTime = context.downloadStartTime = NOW_STEADY_TS_MS;
+			context.downloadStartTime = NOW_STEADY_TS_MS;
 			long long tBeforeCurl = NOW_STEADY_TS_MS;
 
 			res = curl_easy_perform(curl); // synchronous; callbacks allow interruption
@@ -5100,9 +5231,20 @@ bool PrivateInstanceAAMP::GetFile( std::string remoteUrl, AampMediaType mediaTyp
 					AAMPLOG_ERR("Curl download aborted due to buffer allocation failure (OOM); not retrying");
 					http_code = res; // preserve CURLE_WRITE_ERROR (23) for telemetry
 				}
+				else if (res == CURLE_WRITE_ERROR)
+				{
+					// Any other write callback failure (e.g. CHUNKED_PARSER_ERROR, INVALID_CHUNK_BOUNDARY) is not a
+					// progress timeout. The abort reason is now shared with the progress callback, so classifying it
+					// below would turn it into a retried start/stall timeout. Keep CURLE_WRITE_ERROR (23) and do not retry.
+					if (context.abortReason != eCURL_ABORT_REASON_NONE)
+					{
+						AAMPLOG_ERR("[%d] Curl download aborted by write callback, abortReason:%d; not retrying", mediaType, context.abortReason);
+					}
+					http_code = res; // preserve CURLE_WRITE_ERROR (23) for telemetry
+				}
 				else if (context.chunkInjectionUsed &&
 						context.bufferOffset > 0 &&
-						HasDownloadTimedOutWithData(res, progressCtx.abortReason))
+						HasDownloadTimedOutWithData(res, context.abortReason))
 				{
 					// Download timed out in low latency chunk mode injection.
 					// With bufferOffset > 0, we have injected some chunks already, so treat it as success to update bandwidth metrics.
@@ -5116,13 +5258,13 @@ bool PrivateInstanceAAMP::GetFile( std::string remoteUrl, AampMediaType mediaTyp
 				{
 					//abortReason for progress_callback exit scenarios
 					// curl sometimes exceeds the wait time by few milliseconds.Added buffer of 10msec
-					isDownloadStalled = ((res == CURLE_PARTIAL_FILE) || (progressCtx.abortReason != eCURL_ABORT_REASON_NONE));
+					isDownloadStalled = ((res == CURLE_PARTIAL_FILE) || (context.abortReason != eCURL_ABORT_REASON_NONE));
 					// set flag if download aborted with start/stall timeout.
-					abortReason = progressCtx.abortReason;
+					abortReason = context.abortReason;
 
 					/* Curl 23 and 42 is not a real network error, so no need to log it here */
 					//Log errors due to curl stall/start detection abort
-					if (AampLogManager::isLogworthyErrorCode(res) || progressCtx.abortReason != eCURL_ABORT_REASON_NONE)
+					if (AampLogManager::isLogworthyErrorCode(res) || context.abortReason != eCURL_ABORT_REASON_NONE)
 					{
 						std::string effectiveUrl;
 						char *effectiveUrlPtr = aamp_CurlEasyGetinfoString(curl, CURLINFO_EFFECTIVE_URL);
@@ -5138,14 +5280,14 @@ bool PrivateInstanceAAMP::GetFile( std::string remoteUrl, AampMediaType mediaTyp
 						if( res == CURLE_OPERATION_TIMEDOUT )
 						{
 							AampLogManager::LogNetworkError(effectiveUrl.c_str(),
-							AAMPNetworkErrorCurl, (int)((progressCtx.abortReason == eCURL_ABORT_REASON_NONE) ?
+							AAMPNetworkErrorCurl, (int)((context.abortReason == eCURL_ABORT_REASON_NONE) ?
 							(CURLcode)GetCurlTimeoutFailureReason(curl) : CURLE_PARTIAL_FILE),
 							mediaType);
 						}
 						else
 						{
 							AampLogManager::LogNetworkError (effectiveUrl.c_str(), // Effective URL could be different than remoteURL
-							AAMPNetworkErrorCurl, (int)(progressCtx.abortReason == eCURL_ABORT_REASON_NONE ? res : CURLE_PARTIAL_FILE), mediaType);
+							AAMPNetworkErrorCurl, (int)(context.abortReason == eCURL_ABORT_REASON_NONE ? res : CURLE_PARTIAL_FILE), mediaType);
 						}
 						print_headerResponse(context.allResponseHeaders, mediaType);
 
@@ -5810,6 +5952,7 @@ void PrivateInstanceAAMP::TeardownStream(bool newTune, bool disableDownloads)
 	EnableLatencyMonitor(false);
 	lock.unlock();
 	{
+		const auto streamAbstractionStopStartMs = NOW_STEADY_TS_MS;
 		// Using StreamLock to make sure this is not interfering with GetFile() from PreCachePlaylistDownloadTask
 		std::lock_guard<std::recursive_mutex> streamLock(mStreamLock);
 		if (mpStreamAbstractionAAMP)
@@ -5817,6 +5960,8 @@ void PrivateInstanceAAMP::TeardownStream(bool newTune, bool disableDownloads)
 			AAMPLOG_INFO("TeardownStream: Stopping StreamAbstraction");
 			mpStreamAbstractionAAMP->StopUnderflowMonitor();
 			mpStreamAbstractionAAMP->Stop(disableDownloads);
+			AAMPLOG_MIL("StreamAbstraction stop took %lld ms", (long long)(NOW_STEADY_TS_MS - streamAbstractionStopStartMs));
+			MarkTrickplayTransition(TrickplayTransitionStage::StreamStopped);
 
 			if(mContentType == ContentType_HDMIIN)
 			{
@@ -5836,6 +5981,7 @@ void PrivateInstanceAAMP::TeardownStream(bool newTune, bool disableDownloads)
 				}
 			}
 		}
+		AAMPLOG_MIL("Total release time for StreamAbstraction %lld ms", (long long)(NOW_STEADY_TS_MS - streamAbstractionStopStartMs));
 	}
 	m_lastSubClockSyncTime = std::chrono::system_clock::time_point();
 
@@ -5859,7 +6005,9 @@ void PrivateInstanceAAMP::TeardownStream(bool newTune, bool disableDownloads)
 				StreamSink *sink = AampStreamSinkManager::GetInstance().GetStreamSink(this);
 				if (sink)
 				{
+					const auto sinkFlushStartMs = NOW_STEADY_TS_MS;
 					sink->Flush(0, rate);
+					AAMPLOG_MIL("Sink flush took %lld ms", (long long)(NOW_STEADY_TS_MS - sinkFlushStartMs));
 				}
 			}
 		}
@@ -5880,7 +6028,9 @@ void PrivateInstanceAAMP::TeardownStream(bool newTune, bool disableDownloads)
 				StreamSink *sink = AampStreamSinkManager::GetInstance().GetStoppingStreamSink(this);
 				if (sink)
 				{
+					const auto sinkStopStartMs = NOW_STEADY_TS_MS;
 					sink->Stop(!newTune);
+					AAMPLOG_MIL("Sink stop took %lld ms", (long long)(NOW_STEADY_TS_MS - sinkStopStartMs));
 				}
 			}
 			// Deactivate DRM session after pipeline teardown to avoid use-after-free race
@@ -5914,6 +6064,9 @@ void PrivateInstanceAAMP::TeardownStream(bool newTune, bool disableDownloads)
 		if (cdaiPriv && cdaiPriv->mVodManifestStitched)
 			cdaiPriv->ResetVodAdEventTracker();
 	}
+	// Injectors of the previous rate have stopped; only fragments injected from now on count for a deferred speed change
+	mDeferredSpeedChange.ClearInjected();
+	MarkTrickplayTransition(TrickplayTransitionStage::TeardownDone);
 }
 
 /**
@@ -6176,6 +6329,11 @@ void PrivateInstanceAAMP::TuneHelper(TuneType tuneType, bool seekWhilePaused)
 		}
 	}
 
+	if (newTune)
+	{
+		mDeferredSpeedChange.Cancel();
+	}
+
 	// Get position before pipeline is teared down
 	if (eTUNETYPE_RETUNE == tuneType)
 	{
@@ -6411,6 +6569,7 @@ void PrivateInstanceAAMP::TuneHelper(TuneType tuneType, bool seekWhilePaused)
 			mpStreamAbstractionAAMP->SetCDAIObject(mCdaiObject);
 			retVal = mpStreamAbstractionAAMP->Init(tuneType);
 		}
+		MarkTrickplayTransition(TrickplayTransitionStage::InitDone);
 	}
 	else
 	{
@@ -6663,6 +6822,7 @@ void PrivateInstanceAAMP::TuneHelper(TuneType tuneType, bool seekWhilePaused)
 		mpStreamAbstractionAAMP->ResetESChangeStatus();
 		mpStreamAbstractionAAMP->ReSetPipelineFlushStatus();
 		mpStreamAbstractionAAMP->Start();
+		MarkTrickplayTransition(TrickplayTransitionStage::Started);
 
 		// Start underflow monitor after successful initialization and Start()
 		if (mpStreamAbstractionAAMP && ISCONFIGSET_PRIV(eAAMPConfig_EnableAampUnderflowMonitor))
@@ -6757,7 +6917,6 @@ void PrivateInstanceAAMP::TuneHelper(TuneType tuneType, bool seekWhilePaused)
  */
 void PrivateInstanceAAMP::ReloadTSB()
 {
-	mEventManager->SetPlayerState(eSTATE_IDLE);
 	mManifestUrl = mTsbSessionRequestUrl + "&reloadTSB=true";
 	// To post player configurations to fog on 1st time tune
 	long configPassCode = -1;
@@ -6818,7 +6977,6 @@ void PrivateInstanceAAMP::Tune(const char *mainManifestUrl,
 			SETCONFIGVALUE_PRIV(AAMP_TUNE_SETTING,eAAMPConfig_LicenseServerUrl,std::string(remapLicenseUrl));
 		}
 	}
-	mEventManager->SetPlayerState(eSTATE_IDLE);
 	mConfig->CustomSearch(mainManifestUrl,mPlayerId,mAppName);
 	AampLogManager::setLogLevel(eLOGLEVEL_INFO);
 	SetSessionId(std::move(sid));
@@ -8727,6 +8885,14 @@ void PrivateInstanceAAMP::Stop( bool sendStateChangeEvent )
 		mAutoResumeTaskPending = false;
 	}
 	DisableDownloads();
+	mDeferredSpeedChange.Cancel();
+	{
+		std::string abandoned = mTrickplayTransitionProfiler.Stop();
+		if (!abandoned.empty())
+		{
+			AAMPLOG_MIL("Trickplay transition %s", abandoned.c_str());
+		}
+	}
 
 	UnblockWaitForDiscontinuityProcessToComplete();
 	if(mTelemetryInterval > 0)
@@ -9251,6 +9417,7 @@ void PrivateInstanceAAMP::InitializeCC(unsigned long decoderHandle)
 void PrivateInstanceAAMP::NotifyFirstFrameReceived(unsigned long ccDecoderHandle)
 {
 	AAMPLOG_TRACE("NotifyFirstFrameReceived()");
+	MarkTrickplayTransition(TrickplayTransitionStage::FirstFrame);
 
 	// In the middle of stop processing we can receive state changing callback
 	AAMPPlayerState state = GetState();
@@ -9728,7 +9895,7 @@ void PrivateInstanceAAMP::UpdateVideoEndProfileResolution(AampMediaType mediaTyp
 /**
  *  @brief updates download metrics to VideoStat object, this is used for VideoFragment as it takes duration for calculation purpose.
  */
-void PrivateInstanceAAMP::UpdateVideoEndMetrics(AampMediaType mediaType, BitsPerSecond bitrate, int curlOrHTTPCode, const std::string& strUrl, double duration, double curlDownloadTime)
+void PrivateInstanceAAMP::UpdateVideoEndMetrics(AampMediaType mediaType, BitsPerSecond bitrate, int curlOrHTTPCode, std::string& strUrl, double duration, double curlDownloadTime)
 {
 	UpdateVideoEndMetrics(mediaType, bitrate, curlOrHTTPCode, strUrl,duration,curlDownloadTime, false,false);
 }
@@ -9819,13 +9986,25 @@ void PrivateInstanceAAMP::CancelVodAdBreak(const std::string &breakId)
 	}
 	else
 	{
-		// Remove from the pending queue if the break has not yet been forwarded to mCdaiObject.
+		// Remove from the pending queues if the break has not yet been forwarded to mCdaiObject.
+		// Its queued alternate contents go too: replayed for an unregistered break, they would
+		// be rejected with an adResolved failure for an ad the application cancelled.
 		auto it = std::remove_if(mPendingVodAdBreaks.begin(), mPendingVodAdBreaks.end(),
 			[&breakId](const PendingVodAdBreak &b) { return b.breakId == breakId; });
-		if (it != mPendingVodAdBreaks.end())
+		size_t breaksRemoved = std::distance(it, mPendingVodAdBreaks.end());
+		mPendingVodAdBreaks.erase(it, mPendingVodAdBreaks.end());
+		size_t adsRemoved = 0;
 		{
-			AAMPLOG_INFO("[AAMP] CancelVodAdBreak id=%s: removed from pending queue", breakId.c_str());
-			mPendingVodAdBreaks.erase(it, mPendingVodAdBreaks.end());
+			std::lock_guard<std::recursive_mutex> guard(mLock);
+			auto acIt = std::remove_if(mPendingAlternateContents.begin(), mPendingAlternateContents.end(),
+				[&breakId](const PendingAlternateContents &ac) { return ac.adBreakId == breakId; });
+			adsRemoved = std::distance(acIt, mPendingAlternateContents.end());
+			mPendingAlternateContents.erase(acIt, mPendingAlternateContents.end());
+		}
+		if (breaksRemoved || adsRemoved)
+		{
+			AAMPLOG_INFO("[AAMP] CancelVodAdBreak id=%s: removed from pending queue (%zu break(s), %zu alternate content(s))",
+				breakId.c_str(), breaksRemoved, adsRemoved);
 		}
 		else
 		{
@@ -9837,7 +10016,7 @@ void PrivateInstanceAAMP::CancelVodAdBreak(const std::string &breakId)
 /**
  * @brief updates download metrics to VideoStat object, this is used for VideoFragment as it takes duration for calculation purpose.
  */
-void PrivateInstanceAAMP::UpdateVideoEndMetrics(AampMediaType mediaType, BitsPerSecond bitrate, int curlOrHTTPCode, const std::string& strUrl, double duration, double curlDownloadTime, bool keyChanged, bool isEncrypted, ManifestData * manifestData)
+void PrivateInstanceAAMP::UpdateVideoEndMetrics(AampMediaType mediaType, BitsPerSecond bitrate, int curlOrHTTPCode, std::string& strUrl, double duration, double curlDownloadTime, bool keyChanged, bool isEncrypted, ManifestData * manifestData)
 {
 	int audioIndex = 1;
 	// ignore for write and aborted errors
@@ -10033,7 +10212,7 @@ void PrivateInstanceAAMP::UpdateVideoEndMetrics(double adjustedRate)
 /**
  * @brief updates download metrics to VideoStat object, this is used for VideoFragment as it takes duration for calculation purpose.
  */
-void PrivateInstanceAAMP::UpdateVideoEndMetrics(AampMediaType mediaType, BitsPerSecond bitrate, int curlOrHTTPCode, const std::string& strUrl, double curlDownloadTime, ManifestData * manifestData)
+void PrivateInstanceAAMP::UpdateVideoEndMetrics(AampMediaType mediaType, BitsPerSecond bitrate, int curlOrHTTPCode, std::string& strUrl, double curlDownloadTime, ManifestData * manifestData)
 {
 	UpdateVideoEndMetrics(mediaType, bitrate, curlOrHTTPCode, strUrl,0,curlDownloadTime, false, false, manifestData);
 }
@@ -10458,6 +10637,21 @@ void PrivateInstanceAAMP::SendHTTPHeaderResponse()
 	}
 }
 
+bool PrivateInstanceAAMP::RejectUnsupportedTrickplayRate(float requestedRate)
+{
+	const bool isTrickRate = (requestedRate != AAMP_NORMAL_PLAY_RATE) && (requestedRate != AAMP_RATE_PAUSE) &&
+		(requestedRate != AAMP_SLOWMOTION_RATE) && (mMediaFormat != eMEDIAFORMAT_PROGRESSIVE);
+	const bool reject = isTrickRate && !mIsIframeTrackPresent;
+	if (reject)
+	{
+		AAMPLOG_WARN("Ignoring trickplay. Not supported for this stream (no iframe source or no video)");
+		// Report the speed the player is still at, so the application resets its requested speed
+		const float currentRate = mSinkPaused.load() ? AAMP_RATE_PAUSE : rate;
+		NotifySpeedChanged(currentRate, false);
+	}
+	return reject;
+}
+
 std::vector<float> PrivateInstanceAAMP::getSupportedPlaybackSpeeds(void)
 {
 	std::vector<float> supportedPlaybackSpeeds = { 0,1 };
@@ -10544,16 +10738,12 @@ void PrivateInstanceAAMP::SendMediaMetadataEvent(void)
 	event->setMediaFormat(mMediaFormatName[mMediaFormat]);
 
 	// Populate audio metadata (codec, mixType, isAtmos).
-	// previousAudioType (AudioType) tracks the DASH-selected audio type;
-	// eAUDIO_ATMOS means a JOC-flagged EC-3 track was selected on DASH.
-	// mPreviousAudioType (StreamOutputFormat) tracks the HLS-selected audio
-	// type; FORMAT_AUDIO_ES_ATMOS means an Atmos ES track was selected on HLS.
-	// Both trackers are checked so that isAtmos is correct for DASH and HLS.
+	// Track the selected output format across HLS and DASH so Atmos metadata
+	// remains accurate after track and period transitions.
 	AudioTrackInfo currentAudioTrack;
 	if (mpStreamAbstractionAAMP && mpStreamAbstractionAAMP->GetCurrentAudioTrack(currentAudioTrack))
 	{
-		bool isAtmos = (previousAudioType == eAUDIO_ATMOS) ||
-		               (mPreviousAudioType == FORMAT_AUDIO_ES_ATMOS);
+		bool isAtmos = (mPreviousAudioType == FORMAT_AUDIO_ES_ATMOS);
 		event->SetAudioMetaData(currentAudioTrack.codec, currentAudioTrack.mixType, isAtmos);
 	}
 
@@ -10595,9 +10785,10 @@ void PrivateInstanceAAMP::SendBlockedEvent(const std::string & reason, const std
 /**
  * @brief  Generate WatermarkSessionUpdate event based on args passed.
  */
-void PrivateInstanceAAMP::SendWatermarkSessionUpdateEvent(uint32_t sessionHandle, uint32_t status, const std::string &system)
+void PrivateInstanceAAMP::SendWatermarkSessionUpdateEvent(const std::string& sessionHandle, uint32_t status, const std::string &system)
 {
-	AAMPLOG_INFO("Sending WatermarkSessionUpdateEvent status %d system %s GetSessionId() %s",status,system.c_str(), GetSessionId().c_str());
+	AAMPLOG_INFO("[SessionIdString] AAMP sending WatermarkSessionUpdateEvent sessionHandle='%s' status=%u system=%s playbackSessionId=%s",
+		sessionHandle.c_str(), status, system.c_str(), GetSessionId().c_str());
 	WatermarkSessionUpdateEventPtr event = std::make_shared<WatermarkSessionUpdateEvent>(sessionHandle, status, system, GetSessionId());
 	SendEvent(event,AAMP_EVENT_ASYNC_MODE);
 }
@@ -11835,6 +12026,7 @@ void PrivateInstanceAAMP::ApplyPausedDownloadPolicy()
  */
 void PrivateInstanceAAMP::NotifyFirstVideoFrameDisplayed()
 {
+	MarkTrickplayTransition(TrickplayTransitionStage::FirstFrame);
 	// Serialises with CancelPauseOnFirstVideoFrame()/RearmPauseOnFirstVideoFrame() in SetRate().
 	// Unlock before calling SetState(). This ensures that any state change notifications triggered by SetState()
 	// do not cause a deadlock with mFragmentCachingLock.
@@ -11907,6 +12099,7 @@ bool PrivateInstanceAAMP::SetStateBufferingIfRequired()
 	// a download that may never arrive.
 	if(IsFragmentCachingRequired() && mpStreamAbstractionAAMP)
 	{
+		// Initial caching is tracked on the video track (MediaTrack::UpdateTSAfterFetchStats)
 		MediaTrack *video = mpStreamAbstractionAAMP->GetMediaTrack(eTRACK_VIDEO);
 		if(video && video->CompleteInitialCachingIfTargetMet(GetInitialBufferDuration()))
 		{
@@ -12081,14 +12274,10 @@ std::string PrivateInstanceAAMP::GetAudioTrackInfo()
 				{
 					cJSON_AddStringToObject(item, "mixType", trackInfo.mixType.c_str());
 				}
-				// isAtmos: derived from both audio-type trackers so that
-				// getAudioTrackInfo() reflects the real-time Atmos status for both
-				// DASH (previousAudioType == eAUDIO_ATMOS) and HLS
-				// (mPreviousAudioType == FORMAT_AUDIO_ES_ATMOS) after period
-				// transitions (where mediaMetadata is not re-fired).
+				// Preserve the current Atmos status across period transitions,
+				// where mediaMetadata is not re-fired.
 				cJSON_AddBoolToObject(item, "isAtmos",
-				                      (previousAudioType == eAUDIO_ATMOS) ||
-				                      (mPreviousAudioType == FORMAT_AUDIO_ES_ATMOS));
+				                      mPreviousAudioType == FORMAT_AUDIO_ES_ATMOS);
 				if (!trackInfo.mType.empty())
 				{
 					cJSON_AddStringToObject(item, "type", trackInfo.mType.c_str());
@@ -12323,10 +12512,11 @@ void PrivateInstanceAAMP::SetTextTrack(int trackId, char *data)
 					{
 						if(mMediaFormat == eMEDIAFORMAT_DASH)
 						{
-							const char* jsonData = createJsonData(track);
+							char* jsonData = createJsonData(track);
 							if(NULL != jsonData)
 							{
 								SetPreferredTextLanguages(jsonData);
+								cJSON_free(jsonData);
 							}
 						}
 						else
@@ -12802,16 +12992,33 @@ void PrivateInstanceAAMP::EnableContentRestrictions()
 /**
  *  @brief Add async task to scheduler
  */
-int PrivateInstanceAAMP::ScheduleAsyncTask(IdleTask task, void *arg, std::string taskName)
+int PrivateInstanceAAMP::ScheduleAsyncTask(IdleTask task, void *arg, std::string taskName, std::shared_ptr<void> owner)
 {
 	int taskId = AAMP_TASK_ID_INVALID;
 	if (mScheduler)
 	{
-		taskId = mScheduler->ScheduleTask(AsyncTaskObj(task, arg, std::move(taskName)));
+		taskId = mScheduler->ScheduleTask(AsyncTaskObj(task, arg, std::move(taskName), AAMP_TASK_ID_INVALID, std::move(owner)));
 		if (taskId == AAMP_TASK_ID_INVALID)
 		{
 			AAMPLOG_ERR("mScheduler returned invalid ID, dropping the schedule request!");
 		}
+	}
+	else if (owner)
+	{
+		// g_idle_add carries only a raw pointer, so wrap the owner with the task
+		struct IdleOwned
+		{
+			IdleTask task;
+			void *arg;
+			std::shared_ptr<void> owner;
+		};
+		auto *idle = new IdleOwned{task, arg, std::move(owner)};
+		taskId = g_idle_add_full(G_PRIORITY_DEFAULT_IDLE, [](gpointer data) -> gboolean {
+			auto *i = static_cast<IdleOwned *>(data);
+			return i->task(i->arg) ? G_SOURCE_CONTINUE : G_SOURCE_REMOVE;
+		}, idle, [](gpointer data) {
+			delete static_cast<IdleOwned *>(data);
+		});
 	}
 	else
 	{
@@ -13446,6 +13653,13 @@ void PrivateInstanceAAMP::SetPreferredLanguages(const char *languageList, const 
 									AAMPLOG_INFO("Recreate the TSB Session Manager");
 									CreateTsbSessionManager();
 									SetLocalAAMPTsbInjection(false);
+									{
+										// Local TSB keeps the StreamAbstraction object across the retune, so its
+										// destructor does not release the curl handles; TuneHelper() will call
+										// Init(), which takes a fresh set and would otherwise leak these.
+										auto syncLock = SyncLock();
+										CurlTerm(eCURLINSTANCE_VIDEO, DEFAULT_CURL_INSTANCE_COUNT);
+									}
 									TuneHelper(eTUNETYPE_SEEKTOLIVE);
 								}
 								else
@@ -13941,6 +14155,13 @@ void PrivateInstanceAAMP::SetPreferredTextLanguages(const char *param)
 							AAMPLOG_INFO("Recreate the TSB Session Manager and Tune to Live");
 							CreateTsbSessionManager();
 							SetLocalAAMPTsbInjection(false);
+							{
+								// Local TSB keeps the StreamAbstraction object across the retune, so its
+								// destructor does not release the curl handles; TuneHelper() will call
+								// Init(), which takes a fresh set and would otherwise leak these.
+								auto syncLock = SyncLock();
+								CurlTerm(eCURLINSTANCE_VIDEO, DEFAULT_CURL_INSTANCE_COUNT);
+							}
 							TuneHelper(eTUNETYPE_SEEKTOLIVE);
 						}
 						else

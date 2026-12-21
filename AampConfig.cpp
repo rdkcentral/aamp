@@ -234,6 +234,7 @@ static const ConfigLookupEntryString mConfigLookupTableString[AAMPCONFIG_STRING_
 	{"","tsbType", eAAMPConfig_TsbType, false},
 	{DEFAULT_TSB_LOCATION,"tsbLocation",eAAMPConfig_TsbLocation, true},
 	{"","networkPersonaFile", eAAMPConfig_NetworkPersonaFile, false},
+	{"","rialtoSimBackend", eAAMPConfig_RialtoSimBackend, false},
 };
 
 /**
@@ -387,6 +388,7 @@ static const ConfigLookupEntryBool mConfigLookupTableBool[AAMPCONFIG_BOOL_COUNT]
 	{false, "enableEventProfiling", eAAMPConfig_EnableEventProfiling, false},
 	{false, "enableNetworkPersonaLogging", eAAMPConfig_EnableNetworkPersonaLogging, false},
 	{false, "disableTTML", eAAMPConfig_DisableTTML, false},
+	{true, "deferTrickplaySpeedChangedEvent", eAAMPConfig_DeferTrickplaySpeedChangedEvent, false},
 };
 
 #define CONFIG_INT_ALIAS_COUNT 2

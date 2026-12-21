@@ -1,8 +1,8 @@
 ---
+name: verify-direct-rialto-docs
 description: 'Check the Direct Rialto documentation in docs/direct-rialto against the current implementation, and correct it where it is wrong, stale or incomplete.'
-agent: agent
+disable-model-invocation: true
 ---
-
 # Task: Verify and update the Direct Rialto documentation
 
 ## Objective

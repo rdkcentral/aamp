@@ -269,6 +269,10 @@ void MediaTrack::FlushFragments()
 {
 }
 
+void MediaTrack::FlushFragmentsLocked()
+{
+}
+
 BitsPerSecond MediaTrack::GetCurrentBandWidth()
 {
 	return 0;
@@ -352,8 +356,10 @@ uint32_t MediaTrack::GetManifestUpdateCounter()
 	return 0;
 }
 
-bool MediaTrack::WaitForCachedFragmentInjected(int timeoutMs)
+bool MediaTrack::WaitForCachedFragmentInjected(int timeoutMs, const std::atomic<bool> *cancel, uint32_t minFreeFragments)
 {
+	(void)cancel;
+	(void)minFreeFragments;
 	return true;
 }
 bool MediaTrack::CheckForDiscontinuity(CachedFragment* cachedFragment, bool& fragmentDiscarded, bool& isDiscontinuity, bool &ret)
@@ -533,6 +539,10 @@ double StreamAbstractionAAMP::GetBufferValue(MediaTrack *track)
 }
 void MediaTrack::SetCachedFragmentSize(size_t size)
 {
+	if (size > 0 && size <= MAX_CACHED_FRAGMENTS_PER_TRACK)
+	{
+		mCachedFragmentSize = size;
+	}
 }
 void StreamAbstractionAAMP::UpdateStreamInfoBitrateData(int profileIndex, StreamInfo &cacheFragStreamInfo)
 {

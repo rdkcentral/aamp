@@ -39,7 +39,9 @@ Every L1 test suite directory must contain at minimum these three files:
 
 Additional `*TestCases.cpp` files are acceptable when a suite needs separate
 fixtures, parameterized tests, or the test count is large enough to warrant
-splitting for readability.
+splitting for readability. Many older suites do not follow this naming (for
+example `AampTimeTests/` uses `validateAampTimeOverloads.cpp`); apply it to new
+suites and do not rename existing ones unless asked.
 
 ### Naming Convention
 
@@ -118,7 +120,6 @@ aamp_utest_run_add(${EXEC_NAME})
 - **Only include the component being tested** in `AAMP_SOURCES`.
 - **Do not add real dependency `.cpp` files** (e.g., `AampConfig.cpp`)
   if a fake in `test/utests/fakes/` already provides them.
-- Include `test/utests/mocks/` headers with `SYSTEM` to suppress warnings.
 - All new files require the RDK copyright header.
 - All test cases require Doxygen tags.
 

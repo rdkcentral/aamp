@@ -125,13 +125,6 @@ namespace aamp
 		 */
 		bool IsEmpty();
 
-		/**
-		 * @brief Gets the number of workers.
-		 *
-		 * @return The number of workers.
-		 */
-		size_t GetWorkerCount();
-
 	private:
 		std::unordered_map<AampMediaType, std::shared_ptr<AampTrackWorker>> mWorkers;
 		std::mutex mMutex; // Protect access to the workers map

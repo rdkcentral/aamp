@@ -186,7 +186,7 @@ def handle_request(request):
 
 - [AAMP Architecture](../ARCHITECTURE.md)
 - [C++ Coding Guidelines](../.github/instructions/cpp.instructions.md)
-- [Testing Guidelines](../.github/instructions/testing.instructions.md)
+- [Testing Guidelines](../.github/skills/aamp-l1-testing/SKILL.md)
 - [AAMP README](../README.md)
 
 ---
@@ -197,7 +197,7 @@ Found a bug or want to contribute?
 
 1. Check [CMCD-Bugs-and-Gaps.md](CMCD-Bugs-and-Gaps.md) for known issues
 2. Follow [C++ coding guidelines](../.github/instructions/cpp.instructions.md)
-3. Add tests per [testing guidelines](../.github/instructions/testing.instructions.md)
+3. Add tests per [testing guidelines](../.github/skills/aamp-l1-testing/SKILL.md)
 4. Submit PR with clear description
 
 ---

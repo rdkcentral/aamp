@@ -2,46 +2,49 @@
 
 Before creating or reviewing an L1 test, define the assumed behavioral contract.
 
-## Required First Step
+## Required first step
 
 State all of the following before proposing tests:
-- Intended purpose of the component or method
-- Success behavior
-- Failure behavior
-- Invariants
-- Edge cases
-- Observable outcomes
+- intended purpose of the component or method
+- success behavior
+- failure behavior
+- invariants
+- edge cases
+- observable outcomes
 
-## Preferred Oracle Sources
+## Preferred oracle sources
 
-Use these sources in order of priority:
-1. Explicit comments or docs
-2. Public API semantics
-3. Caller expectations
-4. Error handling behavior
-5. Bug or regression intent
-6. Nearby validated tests
+Use these sources in order:
+1. explicit comments or docs
+2. public API semantics
+3. caller expectations
+4. error handling behavior
+5. bug or regression intent
+6. nearby validated tests
 
-## Never Use These as the Sole Oracle
+## Never use these as the sole oracle
 
-- Current internal implementation details
-- Fake or mock behavior
-- Incidental private state with no behavioral meaning
-- Assertions that merely restate configured mock return values
+- current internal implementation details
+- fake or mock behavior
+- incidental private state with no behavioral meaning
+- assertions that merely restate configured mock return values
 
-## Required Test Design Rule
+## Required test design rule
 
 If a proposed test can only be justified by
 "the code currently behaves this way"
 then reject or rewrite the test.
 
-## Testability Assessment
+## Testability assessment
 
-Before writing tests for a method, assess whether it is testable at L1:
+Before writing tests for a method, assess whether it is testable at L1.
+The thresholds below are **advisory heuristics**, not hard gates — use
+judgement and consider the component context.
 
-**Warning signs that a method is too complex for L1:**
-- Requires more than ~5 mock setups to reach a single code path
-- Has cyclomatic complexity > 15 (use `/cyclomatic-complexity` to measure)
+**Warning signs that a method is likely too complex for L1:**
+- Requires roughly 5 or more mock setups to reach a single code path
+- Cyclomatic complexity in the high teens or above (use
+  `/cyclomatic-complexity` to measure)
 - Mixes I/O, state mutation, and control flow in a single method
 - Requires reaching into private state to verify outcomes
 - Has deeply nested conditionals that make path isolation impractical
@@ -56,10 +59,10 @@ Before writing tests for a method, assess whether it is testable at L1:
 Do not write brittle, implementation-coupled tests just to achieve coverage
 on an overly complex method.
 
-## Required Output During Review
+## Required output during review
 
 For each test, state:
-- Assumed contract
-- Oracle for correctness
-- Fake/mock assumptions
-- Overfitting risk
+- assumed contract
+- oracle for correctness
+- fake/mock assumptions
+- overfitting risk

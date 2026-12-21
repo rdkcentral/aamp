@@ -1660,7 +1660,7 @@ void TrackState::FetchFragment()
 			//update videoend info
 			aamp->UpdateVideoEndMetrics((IS_FOR_IFRAME(iCurrentRate, type) ? eMEDIATYPE_IFRAME : (AampMediaType)(type)),
 										lbwd,
-										((iFogErrorCode > 0) ? iFogErrorCode : http_error), GetEffectivePlaylistUrl(), fragmentDurationSeconds, downloadTime, bKeyChanged, fragmentEncrypted);
+										((iFogErrorCode > 0) ? iFogErrorCode : http_error), this->mEffectiveUrl, fragmentDurationSeconds, downloadTime, bKeyChanged, fragmentEncrypted);
 			return;
 		}
 
@@ -1716,7 +1716,7 @@ void TrackState::FetchFragment()
 			// update videoend info
 			aamp->UpdateVideoEndMetrics( (IS_FOR_IFRAME(iCurrentRate,type)? eMEDIATYPE_IFRAME:(AampMediaType)(type) ),
 									lbwd,
-									((iFogErrorCode > 0 ) ? iFogErrorCode : http_error), GetEffectivePlaylistUrl(), cachedFragment->duration, downloadTime, bKeyChanged, fragmentEncrypted);
+									((iFogErrorCode > 0 ) ? iFogErrorCode : http_error), this->mEffectiveUrl, cachedFragment->duration, downloadTime, bKeyChanged, fragmentEncrypted);
 
 			const auto early_processing = aamp->mConfig->IsConfigSet(eAAMPConfig_EarlyID3Processing);
 			if (early_processing && playContext && aamp->IsEventListenerAvailable(AAMP_EVENT_ID3_METADATA))
@@ -3457,10 +3457,10 @@ AAMPStatusType StreamAbstractionAAMP_HLS::Init(TuneType tuneType)
 
 				// Configure Subtitle track for the playback
 				ConfigureTextTrack();
-				
+
 				// Check for text track changes and notify
 				NotifyTextTrackChanges();
-				
+
 				if(aamp->UsingRialto() && (currentTextTrackProfileIndex == -1))
 				{
 					AAMPLOG_INFO("usingRialto - No default text track is selected,configure default text track for rialto");
@@ -4177,7 +4177,7 @@ AAMPStatusType StreamAbstractionAAMP_HLS::Init(TuneType tuneType)
 		}
 		/*Adjust for discontinuity*/
 		if ((audio->enabled) && (aamp->IsLive()) && !ISCONFIGSET(eAAMPConfig_AudioOnlyPlayback))
-		{ 
+		{
 			auto discontinuityIndexCount = video->mDiscontinuityIndex.size();
 			if (discontinuityIndexCount > 0)
 			{
@@ -4582,7 +4582,7 @@ void TrackState::SwitchSubtitleTrack()
 
 		AAMPLOG_INFO("Preparing to flush fragments and switch playlist");
 		// Flush all counters, reset the playlist URL and refresh the playlist
-		FlushFragments();
+		FlushFragmentsLocked();
 		aamp_ResolveURL(mPlaylistUrl, aamp->GetManifestUrl(), context->GetPlaylistURI(type).c_str(), ISCONFIGSET(eAAMPConfig_PropagateURIParam));
 		if(aamp->IsLive())
 		{
@@ -5416,7 +5416,7 @@ void StreamAbstractionAAMP_HLS::HandleSleThumbnailData(double tStart, double tEn
 
 		}
 	}
-	indexedTileEndTime = tEnd; // Copy the end time. If the end time has changed, update indexedTileEndTime to the new value. 
+	indexedTileEndTime = tEnd; // Copy the end time. If the end time has changed, update indexedTileEndTime to the new value.
 }
 /**
  * @brief Function to fetch the thumbnail data.
@@ -6222,7 +6222,6 @@ bool TrackState::FetchInitFragmentHelper(int &http_code, bool forcePushEncrypted
 	}
 	std::string line;
 	std::getline(initFragmentUrlStream, line);
-	std::string effectivePlaylistUrl = mEffectiveUrl;
 	ReleasePlaylistLock();
 	if (!line.empty())
 	{
@@ -6282,11 +6281,9 @@ bool TrackState::FetchInitFragmentHelper(int &http_code, bool forcePushEncrypted
 		}
 		if (!uri.empty())
 		{
-			AcquirePlaylistLock();
 			getNextFetchRequestUri();
-			ReleasePlaylistLock();
 			std::string fragmentUrl;
-			aamp_ResolveURL(fragmentUrl, effectivePlaylistUrl, uri.c_str(), ISCONFIGSET(eAAMPConfig_PropagateURIParam));
+			aamp_ResolveURL(fragmentUrl, mEffectiveUrl, uri.c_str(), ISCONFIGSET(eAAMPConfig_PropagateURIParam));
 			std::string tempEffectiveUrl;
 			CachedFragment* cachedFragment = GetFetchBuffer(true);
 			if (!cachedFragment)
@@ -6340,7 +6337,7 @@ bool TrackState::FetchInitFragmentHelper(int &http_code, bool forcePushEncrypted
 #endif /* CHECK_PERFORMANCE */
 
 				int main_error = context->getOriginalCurlError(http_code);
-				aamp->UpdateVideoEndMetrics(actualType, this->GetCurrentBandWidth(), main_error, effectivePlaylistUrl, downloadTime.inSeconds());
+				aamp->UpdateVideoEndMetrics(actualType, this->GetCurrentBandWidth(), main_error, mEffectiveUrl, downloadTime.inSeconds());
 
 				if (fetched)
 				{
@@ -7090,7 +7087,7 @@ void TrackState::SwitchAudioTrack()
 		LoadNewAudio(true);
 		seamlessAudioSwitchInProgress = true;
 
-		FlushFragments();
+		FlushFragmentsLocked();
 		context->ReassessAndResumeAudioTrack(true);
 		context->ConfigureAudioTrack();
 
@@ -7214,8 +7211,8 @@ void StreamAbstractionAAMP_HLS::PopulateAudioAndTextTracks()
 				AAMPLOG_INFO("StreamAbstractionAAMP_HLS:: Text Track - lang:%s, isCC:%d, group_id:%s, name:%s, instreamID:%s, characteristics:%s", language.c_str(), media.isCC, media.group_id.c_str(), media.name.c_str(), media.instreamID.c_str(), media.characteristics.c_str());
 				if (!disableWebVTT || media.isCC)
 				{
-					mTextTracks.push_back(TextTrackInfo(std::move(index), std::move(language), media.isCC, media.group_id, media.name, media.instreamID, media.characteristics,0));	
-				}	
+					mTextTracks.push_back(TextTrackInfo(std::move(index), std::move(language), media.isCC, media.group_id, media.name, media.instreamID, media.characteristics,0));
+				}
 			}
 			i++;
 		}
@@ -7229,7 +7226,7 @@ void StreamAbstractionAAMP_HLS::PopulateAudioAndTextTracks()
 		{
 			aamp->NotifyAudioTracksChanged();
 		}
-		
+
 		// Update closed caption track info
 		std::vector<TextTrackInfo> textTracksCopy;
 		std::copy_if(begin(mTextTracks), end(mTextTracks), back_inserter(textTracksCopy), [](const TextTrackInfo& e){return e.isCC;});
@@ -7251,12 +7248,12 @@ void StreamAbstractionAAMP_HLS::PopulateAudioAndTextTracks()
 void StreamAbstractionAAMP_HLS::NotifyTextTrackChanges()
 {
 	// Check if text track has changed from a valid previous selection
-	bool tracksChanged = (aamp->mCurrentTextTrackIndex != -1 && 
+	bool tracksChanged = (aamp->mCurrentTextTrackIndex != -1 &&
 	                      aamp->mCurrentTextTrackIndex != currentTextTrackProfileIndex);
-	
+
 	// Update current track index
 	aamp->mCurrentTextTrackIndex = currentTextTrackProfileIndex;
-	
+
 	// Send notification if track changed
 	if (tracksChanged)
 	{

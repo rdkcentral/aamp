@@ -104,6 +104,9 @@ void AampDrmBridge::clearSessions()
 	AampDRMLicenseManager *licMgr = m_aamp->mDRMLicenseManager;
 	if (licMgr && licMgr->mDrmSessionManager)
 	{
+		// Calls the session manager directly, so a cleanup request from
+		// AampDRMLicenseManager::scheduleDrmSessionCleanup() stays pending.
+		// That is harmless: every session is cleared here anyway.
 		licMgr->mDrmSessionManager->clearDrmSession(/*forceClearSession=*/true);
 	}
 }

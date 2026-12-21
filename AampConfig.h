@@ -244,6 +244,7 @@ typedef enum
 	eAAMPConfig_EnableEventProfiling,			/**< Enable event round-trip time profiling (async queue dwell + sync delivery). Default: false */
 	eAAMPConfig_EnableNetworkPersonaLogging,	/**< Collect network metrics and log the JSON persona on Stop. Default: false */
 	eAAMPConfig_DisableTTML,					/**< Config to disable/exclude TTML tracks in DASH (default: TTML enabled) */
+	eAAMPConfig_DeferTrickplaySpeedChangedEvent,	/**< Send AAMP_EVENT_SPEED_CHANGED for fast forward/rewind only once the first fragment at the new rate has been injected. Default: true */
 	eAAMPConfig_BoolMaxValue				/**< Max value of bool config always last element */	
 
 } AAMPConfigSettingBool;
@@ -418,6 +419,7 @@ typedef enum
 	eAAMPConfig_TsbType,
 	eAAMPConfig_TsbLocation,                                                        /**< tsbType location for local TSB storage*/
 	eAAMPConfig_NetworkPersonaFile,                                                 /**< Path to network persona JSON for simulated latency injection (test only) */
+	eAAMPConfig_RialtoSimBackend,                                                   /**< Rialto simulator pipeline backend for Direct Rialto: "sim" or "gst"; exported as RIALTO_SIM_BACKEND (simulator builds only) */
 	eAAMPConfig_StringMaxValue						/**< Max value for string config always last element */
 } AAMPConfigSettingString;
 #define AAMPCONFIG_STRING_COUNT (eAAMPConfig_StringMaxValue)

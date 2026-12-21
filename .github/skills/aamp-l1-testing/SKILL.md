@@ -45,9 +45,11 @@ See [oracle-design.md](oracle-design.md) for the full oracle derivation process.
 
 ### 4. Assess Testability
 
-If the method requires > 5 mock setups for one path, has cyclomatic
-complexity > 15, or mixes I/O + state + control flow, flag it as needing
-refactoring before L1 testing.
+Assess whether the method is practically testable at L1 using the contextual
+heuristics in [oracle-design.md](oracle-design.md#testability-assessment).
+They are warning signs, not hard gates: if several apply, state the
+testability concern and choose between refactoring, a narrower test, or
+deferring to L2, rather than refusing to test on a threshold alone.
 
 ### 5. Write the Test
 

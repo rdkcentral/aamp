@@ -221,12 +221,25 @@ JSValueRef JSValueMakeBoolean(JSContextRef ctx, bool boolean)
 
 JS_EXPORT JSValueRef JSValueMakeNumber(JSContextRef ctx, double number)
 {
+	if (g_mockJavaScriptCore != nullptr)
+	{
+		return g_mockJavaScriptCore->JSValueMakeNumber(ctx, number);
+	}
 	return NULL;
 }
 
 JSValueRef JSValueMakeString(JSContextRef ctx, JSStringRef string)
 {
+	if (g_mockJavaScriptCore != nullptr)
+	{
+		return g_mockJavaScriptCore->JSValueMakeString(ctx, string);
+	}
 	return NULL;
+}
+
+std::string FakeJSStringGetValue(JSStringRef string)
+{
+	return string ? reinterpret_cast<JsonValueInternal *>(string)->sVal : std::string();
 }
 
 JSValueRef JSValueMakeUndefined(JSContextRef ctx)
