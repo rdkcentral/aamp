@@ -214,8 +214,8 @@ Configuration options are passed to AAMP using the UVE `initConfig()` method. Th
 | licenseProxy | String | - | Network proxy to use for license requests (Format same as network proxy). |
 | initialBuffer | Number | 0 | Pre-tune buffering (seconds) before playback start. With default of 0, player starts playback with 1st segment downloaded. |
 | downloadBuffer | Number | 4 | Max number of segments which can be cached ahead of play head (including initialization header segment). This applies to every track type (Video/Audio/Text). This is player buffer in addition to streamer playback buffer which varies with platform. |
-| bulkTimedMetadata | Boolean | false | Send timed metadata using single JSON array string instead of individual events. Available starting with version 0.8. |
-| bulkTimedMetadataLive | Boolean | false | Equivalent of bulkTimedMetadata delivered also for live streams. Available starting with version 6.12. |
+| bulkTimedMetadata | Boolean | false | Send timed metadata in a single JSON-array event instead of individual `timedMetadata` events. Available starting with version 0.8. |
+| bulkTimedMetadataLive | Boolean | false | Enable bulk timed-metadata reporting for live streams. This setting can be enabled independently of `bulkTimedMetadata`. Available starting with version 6.12. |
 | parallelPlaylistDownload | Boolean | true | Optional optimization – download audio and video playlists in parallel for HLS. Available starting with version 0.8. |
 | parallelPlaylistRefresh | Boolean | true | Optionally disable audio/video playlist parallel download for linear (only for HLS). |
 | preCachePlaylistTime | Number | - | Optionally enable pre-caching of playlist and time window for cache (minutes). Available in version 1.0. |
@@ -1904,7 +1904,8 @@ event-specific properties; properties that are conditional are identified.
 - class: number (included for detailed SecClient/SecManager DRM failures)
 - reason: number (included with class)
 - businessStatus: number (included with class)
-- responseData: string (raw failure response body; included only when non-empty)
+- responseData: string (raw failure response body, or the literal `"undefined"`
+  for a direct HTTP license failure with an empty body; omitted when unset)
 
 **Description:**
 - Supported UVE version 0.7 and above.
@@ -2009,7 +2010,7 @@ event-specific properties; properties that are conditional are identified.
 - hasDrm: boolean
 - isLive: boolean
 - programStartTime: number
-- producerReferenceClockOffset: number
+- producerReferenceClockOffset: number (seconds)
 - DRM: string
 - tsbDepthMs: number
 - url: string
@@ -2096,10 +2097,20 @@ event-specific properties; properties that are conditional are identified.
 **Event Payload:**
 - sessionId: string Refer to [load](#load-uri_autoplay_tuneparams) API for details
 - timedMetadatas: string (JSON-encoded array)
+  - Each array item contains:
+    - name: string
+    - id: string
+    - timeMs: number (milliseconds)
+    - durationMs: number (milliseconds)
+    - data: string
 
 **Description:**
 - Combines timed metadata in one JSON-encoded string and fires a single event
-  when `bulkTimedMetadata` is enabled.
+  when either `bulkTimedMetadata` or `bulkTimedMetadataLive` is enabled.
+- `bulkTimedMetadataLive` can be enabled on its own to use bulk reporting for
+  live streams; it does not require `bulkTimedMetadata`.
+- Emitted only when subscribed tags are enabled and there is metadata to
+  report.
 
 ---
 
@@ -2337,7 +2348,7 @@ event-specific properties; properties that are conditional are identified.
 | code | number | Access status value from DRM system |
 | description | string | Human-readable access status string |
 | headers | string[] | HTTP response headers from the license request; included when `sendLicenseResponseHeaders` is enabled and at least one header is available |
-| body | object | Parsed license response body; may be empty |
+| body | object | String-valued fields extracted from a nonempty direct HTTP license error response when `sendLicenseResponseHeaders` is enabled. Empty when no fields are available. |
 | networkMetrics | string | **JSON-encoded** telemetry string. Must be `JSON.parse()`d before accessing individual fields. See schema below |
 
 **Description:**
@@ -2437,7 +2448,12 @@ Keys present only when `req` = `0` (DRM_GET_LICENSE — direct HTTP/curl path). 
 
 **Description:**
 - Supported UVE version 0.8 and above.
-- Confirmation that an upcoming ad's main manifest has been successfully downloaded and parsed.
+- Sent when resolution of an upcoming ad completes, whether it succeeds or
+  fails. `resolvedStatus` is `true` when the ad manifest was downloaded and
+  parsed successfully, and `false` when resolution failed.
+- Check `resolvedStatus` before treating the ad as ready. On failure,
+  `errorCode` and `errorDescription` provide the reason; they may be empty
+  on success.
 
 ---
 
@@ -2464,7 +2480,15 @@ Keys present only when `req` = `0` (DRM_GET_LICENSE — direct HTTP/curl path). 
 
 **Description:**
 - Supported UVE version 0.8 and above.
-- Sent upon completion of an ad break (back to main content) - it is NOT sent (per previously agreed contract) if user does trickplay or seek to abort ad playback
+- Sent when an ad break ends. In DASH CDAI, `reason` distinguishes the
+  outcome:
+  - `completed`: the ad break ended normally.
+  - `early_return`: ad playback was cancelled or returned early.
+  - `error`: ad playback failed.
+- The stitched VOD path currently sends an empty string for `reason`; do not
+  interpret an empty value as one of the DASH CDAI outcomes.
+- Per the existing contract, this event is not sent when the user uses
+  trickplay or seek to abort ad playback.
 
 ---
 
@@ -2666,10 +2690,12 @@ Example:
 
 **Description:**
 - Supported UVE version 8.09 and above.
-- Fired when playback reaches the configured lookahead point before a
-  registered VOD ad break. `insertionPointSec` is on the source-content
-  timeline; `breakDurationSec` is advisory, and both values are in seconds.
-- The application can use this event to trigger the ad-decision request.
+- For DASH VOD with `client-dai` enabled, fires once playback reaches the
+  point `vodAdBreakLookaheadSec` seconds before a registered break.
+  `insertionPointSec` is on the source-content timeline; `breakDurationSec`
+  is advisory. Both fields are in seconds.
+- Use this event to request ads at runtime only when not stitching the manifest.
+  For manifest stitching, resolve ads before `load()`.
 
 ---
 
