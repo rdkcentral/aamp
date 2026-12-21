@@ -1854,6 +1854,8 @@ PrivateInstanceAAMP::PrivateInstanceAAMP(AampConfig *config) : mReportProgressPo
 	mAampCacheHandler = new AampCacheHandler(mPlayerId);
 	// Create the event manager for player instance
 	mEventManager = new AampEventManager(mPlayerId);
+	// Apply profiling config immediately so it is active before the first tune
+	EnableEventProfiling();
 	// Create the CMCD collector
 	mCMCDCollector = new AampCMCDCollector();
 
@@ -5707,6 +5709,7 @@ void PrivateInstanceAAMP::TeardownStream(bool newTune, bool disableDownloads)
 	EnableLatencyMonitor(false);
 	lock.unlock();
 	{
+		const auto streamAbstractionStopStartMs = NOW_STEADY_TS_MS;
 		// Using StreamLock to make sure this is not interfering with GetFile() from PreCachePlaylistDownloadTask
 		std::lock_guard<std::recursive_mutex> streamLock(mStreamLock);
 		if (mpStreamAbstractionAAMP)
@@ -5714,7 +5717,7 @@ void PrivateInstanceAAMP::TeardownStream(bool newTune, bool disableDownloads)
 			AAMPLOG_INFO("TeardownStream: Stopping StreamAbstraction");
 			mpStreamAbstractionAAMP->StopUnderflowMonitor();
 			mpStreamAbstractionAAMP->Stop(disableDownloads);
-
+			AAMPLOG_MIL("StreamAbstraction stop took %lld ms", (long long)(NOW_STEADY_TS_MS - streamAbstractionStopStartMs));
 			if(mContentType == ContentType_HDMIIN)
 			{
 				StreamAbstractionAAMP_HDMIIN::ResetInstance();
@@ -5733,6 +5736,7 @@ void PrivateInstanceAAMP::TeardownStream(bool newTune, bool disableDownloads)
 				}
 			}
 		}
+		AAMPLOG_MIL("Total release time for StreamAbstraction %lld ms", (long long)(NOW_STEADY_TS_MS - streamAbstractionStopStartMs));
 	}
 	m_lastSubClockSyncTime = std::chrono::system_clock::time_point();
 
@@ -5756,7 +5760,9 @@ void PrivateInstanceAAMP::TeardownStream(bool newTune, bool disableDownloads)
 				StreamSink *sink = AampStreamSinkManager::GetInstance().GetStreamSink(this);
 				if (sink)
 				{
+					const auto sinkFlushStartMs = NOW_STEADY_TS_MS;
 					sink->Flush(0, rate);
+					AAMPLOG_MIL("Sink flush took %lld ms", (long long)(NOW_STEADY_TS_MS - sinkFlushStartMs));
 				}
 			}
 		}
@@ -5777,7 +5783,9 @@ void PrivateInstanceAAMP::TeardownStream(bool newTune, bool disableDownloads)
 				StreamSink *sink = AampStreamSinkManager::GetInstance().GetStoppingStreamSink(this);
 				if (sink)
 				{
+					const auto sinkStopStartMs = NOW_STEADY_TS_MS;
 					sink->Stop(!newTune);
+					AAMPLOG_MIL("Sink stop took %lld ms", (long long)(NOW_STEADY_TS_MS - sinkStopStartMs));
 				}
 			}
 			// Deactivate DRM session after pipeline teardown to avoid use-after-free race
@@ -14710,6 +14718,14 @@ void PrivateInstanceAAMP::UpdateMaxDRMSessions()
 	{
 		AAMPLOG_ERR("Discarded DRM session update as player is in state:%d", mState.load());
 	}
+}
+
+/**
+ * @brief EnableEventProfiling - Apply current event profiling config to AampEventManager
+ */
+void PrivateInstanceAAMP::EnableEventProfiling()
+{
+	mEventManager->SetEventProfilingConfig(ISCONFIGSET_PRIV(eAAMPConfig_EnableEventProfiling), GETCONFIGVALUE_PRIV(eAAMPConfig_EventProfilingThresholdMs));
 }
 
 /**
