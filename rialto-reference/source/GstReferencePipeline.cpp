@@ -537,7 +537,26 @@ public:
 			}
 			const auto diagStart = std::chrono::steady_clock::now(); // TEMPORARY DIAG
 			RREF_LOG("DIAG stop: set_state(NULL) from %s", gst_element_state_get_name(GST_STATE(pipeline)));
+			// TEMPORARY DIAG: log state changes and task start/stop during
+			// teardown, and dump element and pad-task states if set_state(NULL)
+			// has not returned after 3 s.
+			gst_debug_set_threshold_from_string("GST_STATES:5,task:5", FALSE);
+			std::atomic<bool> diagDone{false};
+			const bool diagForceDump = std::getenv("RIALTO_REF_DIAG_STOP_DUMP") != nullptr;
+			std::thread diagWatchdog([pipeline, &diagDone, diagForceDump]() {
+				for (int i = 0; i < 30 && !diagDone.load() && !diagForceDump; ++i)
+				{
+					std::this_thread::sleep_for(std::chrono::milliseconds(100));
+				}
+				if (!diagDone.load() || diagForceDump)
+				{
+					RREF_LOG("DIAG stop: set_state(NULL) still running - dumping pipeline");
+					dumpPipelineStates(pipeline);
+				}
+			});
 			const GstStateChangeReturn nullResult = gst_element_set_state(pipeline, GST_STATE_NULL);
+			diagDone = true;
+			diagWatchdog.join();
 			RREF_LOG("DIAG stop: set_state(NULL)=%s after %lld ms", gst_element_state_change_return_get_name(nullResult),
 			         static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(
 			                                    std::chrono::steady_clock::now() - diagStart)
@@ -1545,6 +1564,52 @@ private:
 		{
 			addAppSrcDiagProbe(stream, appsrc);
 		}
+	}
+
+	// TEMPORARY DIAG: element states and pad task states, read without taking
+	// element locks so it cannot block behind a stuck state change.
+	static void dumpPipelineStates(GstElement *pipeline)
+	{
+		GstIterator *it = gst_bin_iterate_recurse(GST_BIN(pipeline));
+		GValue item = G_VALUE_INIT;
+		bool done = false;
+		while (!done)
+		{
+			switch (gst_iterator_next(it, &item))
+			{
+				case GST_ITERATOR_OK:
+				{
+					GstElement *element = GST_ELEMENT(g_value_get_object(&item));
+					RREF_LOG("DIAG dump element %s (%s) state=%s pending=%s next=%s return=%s",
+					         GST_ELEMENT_NAME(element), G_OBJECT_TYPE_NAME(element),
+					         gst_element_state_get_name(GST_STATE(element)),
+					         gst_element_state_get_name(GST_STATE_PENDING(element)),
+					         gst_element_state_get_name(GST_STATE_NEXT(element)),
+					         gst_element_state_change_return_get_name(GST_STATE_RETURN(element)));
+					for (GList *l = GST_ELEMENT_PADS(element); l; l = l->next)
+					{
+						GstPad *pad = GST_PAD(l->data);
+						GstTask *task = GST_PAD_TASK(pad);
+						RREF_LOG("DIAG dump   pad %s:%s flushing=%d eos=%d task=%s", GST_ELEMENT_NAME(element),
+						         GST_PAD_NAME(pad), GST_PAD_IS_FLUSHING(pad) ? 1 : 0, GST_PAD_IS_EOS(pad) ? 1 : 0,
+						         !task ? "none"
+						               : GST_TASK_STATE(task) == GST_TASK_STARTED ? "started"
+						               : GST_TASK_STATE(task) == GST_TASK_PAUSED  ? "paused"
+						                                                          : "stopped");
+					}
+					g_value_reset(&item);
+					break;
+				}
+				case GST_ITERATOR_RESYNC:
+					gst_iterator_resync(it);
+					break;
+				default:
+					done = true;
+					break;
+			}
+		}
+		g_value_unset(&item);
+		gst_iterator_free(it);
 	}
 
 	// TEMPORARY DIAG: trace EOS/segment/flush leaving each appsrc.
