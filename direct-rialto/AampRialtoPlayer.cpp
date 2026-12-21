@@ -859,9 +859,14 @@ void AampRialtoPlayer::Configure(
 		if (src)
 		{
 			src->setFormat(videoFormat);
-			PrivateInstanceAAMP *aamp = m_aamp;
-			src->setSinkFullCallback([aamp]() {
-				aamp->NotifySinkBufferFull(eMEDIATYPE_VIDEO);
+			// Resolve m_aamp when the callback fires: in single-pipeline mode
+			// ChangeAamp() rebinds this sink to the active player, and the
+			// player that configured it may since have been deleted.
+			src->setSinkFullCallback([this]() {
+				if (PrivateInstanceAAMP *aamp = m_aamp)
+				{
+					aamp->NotifySinkBufferFull(eMEDIATYPE_VIDEO);
+				}
 			});
 			m_sources[eMEDIATYPE_VIDEO] = std::move(src);
 			// Hold (rather than drop) genuinely-wanted data for this new
