@@ -1716,8 +1716,9 @@ TEST_F(AampRialtoPlayerWithDemuxTest,
  *       first demuxed sample's PTS must become every source's segment start
  *       (as tsdemux does in the legacy GStreamer path) before any data is
  *       processed, using setSourcePosition() rather than a flushing seek,
- *       whichever track delivers first. Reported progress must start at 0
- *       rather than at the first PTS, and later samples must not re-anchor.
+ *       whichever track delivers first. Reported progress stays on the PTS
+ *       timeline (the first PTS, as the GStreamer path reports with a segment
+ *       start of 0), and later samples must not re-anchor.
  */
 TEST_F(AampRialtoPlayerTest,
 	SendCopy_FreshTuneWithoutStagedPosition_AnchorsSourcesAtFirstPts)
@@ -1767,7 +1768,7 @@ TEST_F(AampRialtoPlayerTest,
 
 	EXPECT_CALL(*m_mockPipelinePtr, getPosition(_))
 		.WillOnce(DoAll(SetArgReferee<0>(kFirstPtsNs), Return(true)));
-	EXPECT_EQ(m_player->GetPositionMilliseconds(), 0LL);
+	EXPECT_EQ(m_player->GetPositionMilliseconds(), kFirstPtsNs / 1'000'000LL);
 }
 
 /**

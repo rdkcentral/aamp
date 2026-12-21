@@ -1530,7 +1530,10 @@ void AampRialtoPlayer::AnchorSourcesAtFirstSample(double position)
 	AAMPLOG_MIL("no position staged before first sample - anchoring sources "
 		"at first PTS position=%f", position);
 	m_pendingPositionNs.store(posNs, std::memory_order_relaxed);
-	m_segmentStartPositionNs.store(posNs, std::memory_order_relaxed);
+	// The anchor only avoids a first-PTS startup delay; position stays on the
+	// PTS timeline (seek_pos + PTS), as the GStreamer path reports it with a
+	// segment start of 0.
+	m_segmentStartPositionNs.store(0, std::memory_order_relaxed);
 	for (auto &source : m_sources)
 	{
 		if (source && source->isAttached() &&
