@@ -49,6 +49,7 @@ struct _GstCDMIDecryptor
     class DrmSession*           drmSession;
     class DrmCallbacks *     player;
     gboolean                        streamReceived;
+    gboolean                        sessionPending; //DRM session creation task is running (protected by mutex)
     gboolean                        canWait;
     gboolean                        firstsegprocessed;
     GstMediaType                   mediaType;
