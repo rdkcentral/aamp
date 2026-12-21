@@ -1983,6 +1983,8 @@ TEST_F(AampRialtoPlayerWithDemuxTest,
 	Pause_False_CallsPipelinePlay)
 {
 	Configure();
+	SendVideoInitFragment();
+	SendAudioInitFragment();
 	EXPECT_CALL(*m_mockPipelinePtr, play(_)).Times(1).WillOnce(Return(true));
 	EXPECT_TRUE(m_player->Pause(/*pause=*/false, false));
 }
@@ -2727,6 +2729,30 @@ TEST_F(AampRialtoPlayerWithDemuxTest,
 	EXPECT_EQ(m_mockSources[eMEDIATYPE_AUDIO]->state().gateMode, AampRialtoMediaSource::GateMode::NONE);
 }
 
+/**
+ * @test A buffering resume (Pause(false)) that lands while the pipeline is
+ *       being rebuilt - Configure() has created a new pipeline but its
+ *       sources are not yet attached - must not call play() on a pipeline
+ *       Rialto has not loaded. It reports success and play() is issued once
+ *       all sources attach, so PrivateInstanceAAMP clears mSinkPaused
+ *       (L2 8026 HotCold reported rate 0 for the rest of playback).
+ */
+TEST_F(AampRialtoPlayerWithDemuxTest,
+	PauseFalse_BeforeAllSourcesAttached_DefersPlayUntilAttached)
+{
+	Configure();
+	{
+		testing::InSequence seq;
+		EXPECT_CALL(*m_mockPipelinePtr, allSourcesAttached()).WillOnce(Return(true));
+		EXPECT_CALL(*m_mockPipelinePtr, play(_)).WillOnce(Return(true));
+	}
+
+	EXPECT_TRUE(m_player->Pause(/*pause=*/false, /*forceStopGstreamerPreBuffering=*/false));
+
+	SendVideoInitFragment();
+	SendAudioInitFragment();
+}
+
 TEST_F(AampRialtoPlayerWithDemuxTest,
 	Stream_AlreadyPlaying_ClearsGateModeAndCallsPlay)
 {
@@ -2791,6 +2817,8 @@ TEST_F(AampRialtoPlayerWithDemuxTest,
 	Pause_False_ClearsGateModeOnAllSources)
 {
 	Configure();
+	SendVideoInitFragment();
+	SendAudioInitFragment();
 
 	m_mockSources[eMEDIATYPE_VIDEO]->state().gateMode = AampRialtoMediaSource::GateMode::BLOCKED;
 	m_mockSources[eMEDIATYPE_AUDIO]->state().gateMode = AampRialtoMediaSource::GateMode::BLOCKED;
