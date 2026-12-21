@@ -19,7 +19,7 @@ limitations under the License.
 
 # ![](images/logo.png) <br/> AAMP / Universal Video Engine (UVE)
 
-# V7.08
+# V8.09
 
 ## Overview
 
@@ -1881,7 +1881,13 @@ Example:
 ---
 ### UVE Supported Events
 
+Every event object includes `sessionId` (string). The payloads below list the
+event-specific properties; properties that are conditional are identified.
+
 ### playbackStarted
+
+**Event Payload:**
+- sessionId: string Refer to [load](#load-uri_autoplay_tuneparams) API for details
 
 **Description:**
 - Supported UVE version 0.7 and above.
@@ -1890,24 +1896,28 @@ Example:
 ### playbackFailed
 
 **Event Payload:**
-- shouldRetry: boolean
-- code: number
-- description: string
 - sessionId: string Refer to [load](#load-uri_autoplay_tuneparams) API for details
-
+- code: number
+- subCode: number
+- description: string
+- shouldRetry: boolean
+- class: number (included for detailed SecClient/SecManager DRM failures)
+- reason: number (included with class)
+- businessStatus: number (included with class)
+- responseData: string (raw failure response body; included only when non-empty)
 
 **Description:**
 - Supported UVE version 0.7 and above.
-- Fired when an error occurs.
+- Fired when a tune or playback error occurs.
 
 ---
 
 ### playbackSpeedChanged
 
 **Event Payload:**
-- speed: number
-- reason: string
 - sessionId: string Refer to [load](#load-uri_autoplay_tuneparams) API for details
+- speed: number
+- reason: string (currently "unknown")
 
 **Description:**
 - Supported UVE version 0.7 and above.
@@ -1915,6 +1925,9 @@ Example:
 ---
 
 ### playbackCompleted
+
+**Event Payload:**
+- sessionId: string Refer to [load](#load-uri_autoplay_tuneparams) API for details
 
 **Description:**
 - Supported UVE version 0.7 and above.
@@ -1944,6 +1957,7 @@ Example:
 - currentPTS: number
 - videoBufferedMiliseconds : number
 - audioBufferedMiliseconds : number
+- timecode: string
 - liveLatency : number
 - targetLatency : number
 - profileBandwidth : number
@@ -1974,8 +1988,11 @@ Example:
 
 ### jsEvent
 
+**Event Payload:**
+- sessionId: string Refer to [load](#load-uri_autoplay_tuneparams) API for details
+
 **Description:**
-- Generic event for jsbinding . To be deprecated
+- Generic event for JavaScript bindings. To be deprecated.
 
 ---
 
@@ -1992,18 +2009,38 @@ Example:
 - hasDrm: boolean
 - isLive: boolean
 - programStartTime: number
+- producerReferenceClockOffset: number
 - DRM: string
-- tsbDepth: number
+- tsbDepthMs: number
 - url: string
-
+- ratings: string (optional)
+- ssi: number (optional)
+- framerate: number (optional)
+- progressive: boolean (optional)
+- aspectRatioWidth: number (optional; emitted with aspectRatioHeight)
+- aspectRatioHeight: number (optional; emitted with aspectRatioWidth)
+- videoCodec: string (optional)
+- hdrType: string (optional)
+- audioBitrates: number[] (optional)
+- audioCodec: string (optional)
+- audioMixType: string (optional)
+- isAtmos: boolean
+- mediaFormat: string
 
 **Description:**
 - Supported UVE version 0.7 and above.
-- Fired with metadata of the asset currently played, includes duration(in ms), audio language list, available bitrate list, hasDrm, supported playback speeds, tsbDepth, url (final, effective URL after any 302 redirection by video engine)
+- Fired with metadata of the asset currently played. Duration and TSB depth
+  are in milliseconds. Includes audio languages, available video and audio
+  bitrates, supported playback speeds, codec/HDR/audio details, and the final
+  effective URL after any redirect. Optional properties are emitted only when
+  the corresponding metadata is available.
 
 ---
 
 ### enteringLive
+
+**Event Payload:**
+- sessionId: string Refer to [load](#load-uri_autoplay_tuneparams) API for details
 
 **Description:**
 - Supported UVE version 0.7 and above.
@@ -2022,9 +2059,12 @@ Example:
 - height: number
 - framerate: number
 - position: number
-- cappedProfile:bool
-- displayWidth:number
-- displayHeight:number
+- cappedProfile: number
+- displayWidth: number
+- displayHeight: number
+- progressive: boolean (optional)
+- aspectRatioWidth: number (optional; emitted with aspectRatioHeight)
+- aspectRatioHeight: number (optional; emitted with aspectRatioWidth)
 
 **Description:**
 - Supported UVE version 0.7 and above.
@@ -2036,13 +2076,14 @@ Example:
 
 **Event Payload:**
 - sessionId: string Refer to [load](#load-uri_autoplay_tuneparams) API for details
-- time: number
-- duration: number
-- name: string
-- content: string
-- type: number
-- metadata: object
-- id: string
+- timedMetadata: object containing:
+  - time: number (milliseconds)
+  - duration: number (optional; milliseconds)
+  - name: string
+  - content: string
+  - type: number (currently 0)
+  - metadata: object containing parsed tag values when available
+  - id: string (or `reservationId` for SCTE35 metadata with an ID)
 
 **Description:**
 - Supported UVE version 0.8 and above.
@@ -2054,10 +2095,11 @@ Example:
 
 **Event Payload:**
 - sessionId: string Refer to [load](#load-uri_autoplay_tuneparams) API for details
-- content: string
+- timedMetadatas: string (JSON-encoded array)
 
 **Description:**
-- Combine all timedMetadata and fire single event if bulkTimedMetadata is enabled
+- Combines timed metadata in one JSON-encoded string and fires a single event
+  when `bulkTimedMetadata` is enabled.
 
 ---
 
@@ -2099,7 +2141,7 @@ Example:
 
 **Event Payload:**
 - sessionId: string Refer to [load](#load-uri_autoplay_tuneparams) API for details
-- Position: number
+- position: number
 
 **Description:**
 - Fired when Seek is triggered with a position
@@ -2110,7 +2152,7 @@ Example:
 
 **Event Payload:**
 - sessionId: string Refer to [load](#load-uri_autoplay_tuneparams) API for details
-- microdata:string
+- microData: string
 
 **Description:**
 - Tune profiling data
@@ -2136,7 +2178,7 @@ Example:
 ---
 
 
-### ManifestRefresh
+### manifestRefresh
 
 **Event Payload:**
 - sessionId: string Refer to [load](#load-uri_autoplay_tuneparams) API for details
@@ -2227,6 +2269,9 @@ Example:
 ---
 ### durationChanged
 
+**Event Payload:**
+- sessionId: string Refer to [load](#load-uri_autoplay_tuneparams) API for details
+
 **Description:**
 - To be deprecated
 
@@ -2254,6 +2299,9 @@ Example:
 
 ### contentBreaksChanged
 
+**Event Payload:**
+- sessionId: string Refer to [load](#load-uri_autoplay_tuneparams) API for details
+
 **Description:**
 - To be deprecated
 
@@ -2261,12 +2309,18 @@ Example:
 
 ### contentStarted
 
+**Event Payload:**
+- sessionId: string Refer to [load](#load-uri_autoplay_tuneparams) API for details
+
 **Description:**
 - To be deprecated
 
 ---
 
 ### contentCompleted
+
+**Event Payload:**
+- sessionId: string Refer to [load](#load-uri_autoplay_tuneparams) API for details
 
 **Description:**
 - To be deprecated
@@ -2282,8 +2336,8 @@ Example:
 | sessionId | string | Refer to [load](#load-uri_autoplay_tuneparams) API for details |
 | code | number | Access status value from DRM system |
 | description | string | Human-readable access status string |
-| headers | array | HTTP response headers from the license request. Populated only when `sendLicenseResponseHeaders` config is enabled |
-| responseData | string | Raw license server error response body. **Populated on failure only** — set to the server error body when the HTTP status code is not 200/206 (direct HTTP path), or when SecClient/SecManager reports failure. Falls back to `undefined` if the server returned an empty body. Empty string on success |
+| headers | string[] | HTTP response headers from the license request; included when `sendLicenseResponseHeaders` is enabled and at least one header is available |
+| body | object | Parsed license response body; may be empty |
 | networkMetrics | string | **JSON-encoded** telemetry string. Must be `JSON.parse()`d before accessing individual fields. See schema below |
 
 **Description:**
@@ -2347,8 +2401,8 @@ Keys present only when `req` = `0` (DRM_GET_LICENSE — direct HTTP/curl path). 
 
 **Event Payload:**
 - sessionId: string Refer to [load](#load-uri_autoplay_tuneparams) API for details
-- severity: string
-- description:string
+- severity: number
+- description: string
 
 **Description:**
 - Fired for any anomaly during playback.
@@ -2374,10 +2428,12 @@ Keys present only when `req` = `0` (DRM_GET_LICENSE — direct HTTP/curl path). 
 
 **Event Payload:**
 - sessionId: string Refer to [load](#load-uri_autoplay_tuneparams) API for details
-- resolvedStatus: bool
+- resolvedStatus: boolean
 - placementId: string
 - placementStartTime: number
 - placementDuration: number
+- errorCode: string
+- errorDescription: string
 
 **Description:**
 - Supported UVE version 0.8 and above.
@@ -2404,6 +2460,7 @@ Keys present only when `req` = `0` (DRM_GET_LICENSE — direct HTTP/curl path). 
 - sessionId: string Refer to [load](#load-uri_autoplay_tuneparams) API for details
 - adbreakId: string
 - time: number
+- reason: string
 
 **Description:**
 - Supported UVE version 0.8 and above.
@@ -2468,12 +2525,11 @@ Keys present only when `req` = `0` (DRM_GET_LICENSE — direct HTTP/curl path). 
 
 **Event Payload:**
 - sessionId: string Refer to [load](#load-uri_autoplay_tuneparams) API for details
-- metricType:string
-- traceID:string
-- metricData:string
 
 **Description:**
-- Playback data after video end.
+- Video-end metrics notification. The JavaScript listener currently exposes
+  only `sessionId`; it does not copy the C++ metric fields into the event
+  object.
 
 ---
 
@@ -2483,12 +2539,12 @@ Keys present only when `req` = `0` (DRM_GET_LICENSE — direct HTTP/curl path). 
 - sessionId: string Refer to [load](#load-uri_autoplay_tuneparams) API for details
 - schemeIdUri : string
 - value : string
-- timescale : number
+- timeScale : number
 - presentationTime : number
 - eventDuration : number
 - id : number
 - timestampOffset : number
-- data : array
+- data : number[]
 - length: number
 
 **Description:**
@@ -2500,10 +2556,10 @@ Keys present only when `req` = `0` (DRM_GET_LICENSE — direct HTTP/curl path). 
 
 **Event Payload:**
 - sessionId: string Refer to [load](#load-uri_autoplay_tuneparams) API for details
-- data:string
 
 **Description:**
-- Drm challenge data after individualization
+- DRM message event. The JavaScript listener currently exposes only
+  `sessionId`; it does not copy the message data into the event object.
 
 ---
 
@@ -2511,7 +2567,8 @@ Keys present only when `req` = `0` (DRM_GET_LICENSE — direct HTTP/curl path). 
 
 **Event Payload:**
 - sessionId: string Refer to [load](#load-uri_autoplay_tuneparams) API for details
-- reason:string
+- reason: string
+- locator: string
 
 **Description:**
 - Event with reason for video blocked. *used only in ATSC playback.
@@ -2522,9 +2579,8 @@ Keys present only when `req` = `0` (DRM_GET_LICENSE — direct HTTP/curl path). 
 
 **Event Payload:**
 - sessionId: string Refer to [load](#load-uri_autoplay_tuneparams) API for details
-- time:number
-- duration:number
-
+- time: number (milliseconds)
+- duration: number (milliseconds; omitted when unavailable)
 
 **Description:**
 - Event with Content gap information in TSB due to network interruption
@@ -2548,9 +2604,9 @@ Keys present only when `req` = `0` (DRM_GET_LICENSE — direct HTTP/curl path). 
 
 **Event Payload:**
 - sessionId: string Refer to [load](#load-uri_autoplay_tuneparams) API for details.
-- sessionHandle:string
-- system:string Identifies the content watermarking protection provider, i.e. "fmts_asid" (FriendMTS).  Note: this is only valid when using SecManager.
-- status:string Additional information regarding security system state.  See below table:
+- sessionHandle: string
+- system: string Identifies the content watermarking protection provider, e.g. "fmts_asid" (FriendMTS). Only valid when using SecManager.
+- status: number Additional information regarding security system state. See below table:
 
 | Code      | Name         |   Definition
 | --------- |------------- |--------------
@@ -2568,8 +2624,8 @@ Keys present only when `req` = `0` (DRM_GET_LICENSE — direct HTTP/curl path). 
 
 **Event Payload:**
 - sessionId: string Refer to [load](#load-uri_autoplay_tuneparams) API for details
-- keyID : vector<uint8_t>
-- streamType : string
+- keyID: number[] (byte values from 0 to 255)
+- streamType: string
 
 **Description:**
 - Player notifies the application for new KeyId in the manifest, to get new config(if needed) for license fetch.
@@ -2590,11 +2646,30 @@ Example:
 - videoPosMs : number
 - audioPosMs : number
 - timeInStateMs : number
+- droppedFrames: number
 
 **Description:**
 - Player periodically reports the video and audio position to the application which could be used to infer video freeze, audio drop, or av sync issues.
 - Reporting interval can be configured using monitorAVReportingInterval which ranges from 1s to 60s.
 - Player also sends a currentState which is identified by the player based on the continuous a/v positions.
+
+---
+
+### vodAdBreakOpportunity
+
+**Event Payload:**
+- sessionId: string Refer to [load](#load-uri_autoplay_tuneparams) API for details
+- breakId: string
+- insertionPointSec: number
+- breakDurationSec: number
+- breakType: string
+
+**Description:**
+- Supported UVE version 8.09 and above.
+- Fired when playback reaches the configured lookahead point before a
+  registered VOD ad break. `insertionPointSec` is on the source-content
+  timeline; `breakDurationSec` is advisory, and both values are in seconds.
+- The application can use this event to trigger the ad-decision request.
 
 ---
 
@@ -4433,3 +4508,9 @@ Aug 2024
 **Release Notes:**
 - Events:
     - `targetLatency` field added to `playbackProgressUpdate` — reports the current latency monitor target in milliseconds (0 when the latency monitor is inactive, e.g. non-LLD streams or LLD without latency correction enabled)
+
+**Version:** 8.09
+**Release Notes:**
+- Events:
+    - Added `vodAdBreakOpportunity` for registered VOD ad breaks.
+    - Updated event payload documentation to match the JavaScript bindings.
