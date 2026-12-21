@@ -1197,6 +1197,7 @@ public:
 	std::atomic<bool> mCCStatusSetByApp{false}; /**< true once an AAMP CC/subtitle API has been called,
 												 * false while app talks to CCManager directly.
 												 * Once set to true, this flag is never reset to false. */
+	std::atomic<bool> mInVodStitchedAd{false}; /**< true while the playhead is in a VOD stitched ad; refreshed on each progress tick */
 	int audio_volume;
 	std::vector<std::string> subscribedTags;
 	std::vector<TimedMetadata> timedMetadata;
@@ -2459,15 +2460,7 @@ public:
 	 */
 	void RegisterEvent(AAMPEventType type, EventListener* listener)
 	{
-		if (!listener)
-		{
-			AAMPLOG_WARN("Received a null listener.");
-			return;
-		}
-		std::shared_ptr<EventListener> sharedListener(listener, [](EventListener* ptr) {
-			// No-op deleter to avoid accidental deletion
-		});
-		mEventManager->AddEventListener(type, sharedListener);
+		mEventManager->AddEventListener(type, listener);
 	}
 
 	/**
@@ -2478,7 +2471,7 @@ public:
 	 */
 	void RegisterAllEvents(EventListener* eventListener)
 	{
-		mEventManager->AddListenerForAllEvents(eventListener);
+		mEventManager->AddEventListener(AAMP_EVENT_ALL_EVENTS, eventListener);
 	}
 
 	/**
@@ -2489,7 +2482,7 @@ public:
 	 */
 	void UnRegisterEvents(EventListener* eventListener)
 	{
-		mEventManager->RemoveListenerForAllEvents(eventListener);
+		mEventManager->RemoveEventListener(AAMP_EVENT_ALL_EVENTS, eventListener);
 	}
 
 	/**
@@ -4794,6 +4787,18 @@ private:
 	 *   @return void
 	 */
 	void SetSubtitleMuteInternal(bool muted);
+
+	/**
+	 *   @fn SubtitlesMuted
+	 *   @brief Decide whether subtitles should currently be hidden: the app muted them, video is
+	 *          muted, or a VOD stitched ad is playing. Ad periods carry no subtitles, so cues of a
+	 *          content text segment that straddles the ad splice would otherwise display against the ad.
+	 *          The stitched ad state is the one found by the latest progress tick, so this can be called
+	 *          from tune and seek flows without querying the position.
+	 *
+	 *   @return true if subtitles should be muted
+	 */
+	bool SubtitlesMuted();
 
 	/**
 	 *   @fn SetCCStatusInternal

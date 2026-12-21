@@ -251,3 +251,8 @@ void PrivateCDAIObjectMPD::CheckVodStitchedAdEvents(double positionMs)
 void PrivateCDAIObjectMPD::ResetVodAdEventTracker()
 {
 }
+
+bool PrivateCDAIObjectMPD::IsVodStitchedAdPosition(const AampTime &position)
+{
+	return false;
+}
