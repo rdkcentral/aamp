@@ -1032,7 +1032,8 @@ bool AampMPDDownloader::readMPDData(ManifestDownloadResponsePtr dnldManifest)
 
 /**
 * @fn getManifestSegmentDurationSec
-* @brief Regular segment duration at the live edge of the current live manifest: the latest valid
+* @brief Stall duration for the current live manifest: a valid minimumUpdatePeriod first, otherwise
+*        the latest valid
 *        SegmentTimeline entry (or fixed duration) of the last Period's first usable SegmentTemplate,
 *        merging Representation and AdaptationSet levels, or SegmentList duration/timescale from
 *        Representation, AdaptationSet, or Period. Falls back to earlier Periods and then
@@ -1047,6 +1048,17 @@ double AampMPDDownloader::getManifestSegmentDurationSec(const ManifestDownloadRe
 	{
 		AAMPLOG_DEBUG("Cannot determine manifest segment duration: parsed MPD is null");
 		return 0.0;
+	}
+	const std::string minimumUpdatePeriod = mpd->GetMinimumUpdatePeriod();
+	if (!minimumUpdatePeriod.empty())
+	{
+		const uint32_t durationMs = ParseISO8601Duration(minimumUpdatePeriod.c_str());
+		if (durationMs > 0)
+		{
+			const double durationSec = durationMs / 1000.0;
+			AAMPLOG_INFO("Manifest stall duration %.3fs from minimumUpdatePeriod", durationSec);
+			return durationSec;
+		}
 	}
 
 	const auto getSegmentListDurationSec = [](const ISegmentList *segmentList)
