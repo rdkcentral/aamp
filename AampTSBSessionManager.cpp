@@ -1166,14 +1166,15 @@ bool AampTSBSessionManager::AddAdMetaData(const std::shared_ptr<AampTsbAdMetaDat
 		{
 			useBoundary(mLastRecordedAdPlacement);
 		}
-		if (mLastRecordedAdReservation && mLastRecordedAdReservation->GetEventType() == EventType::END)
+		if (mLastRecordedAdReservation && (mLastRecordedAdReservation->GetEventType() == EventType::END || (adType == AdType::PLACEMENT && mLastRecordedAdReservation->GetEventType() == EventType::START)))
+		{
 		{
 			useBoundary(mLastRecordedAdReservation);
 		}
 
 		if (position != originalPosition)
 		{
-			AAMPLOG_WARN("[CDAI] Aligning TSB START target: AdType=%d original=%" PRIu64 "ms aligned=%" PRIu64 "ms",
+			AAMPLOG_WARN("[CDAI] Aligning TSB START target: AdType=%d original=%" PRId64 "ms aligned=%" PRId64 "ms",
 				static_cast<int>(adType), originalPosition.milliseconds(), position.milliseconds());
 			metaData->SetPosition(position);
 		}
