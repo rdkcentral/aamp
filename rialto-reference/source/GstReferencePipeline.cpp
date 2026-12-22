@@ -52,13 +52,20 @@
 #include <gst/app/gstappsrc.h>
 #include <gst/base/gstbasesink.h>
 #include <gst/gst.h>
+#if defined(__APPLE__)
+#include <gst/gstmacos.h>
+#endif
 
 #include <atomic>
+#include <chrono>
 #include <cinttypes>
+#include <cstdio>
 #include <cstdlib>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace rialto_reference
@@ -78,6 +85,8 @@ constexpr guint64 kSubtitleAppSrcMaxBytes = 256 * 1024;
 constexpr guint kAppSrcMinPercent = 20;
 constexpr guint64 kAppSrcMaxTime = 1 * GST_SECOND;
 constexpr guint64 kAppSrcMaxBuffers = 250;
+std::mutex gInitMutex;
+std::string gInitOrigin;
 
 const char *toString(MediaSourceType type)
 {
@@ -138,36 +147,6 @@ const char *toString(MediaSourceStatus status)
 	}
 }
 
-GstElement *makeElement(const char *factory)
-{
-	GstElement *element = gst_element_factory_make(factory, nullptr);
-	if (!element)
-	{
-		RREF_LOG("missing GStreamer element '%s'", factory);
-	}
-	return element;
-}
-
-/** Sink from an environment override (gst-launch syntax), else the default factory. */
-GstElement *makeSink(const char *envName, const char *defaultFactory)
-{
-	const char *description = std::getenv(envName);
-	if (!description || !*description)
-	{
-		return makeElement(defaultFactory);
-	}
-	GError *error = nullptr;
-	GstElement *sink = gst_parse_bin_from_description(description, TRUE, &error);
-	if (!sink)
-	{
-		RREF_LOG("%s='%s' invalid: %s", envName, description, error ? error->message : "unknown error");
-		g_clear_error(&error);
-		return makeElement(defaultFactory);
-	}
-	RREF_LOG("using %s='%s'", envName, description);
-	return sink;
-}
-
 template <typename Visit> void forEachBaseSink(GstElement *element, Visit visit)
 {
 	if (GST_IS_BASE_SINK(element))
@@ -194,6 +173,101 @@ template <typename Visit> void forEachBaseSink(GstElement *element, Visit visit)
 	gst_iterator_free(it);
 }
 
+GstElement *makeElement(const char *factory)
+{
+	GstElement *element = gst_element_factory_make(factory, nullptr);
+	if (!element)
+	{
+		RREF_LOG("missing GStreamer element '%s'", factory);
+	}
+	return element;
+}
+
+/**
+ * Sink from the host's option, else the environment override (both gst-launch
+ * syntax), else the default factory.
+ */
+GstElement *makeSink(const std::string &option, const char *envName, const char *defaultFactory)
+{
+	const char *source = "option";
+	const char *description = option.empty() ? nullptr : option.c_str();
+	if (!description)
+	{
+		source = envName;
+		description = std::getenv(envName);
+	}
+	if (!description || !*description)
+	{
+		return makeElement(defaultFactory);
+	}
+	GError *error = nullptr;
+	GstElement *sink = gst_parse_bin_from_description(description, TRUE, &error);
+	if (!sink)
+	{
+		RREF_LOG("%s sink '%s' invalid: %s", source, description, error ? error->message : "unknown error");
+		g_clear_error(&error);
+		return makeElement(defaultFactory);
+	}
+	RREF_LOG("using %s sink '%s'", source, description);
+	return sink;
+}
+
+void appendJsonString(std::string &out, const char *value)
+{
+	out += '"';
+	for (const char *c = value ? value : ""; *c; ++c)
+	{
+		const unsigned char ch = static_cast<unsigned char>(*c);
+		if (ch == '"' || ch == '\\')
+		{
+			out += '\\';
+			out += *c;
+		}
+		else if (ch < 0x20)
+		{
+			char escaped[8];
+			std::snprintf(escaped, sizeof(escaped), "\\u%04x", ch);
+			out += escaped;
+		}
+		else
+		{
+			out += *c;
+		}
+	}
+	out += '"';
+}
+
+/** Factory name of a sink, or of each base sink inside a sink bin. */
+std::string sinkFactoryNames(GstElement *sink)
+{
+	std::string names;
+	forEachBaseSink(sink, [&names](GstElement *element) {
+		GstElementFactory *factory = gst_element_get_factory(element);
+		if (!names.empty())
+		{
+			names += ',';
+		}
+		names += factory ? GST_OBJECT_NAME(factory) : GST_OBJECT_NAME(element);
+	});
+	return names;
+}
+
+/** Sync property of every base sink in a sink element or configured sink bin. */
+std::string sinkSyncValues(GstElement *sink)
+{
+	std::string values = "[";
+	bool first = true;
+	forEachBaseSink(sink, [&values, &first](GstElement *element) {
+		gboolean sync = TRUE;
+		g_object_get(G_OBJECT(element), "sync", &sync, nullptr);
+		values += first ? "" : ",";
+		values += sync ? "true" : "false";
+		first = false;
+	});
+	values += "]";
+	return values;
+}
+
 struct SegmentData
 {
 	int64_t position;
@@ -217,18 +291,23 @@ struct Stream
 	MediaSourceType type{MediaSourceType::UNKNOWN};
 	std::string mimeType;
 
-	// Owned by the pipeline bin; valid until the pipeline is destroyed.
-	GstElement *appsrc{nullptr};
+	// Owned by the pipeline bin; playbin mode also holds an extra reference.
+	std::atomic<GstElement *> appsrc{nullptr};
 	GstElement *tailHead{nullptr}; // element decodebin's output links to
 	GstElement *volume{nullptr};
 	GstElement *balance{nullptr};
 	GstElement *sink{nullptr};
+	GstElement *playbin{nullptr};
+	bool ownsAppsrcRef{false};
+	std::string decoderName{"decodebin"};
+	std::string sinkName;
 
 	GstCaps *caps{nullptr}; // caps committed to appsrc, owned
 
-	// Written by appsrc callbacks on streaming threads.
+	// Written by appsrc callbacks and pad probes on streaming threads.
 	std::atomic<bool> needData{false};
 	std::atomic<bool> firstFrameReported{false};
+	std::atomic<int64_t> lastSinkTimestampNs{-1};
 
 	// Guarded by GstReferencePipeline::m_mutex.
 	uint32_t pendingRequestId{0};
@@ -243,6 +322,10 @@ struct Stream
 	~Stream()
 	{
 		dropStaged();
+		if (ownsAppsrcRef && appsrc.load())
+		{
+			gst_object_unref(appsrc.load());
+		}
 		if (caps)
 		{
 			gst_caps_unref(caps);
@@ -275,11 +358,12 @@ struct Stream
 	}
 };
 
-class GstReferencePipeline final : public IMediaPipeline
+class GstReferencePipeline final : public IMediaPipeline, public IPipelineIntrospection
 {
 public:
-	GstReferencePipeline(std::weak_ptr<IMediaPipelineClient> client, const VideoRequirements &requirements)
-		: m_client(std::move(client))
+	GstReferencePipeline(std::weak_ptr<IMediaPipelineClient> client, const VideoRequirements &requirements,
+	                     const PipelineOptions &options)
+		: m_client(std::move(client)), m_options(options), m_sync(options.sinkSync)
 	{
 		RREF_LOG("created (maxWidth=%u maxHeight=%u)", requirements.maxWidth, requirements.maxHeight);
 	}
@@ -306,6 +390,12 @@ public:
 		if (!m_pipeline)
 		{
 			return false;
+		}
+		if (m_options.pipelineLatencyMs > 0)
+		{
+			gst_pipeline_set_latency(
+				GST_PIPELINE(m_pipeline),
+				static_cast<GstClockTime>(m_options.pipelineLatencyMs) * GST_MSECOND);
 		}
 		m_bus = gst_element_get_bus(m_pipeline);
 		gst_bus_set_sync_handler(m_bus, &GstReferencePipeline::onBusSync, this, nullptr);
@@ -372,7 +462,10 @@ public:
 		stream->removed = true;
 		stream->pendingRequestId = 0;
 		stream->dropStaged();
-		gst_app_src_end_of_stream(GST_APP_SRC(stream->appsrc));
+		if (GstElement *appsrc = stream->appsrc.load())
+		{
+			gst_app_src_end_of_stream(GST_APP_SRC(appsrc));
+		}
 		return true;
 	}
 
@@ -425,6 +518,22 @@ public:
 		}
 		if (pipeline)
 		{
+			if (m_options.stopStepMs > 0)
+			{
+				for (GstState state : {GST_STATE_PAUSED, GST_STATE_READY})
+				{
+					const GstStateChangeReturn result =
+						gst_element_set_state(pipeline, state);
+					gst_element_get_state(pipeline, nullptr, nullptr,
+					                      5 * GST_SECOND);
+					RREF_LOG("stop state=%s result=%s; waiting %" PRId64 " ms",
+					         gst_element_state_get_name(state),
+					         gst_element_state_change_return_get_name(result),
+					         m_options.stopStepMs);
+					std::this_thread::sleep_for(
+						std::chrono::milliseconds(m_options.stopStepMs));
+				}
+			}
 			gst_element_set_state(pipeline, GST_STATE_NULL);
 			gst_object_unref(pipeline);
 		}
@@ -439,6 +548,11 @@ public:
 		if (rate <= 0.0)
 		{
 			RREF_LOG("setPlaybackRate: only positive rates are supported");
+			return false;
+		}
+		if (m_options.rateChange == "none")
+		{
+			RREF_LOG("setPlaybackRate: unsupported by configuration");
 			return false;
 		}
 		if (rate == m_rate)
@@ -474,10 +588,13 @@ public:
 			stream.pendingRequestId = 0;
 			stream.dropStaged();
 			stream.eos = false;
-			stream.firstFrameReported = false;
 			stream.initialPositions = {SegmentData{position, true, 1.0, kUndefinedPosition}};
 			flushAppSrcLocked(stream, true);
+			// After the flush: no buffer from before the seek can reach the sink any more.
+			stream.firstFrameReported = false;
+			stream.lastSinkTimestampNs = -1;
 		}
+		++m_flushGeneration;
 		// Posted under the lock so it precedes any data request issued after it.
 		notifyState(PlaybackState::SEEK_DONE);
 		for (auto &entry : m_streams)
@@ -571,7 +688,10 @@ public:
 		{
 			RREF_LOG("haveData: EOS for sourceId=%d (%s)", stream->id, toString(stream->type));
 			stream->eos = true;
-			gst_app_src_end_of_stream(GST_APP_SRC(stream->appsrc));
+			if (GstElement *appsrc = stream->appsrc.load())
+			{
+				gst_app_src_end_of_stream(GST_APP_SRC(appsrc));
+			}
 			return true;
 		}
 		issueRequestLocked(*stream);
@@ -684,7 +804,19 @@ public:
 	bool setLowLatency(bool) override { return true; }
 	bool setSync(bool sync) override
 	{
+		std::lock_guard<std::mutex> lock(m_mutex);
 		m_sync = sync;
+		for (auto &entry : m_streams)
+		{
+			Stream &stream = *entry.second;
+			if (stream.removed || stream.type == MediaSourceType::SUBTITLE || !stream.sink)
+			{
+				continue;
+			}
+			forEachBaseSink(stream.sink, [this](GstElement *sink) {
+				applySinkProperties(sink);
+			});
+		}
 		return true;
 	}
 	bool getSync(bool &sync) override
@@ -718,9 +850,11 @@ public:
 		stream->dropStaged();
 		stream->initialPositions.clear();
 		stream->eos = false;
-		stream->firstFrameReported = false;
 		m_eosNotified = false;
 		flushAppSrcLocked(*stream, resetTime);
+		stream->firstFrameReported = false;
+		stream->lastSinkTimestampNs = -1;
+		++m_flushGeneration;
 		notify([sourceId](IMediaPipelineClient &client) { client.notifySourceFlushed(sourceId); });
 		issueRequestLocked(*stream);
 		return true;
@@ -783,6 +917,171 @@ public:
 		return true;
 	}
 
+	// ---- Rialto API added after v0.22.1 (present per RIALTO_REF_HAS_*) ---
+
+#if RIALTO_REF_HAS_REPORT_DECODE_ERRORS
+	bool setReportDecodeErrors(int32_t sourceId, bool reportDecodeErrors) override
+	{
+		RREF_LOG("setReportDecodeErrors: sourceId=%d report=%d (decode errors are reported as FAILURE)", sourceId,
+		         reportDecodeErrors);
+		return true;
+	}
+#endif
+
+#if RIALTO_REF_HAS_QUEUED_FRAMES
+	bool getQueuedFrames(int32_t sourceId, uint32_t &queuedFrames) override
+	{
+		std::lock_guard<std::mutex> lock(m_mutex);
+		Stream *stream = findStreamLocked(sourceId);
+		if (!stream || !stream->appsrc)
+		{
+			return false;
+		}
+		guint64 buffers = 0;
+		// appsrc reports its buffer count from GStreamer 1.20.
+		GstElement *appsrc = stream->appsrc.load();
+		if (g_object_class_find_property(G_OBJECT_GET_CLASS(appsrc),
+		                                 "current-level-buffers"))
+		{
+			g_object_get(appsrc, "current-level-buffers", &buffers, nullptr);
+		}
+		queuedFrames = static_cast<uint32_t>(buffers + stream->staged.size());
+		return true;
+	}
+#endif
+
+#if RIALTO_REF_HAS_FRAME_COUNTERS
+	bool getFrameCounters(int32_t sourceId, VideoFrameCounters &out) const override
+	{
+		uint64_t rendered = 0;
+		uint64_t dropped = 0;
+		if (!const_cast<GstReferencePipeline *>(this)->getStats(sourceId, rendered, dropped))
+		{
+			return false;
+		}
+		out.renderedFrames = rendered;
+		out.droppedFrames = dropped;
+		out.corruptedFrames = 0;
+		return true;
+	}
+#endif
+
+#if RIALTO_REF_HAS_METRIC_SUBSCRIPTION
+	bool setMetricSubscription(const std::vector<MetricType> &types) override
+	{
+		RREF_LOG("setMetricSubscription: %zu types (metrics are not reported)", types.size());
+		return true;
+	}
+#endif
+
+#if RIALTO_REF_HAS_BATCH_DECRYPTION
+	bool setBatchDecryption(bool batchDecryption) override
+	{
+		RREF_LOG("setBatchDecryption: %d (decryption is not supported)", batchDecryption);
+		return true;
+	}
+#endif
+
+	// ---- IPipelineIntrospection ---------------------------------------------
+
+	bool getRenderedTimestamp(int32_t sourceId, int64_t &timeStampNs) override
+	{
+		std::lock_guard<std::mutex> lock(m_mutex);
+		Stream *stream = findStreamLocked(sourceId);
+		if (!stream)
+		{
+			return false;
+		}
+		const int64_t value = stream->lastSinkTimestampNs;
+		if (value < 0)
+		{
+			return false;
+		}
+		timeStampNs = value;
+		return true;
+	}
+
+	bool getQueuedBytes(int32_t sourceId, uint64_t &queuedBytes) override
+	{
+		std::lock_guard<std::mutex> lock(m_mutex);
+		Stream *stream = findStreamLocked(sourceId);
+		if (!stream || !stream->appsrc)
+		{
+			return false;
+		}
+		uint64_t bytes = gst_app_src_get_current_level_bytes(GST_APP_SRC(stream->appsrc.load()));
+		for (const auto &sample : stream->staged)
+		{
+			bytes += gst_buffer_get_size(sample.buffer);
+		}
+		queuedBytes = bytes;
+		return true;
+	}
+
+	std::string describe() override
+	{
+		std::lock_guard<std::mutex> lock(m_mutex);
+		std::string out = "{\"backend\":\"rialto-reference\",\"gst_version\":";
+		gchar *version = gst_version_string();
+		appendJsonString(out, version);
+		g_free(version);
+		out += ",\"pipeline_mode\":";
+		appendJsonString(out,
+		                 m_options.usePlaybin ? "playbin" : "direct");
+		out += ",\"use_rialto_mse_sinks\":";
+		out += m_options.useRialtoMseSinks ? "true" : "false";
+		out += ",\"sink_sync\":";
+		out += m_sync ? "true" : "false";
+		out += ",\"appsrc_max_bytes\":" +
+		       std::to_string(m_options.appsrcMaxBytes);
+		out += ",\"pipeline_latency_ms\":" +
+		       std::to_string(m_options.pipelineLatencyMs);
+		out += ",\"processing_deadline_ms\":" +
+		       std::to_string(m_options.sinkProcessingDeadlineMs);
+		out += ",\"video_fastplayback\":";
+		out += m_options.videoFastPlayback ? "true" : "false";
+		out += ",\"rate_change\":";
+		appendJsonString(out, m_options.rateChange.c_str());
+		if (m_pipeline)
+		{
+			if (GstClock *clock = gst_element_get_clock(m_pipeline))
+			{
+				out += ",\"clock\":";
+				appendJsonString(out, GST_OBJECT_NAME(clock));
+				gst_object_unref(clock);
+			}
+		}
+		out += ",\"sources\":[";
+		bool first = true;
+		for (auto &entry : m_streams)
+		{
+			const Stream &stream = *entry.second;
+			out += first ? "" : ",";
+			first = false;
+			out += "{\"id\":" + std::to_string(stream.id) + ",\"type\":";
+			appendJsonString(out, toString(stream.type));
+			out += ",\"mime\":";
+			appendJsonString(out, stream.mimeType.c_str());
+			out += ",\"caps\":";
+			gchar *caps = stream.caps ? gst_caps_to_string(stream.caps) : nullptr;
+			appendJsonString(out, caps);
+			g_free(caps);
+			out += ",\"decoder\":";
+			appendJsonString(out, stream.decoderName.c_str());
+			out += ",\"configured_sink\":";
+			appendJsonString(out, stream.sinkName.c_str());
+			out += ",\"sink\":";
+			appendJsonString(out, stream.sink ? sinkFactoryNames(stream.sink).c_str() : "");
+			out += ",\"sink_sync\":";
+			out += stream.sink ? sinkSyncValues(stream.sink) : "[]";
+			out += ",\"removed\":";
+			out += stream.removed ? "true" : "false";
+			out += "}";
+		}
+		out += "]}";
+		return out;
+	}
+
 private:
 	// ---- client notifications ------------------------------------------
 
@@ -808,14 +1107,167 @@ private:
 	{
 		const bool isVideo = stream.type == MediaSourceType::VIDEO;
 		const bool isAudio = stream.type == MediaSourceType::AUDIO;
+		if (isVideo && m_options.videoFastPlayback)
+		{
+			gst_caps_set_simple(stream.caps, "enable-fastplayback", G_TYPE_STRING, "true", nullptr);
+		}
+		if (m_options.usePlaybin && (isVideo || isAudio))
+		{
+			return buildPlaybinBranch(stream);
+		}
+		return buildDirectBranch(stream);
+	}
 
-		std::vector<GstElement *> chain;
-		auto add = [&chain](GstElement *element) {
-			chain.push_back(element);
+	GstElement *createSink(const Stream &stream)
+	{
+		const bool isVideo = stream.type == MediaSourceType::VIDEO;
+		const std::string &option = isVideo ? m_options.videoSink : m_options.audioSink;
+		if (m_options.usePlaybin && m_options.useRialtoMseSinks)
+		{
+			const char *factory =
+				isVideo ? "rialtomsevideosink" : "rialtomseaudiosink";
+			if (GstElementFactory *available = gst_element_factory_find(factory))
+			{
+				gst_object_unref(available);
+				RREF_LOG("using Rialto MSE sink '%s'", factory);
+				return makeElement(factory);
+			}
+			RREF_LOG("%s not installed; using configured sink", factory);
+		}
+		return makeSink(option,
+		               isVideo ? "RIALTO_REF_VIDEO_SINK" : "RIALTO_REF_AUDIO_SINK",
+		               isVideo ? "autovideosink" : "autoaudiosink");
+	}
+
+	void applySinkProperties(GstElement *sink) const
+	{
+		if (!GST_IS_BASE_SINK(sink))
+		{
+			return;
+		}
+		GObjectClass *klass = G_OBJECT_GET_CLASS(sink);
+		if (g_object_class_find_property(klass, "sync"))
+		{
+			g_object_set(sink, "sync", m_sync ? TRUE : FALSE, nullptr);
+		}
+		if (m_options.sinkProcessingDeadlineMs > 0 &&
+		    g_object_class_find_property(klass, "processing-deadline"))
+		{
+			g_object_set(sink, "processing-deadline",
+			             static_cast<guint64>(
+							 m_options.sinkProcessingDeadlineMs) *
+						 GST_MSECOND,
+			             nullptr);
+		}
+	}
+
+	void configureSink(GstElement *sink)
+	{
+		applySinkProperties(sink);
+		if (!GST_IS_BIN(sink))
+		{
+			return;
+		}
+		g_signal_connect(
+			sink, "deep-element-added",
+			G_CALLBACK(+[](GstBin *, GstBin *, GstElement *element,
+			               gpointer user) {
+				if (GST_IS_BASE_SINK(element))
+				{
+					static_cast<GstReferencePipeline *>(user)
+						->applySinkProperties(element);
+				}
+			}),
+			this);
+		forEachBaseSink(sink, [this](GstElement *child) {
+			applySinkProperties(child);
+		});
+	}
+
+	void configureAppSrc(Stream &stream, GstElement *appsrc)
+	{
+		g_object_set(appsrc, "caps", stream.caps, "format", GST_FORMAT_TIME,
+		             "stream-type", GST_APP_STREAM_TYPE_SEEKABLE, "block", FALSE,
+		             "min-percent", kAppSrcMinPercent, "emit-signals", FALSE,
+		             nullptr);
+		GObjectClass *klass = G_OBJECT_GET_CLASS(appsrc);
+		if (g_object_class_find_property(klass, "handle-segment-change"))
+		{
+			g_object_set(appsrc, "handle-segment-change", TRUE, nullptr);
+		}
+
+		const guint64 defaultMax = stream.type == MediaSourceType::VIDEO
+		                               ? kVideoAppSrcMaxBytes
+		                           : stream.type == MediaSourceType::AUDIO
+		                               ? kAudioAppSrcMaxBytes
+		                               : kSubtitleAppSrcMaxBytes;
+		const guint64 maxBytes = m_options.appsrcMaxBytes
+		                             ? m_options.appsrcMaxBytes
+		                             : defaultMax;
+		gst_app_src_set_max_bytes(GST_APP_SRC(appsrc), maxBytes);
+		if (stream.type != MediaSourceType::SUBTITLE &&
+		    g_object_class_find_property(klass, "max-time"))
+		{
+			g_object_set(appsrc, "max-time", kAppSrcMaxTime, nullptr);
+		}
+		else if (stream.type != MediaSourceType::SUBTITLE &&
+		         g_object_class_find_property(klass, "max-buffers"))
+		{
+			g_object_set(appsrc, "max-buffers", kAppSrcMaxBuffers, nullptr);
+		}
+
+		GstAppSrcCallbacks callbacks{};
+		callbacks.need_data = &GstReferencePipeline::onNeedData;
+		callbacks.enough_data = &GstReferencePipeline::onEnoughData;
+		callbacks.seek_data = &GstReferencePipeline::onSeekData;
+		gst_app_src_set_callbacks(GST_APP_SRC(appsrc), &callbacks, &stream,
+		                          nullptr);
+	}
+
+	static void setIfPresent(GstElement *element, const char *property,
+	                         gboolean value)
+	{
+		if (g_object_class_find_property(G_OBJECT_GET_CLASS(element),
+		                                 property))
+		{
+			g_object_set(element, property, value, nullptr);
+		}
+	}
+
+	static const char *parserFor(const Stream &stream)
+	{
+		if (stream.mimeType == "video/h264")
+		{
+			return "h264parse";
+		}
+		if (stream.mimeType == "video/h265")
+		{
+			return "h265parse";
+		}
+		if (stream.mimeType == "audio/mp4" ||
+		    stream.mimeType == "audio/aac")
+		{
+			return "aacparse";
+		}
+		return nullptr;
+	}
+
+	bool buildDirectBranch(Stream &stream)
+	{
+		const bool isVideo = stream.type == MediaSourceType::VIDEO;
+		const bool isAudio = stream.type == MediaSourceType::AUDIO;
+		const std::string &configuredDecoder =
+			isVideo ? m_options.videoDecoder : m_options.audioDecoder;
+		const bool explicitDecoder =
+			(isVideo || isAudio) && !configuredDecoder.empty();
+
+		std::vector<GstElement *> elements;
+		auto add = [&elements](GstElement *element) {
+			elements.push_back(element);
 			return element != nullptr;
 		};
-		auto discard = [&chain]() {
-			for (GstElement *element : chain)
+		auto discard = [&elements]() {
+			for (GstElement *element : elements)
 			{
 				if (element)
 				{
@@ -826,115 +1278,149 @@ private:
 		};
 
 		GstElement *appsrc = makeElement("appsrc");
-		GstElement *decoder = (isVideo || isAudio) ? makeElement("decodebin") : nullptr;
-		if (!appsrc || ((isVideo || isAudio) && !decoder))
+		if (!add(appsrc))
 		{
-			chain = {appsrc, decoder};
 			return discard();
 		}
+		GstElement *parser = nullptr;
+		if (explicitDecoder)
+		{
+			const char *parserName = parserFor(stream);
+			parser = parserName ? makeElement(parserName) : nullptr;
+			if (parserName && !add(parser))
+			{
+				return discard();
+			}
+		}
+		GstElement *decoder =
+			(isVideo || isAudio)
+				? makeElement(explicitDecoder ? configuredDecoder.c_str()
+				                             : "decodebin")
+				: nullptr;
+		stream.decoderName = decoder ? GST_OBJECT_NAME(
+										   gst_element_get_factory(decoder))
+		                             : "none";
+		if ((isVideo || isAudio) && !add(decoder))
+		{
+			return discard();
+		}
+		if (explicitDecoder && m_options.decoderSettleMs > 0)
+		{
+			std::this_thread::sleep_for(
+				std::chrono::milliseconds(m_options.decoderSettleMs));
+		}
 
-		bool ok = true;
+		std::vector<GstElement *> tail;
+		auto addTail = [&tail](GstElement *element) {
+			tail.push_back(element);
+			return element != nullptr;
+		};
 		if (isVideo)
 		{
-			ok = add(makeElement("queue")) && add(makeElement("videoconvert"));
-			if (ok)
+			if (!addTail(makeElement("queue")))
 			{
-				// videobalance is only used to blank the picture for setMute(video).
-				if (GstElement *balance = gst_element_factory_make("videobalance", nullptr))
-				{
-					stream.balance = balance;
-					chain.push_back(balance);
-				}
-				ok = add(makeSink("RIALTO_REF_VIDEO_SINK", "autovideosink"));
+				elements.insert(elements.end(), tail.begin(), tail.end());
+				return discard();
+			}
+			if (m_options.videoConvert && !addTail(makeElement("videoconvert")))
+			{
+				elements.insert(elements.end(), tail.begin(), tail.end());
+				return discard();
+			}
+			GstElement *balance = gst_element_factory_make("videobalance",
+			                                               nullptr);
+			if (balance)
+			{
+				stream.balance = balance;
+				tail.push_back(balance);
+			}
+			stream.sink = createSink(stream);
+			stream.sinkName = stream.sink
+			                      ? sinkFactoryNames(stream.sink)
+			                      : std::string{};
+			if (!addTail(stream.sink))
+			{
+				elements.insert(elements.end(), tail.begin(), tail.end());
+				return discard();
 			}
 		}
 		else if (isAudio)
 		{
-			ok = add(makeElement("queue")) && add(makeElement("audioconvert")) && add(makeElement("audioresample")) &&
-			     add(makeElement("volume")) && add(makeSink("RIALTO_REF_AUDIO_SINK", "autoaudiosink"));
-			if (ok)
+			if (!addTail(makeElement("queue")) ||
+			    !addTail(makeElement("audioconvert")) ||
+			    !addTail(makeElement("audioresample")))
 			{
-				stream.volume = chain[chain.size() - 2];
+				elements.insert(elements.end(), tail.begin(), tail.end());
+				return discard();
+			}
+			stream.volume = makeElement("volume");
+			if (!addTail(stream.volume))
+			{
+				elements.insert(elements.end(), tail.begin(), tail.end());
+				return discard();
+			}
+			stream.sink = createSink(stream);
+			stream.sinkName = stream.sink
+			                      ? sinkFactoryNames(stream.sink)
+			                      : std::string{};
+			if (!addTail(stream.sink))
+			{
+				elements.insert(elements.end(), tail.begin(), tail.end());
+				return discard();
 			}
 		}
 		else
 		{
-			ok = add(makeElement("fakesink"));
-			if (ok)
+			stream.sink = makeElement("fakesink");
+			stream.sinkName = "fakesink";
+			if (!addTail(stream.sink))
 			{
-				g_object_set(chain.back(), "sync", TRUE, "async", FALSE, nullptr);
+				elements.insert(elements.end(), tail.begin(), tail.end());
+				return discard();
 			}
+			g_object_set(stream.sink, "sync", TRUE, "async", FALSE, nullptr);
 		}
-		if (!ok)
-		{
-			chain.push_back(appsrc);
-			chain.push_back(decoder);
-			stream.volume = nullptr;
-			stream.balance = nullptr;
-			return discard();
-		}
+		elements.insert(elements.end(), tail.begin(), tail.end());
 
-		g_object_set(appsrc, "caps", stream.caps, "format", GST_FORMAT_TIME, "stream-type", GST_APP_STREAM_TYPE_SEEKABLE,
-		             "block", FALSE, "min-percent", kAppSrcMinPercent, "emit-signals", FALSE, nullptr);
-		GObjectClass *appsrcClass = G_OBJECT_GET_CLASS(appsrc);
-		if (g_object_class_find_property(appsrcClass, "handle-segment-change"))
-		{
-			g_object_set(appsrc, "handle-segment-change", TRUE, nullptr);
-		}
-		// Queue limits as the server sets them (GstSrc::setupAndAddAppSrc), which
-		// determine how far ahead of playback the client is asked for data.
-		gst_app_src_set_max_bytes(GST_APP_SRC(appsrc), isVideo   ? kVideoAppSrcMaxBytes
-		                                                : isAudio ? kAudioAppSrcMaxBytes
-		                                                          : kSubtitleAppSrcMaxBytes);
-		if ((isVideo || isAudio) && g_object_class_find_property(appsrcClass, "max-time"))
-		{
-			g_object_set(appsrc, "max-time", kAppSrcMaxTime, nullptr);
-		}
-		else if ((isVideo || isAudio) && g_object_class_find_property(appsrcClass, "max-buffers"))
-		{
-			g_object_set(appsrc, "max-buffers", kAppSrcMaxBuffers, nullptr);
-		}
-		GstAppSrcCallbacks callbacks{};
-		callbacks.need_data = &GstReferencePipeline::onNeedData;
-		callbacks.enough_data = &GstReferencePipeline::onEnoughData;
-		callbacks.seek_data = &GstReferencePipeline::onSeekData;
-		gst_app_src_set_callbacks(GST_APP_SRC(appsrc), &callbacks, &stream, nullptr);
-
+		configureAppSrc(stream, appsrc);
+		configureSink(stream.sink);
 		stream.appsrc = appsrc;
-		stream.tailHead = chain.front();
-		stream.sink = chain.back();
-		if (stream.sink && (isVideo || isAudio))
-		{
-			g_object_set(stream.sink, "sync", m_sync ? TRUE : FALSE, nullptr);
-		}
+		stream.tailHead = tail.front();
 
-		gst_bin_add(GST_BIN(m_pipeline), appsrc);
-		if (decoder)
-		{
-			gst_bin_add(GST_BIN(m_pipeline), decoder);
-			g_signal_connect(decoder, "pad-added", G_CALLBACK(&GstReferencePipeline::onDecodedPad), &stream);
-		}
-		for (GstElement *element : chain)
+		for (GstElement *element : elements)
 		{
 			gst_bin_add(GST_BIN(m_pipeline), element);
 		}
-		bool linked = decoder ? gst_element_link(appsrc, decoder) : gst_element_link(appsrc, chain.front());
-		for (size_t i = 0; linked && i + 1 < chain.size(); ++i)
+		GstElement *inputTail = parser ? parser : decoder;
+		bool linked = gst_element_link(appsrc, inputTail ? inputTail
+		                                                  : tail.front());
+		if (linked && parser && decoder)
 		{
-			linked = gst_element_link(chain[i], chain[i + 1]);
+			linked = gst_element_link(parser, decoder);
+		}
+		if (linked && explicitDecoder)
+		{
+			linked = gst_element_link(decoder, tail.front());
+		}
+		else if (linked && decoder && !explicitDecoder)
+		{
+			g_signal_connect(decoder, "pad-added",
+			                 G_CALLBACK(
+								 &GstReferencePipeline::onDecodedPad),
+			                 &stream);
+		}
+		for (size_t i = 0; linked && i + 1 < tail.size(); ++i)
+		{
+			linked = gst_element_link(tail[i], tail[i + 1]);
 		}
 		if (!linked)
 		{
-			RREF_LOG("attachSource: failed to link %s branch", toString(stream.type));
-			for (GstElement *element : chain)
+			RREF_LOG("attachSource: failed to link %s branch",
+			         toString(stream.type));
+			for (GstElement *element : elements)
 			{
 				gst_bin_remove(GST_BIN(m_pipeline), element);
 			}
-			if (decoder)
-			{
-				gst_bin_remove(GST_BIN(m_pipeline), decoder);
-			}
-			gst_bin_remove(GST_BIN(m_pipeline), appsrc);
 			stream.appsrc = nullptr;
 			stream.tailHead = nullptr;
 			stream.volume = nullptr;
@@ -943,17 +1429,7 @@ private:
 			return false;
 		}
 
-		if (GstPad *pad = gst_element_get_static_pad(stream.sink, "sink"))
-		{
-			gst_pad_add_probe(pad, GST_PAD_PROBE_TYPE_BUFFER, &GstReferencePipeline::onSinkBuffer, &stream, nullptr);
-			if (isVideo)
-			{
-				gst_pad_add_probe(pad, GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM, &GstReferencePipeline::onSinkEvent,
-				                  &stream, nullptr);
-			}
-			gst_object_unref(pad);
-		}
-
+		addSinkProbes(stream);
 		applyMuteLocked(stream);
 		if (stream.volume)
 		{
@@ -961,17 +1437,86 @@ private:
 		}
 		if (GST_STATE(m_pipeline) > GST_STATE_NULL)
 		{
-			gst_element_sync_state_with_parent(appsrc);
-			if (decoder)
-			{
-				gst_element_sync_state_with_parent(decoder);
-			}
-			for (GstElement *element : chain)
+			for (GstElement *element : elements)
 			{
 				gst_element_sync_state_with_parent(element);
 			}
 		}
 		return true;
+	}
+
+	bool buildPlaybinBranch(Stream &stream)
+	{
+		const bool isVideo = stream.type == MediaSourceType::VIDEO;
+		GstElement *playbin =
+			gst_element_factory_make("playbin",
+			                         isVideo ? "rialto-ref-video"
+			                                 : "rialto-ref-audio");
+		stream.sink = createSink(stream);
+		if (!playbin || !stream.sink)
+		{
+			RREF_LOG("playbin or sink unavailable for %s branch",
+			         toString(stream.type));
+			if (playbin)
+			{
+				gst_object_unref(playbin);
+			}
+			if (stream.sink)
+			{
+				gst_object_unref(stream.sink);
+			}
+			return false;
+		}
+		stream.sinkName = sinkFactoryNames(stream.sink);
+		stream.decoderName = "playbin";
+		stream.playbin = playbin;
+		configureSink(stream.sink);
+		if (m_options.useRialtoMseSinks && isVideo)
+		{
+			setIfPresent(stream.sink, "has-drm", FALSE);
+		}
+
+		constexpr gint kPlaybinFlags =
+			0x01 | 0x02 | 0x10 | 0x20 | 0x40;
+		g_object_set(playbin, isVideo ? "video-sink" : "audio-sink",
+		             stream.sink, "flags", kPlaybinFlags, "uri", "appsrc://",
+		             nullptr);
+		// playbin takes its own reference to the sink; drop our floating
+		// construction reference (or the final non-floating reference).
+		gst_object_unref(gst_object_ref_sink(stream.sink));
+		g_signal_connect(
+			playbin, "source-setup",
+			G_CALLBACK(&GstReferencePipeline::onSourceSetup), &stream);
+		gst_bin_add(GST_BIN(m_pipeline), playbin);
+		addSinkProbes(stream);
+
+		if (GST_STATE(m_pipeline) > GST_STATE_NULL)
+		{
+			gst_element_sync_state_with_parent(playbin);
+		}
+		return true;
+	}
+
+	void addSinkProbes(Stream &stream)
+	{
+		GstPad *pad = gst_element_get_static_pad(stream.sink, "sink");
+		if (!pad)
+		{
+			RREF_LOG("sourceId=%d sink has no static sink pad; rendered "
+			         "timestamp probes disabled",
+			         stream.id);
+			return;
+		}
+		gst_pad_add_probe(pad, GST_PAD_PROBE_TYPE_BUFFER,
+		                  &GstReferencePipeline::onSinkBuffer, &stream,
+		                  nullptr);
+		if (stream.type == MediaSourceType::VIDEO)
+		{
+			gst_pad_add_probe(pad, GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM,
+			                  &GstReferencePipeline::onSinkEvent, &stream,
+			                  nullptr);
+		}
+		gst_object_unref(pad);
 	}
 
 	void applyMuteLocked(Stream &stream)
@@ -1069,9 +1614,9 @@ private:
 			segment.applied_rate = data.appliedRate;
 			RREF_LOG("sourceId=%d (%s) new segment start=%" PRId64 " appliedRate=%f resetTime=%d", stream.id,
 			         toString(stream.type), data.position, data.appliedRate, data.resetTime);
-			GstCaps *caps = gst_app_src_get_caps(GST_APP_SRC(stream.appsrc));
+			GstCaps *caps = gst_app_src_get_caps(GST_APP_SRC(stream.appsrc.load()));
 			GstSample *sample = gst_sample_new(nullptr, caps, &segment, nullptr);
-			gst_app_src_push_sample(GST_APP_SRC(stream.appsrc), sample);
+			gst_app_src_push_sample(GST_APP_SRC(stream.appsrc.load()), sample);
 			gst_sample_unref(sample);
 			if (caps)
 			{
@@ -1085,10 +1630,10 @@ private:
 		{
 			if (sample.caps)
 			{
-				gst_app_src_set_caps(GST_APP_SRC(stream.appsrc), sample.caps);
+				gst_app_src_set_caps(GST_APP_SRC(stream.appsrc.load()), sample.caps);
 				gst_caps_take(&stream.caps, sample.caps);
 			}
-			gst_app_src_push_buffer(GST_APP_SRC(stream.appsrc), sample.buffer);
+			gst_app_src_push_buffer(GST_APP_SRC(stream.appsrc.load()), sample.buffer);
 		}
 		stream.staged.clear();
 	}
@@ -1103,8 +1648,15 @@ private:
 		{
 			return;
 		}
-		gst_element_send_event(stream.appsrc, gst_event_new_flush_start());
-		gst_element_send_event(stream.appsrc, gst_event_new_flush_stop(resetTime ? TRUE : FALSE));
+		GstElement *appsrc = stream.appsrc.load();
+		if (!appsrc)
+		{
+			return;
+		}
+		gst_element_send_event(appsrc, gst_event_new_flush_start());
+		gst_element_send_event(appsrc,
+		                       gst_event_new_flush_stop(resetTime ? TRUE
+		                                                         : FALSE));
 		// The appsrc queue is now empty, so it wants data again.
 		stream.needData = true;
 	}
@@ -1132,10 +1684,32 @@ private:
 
 	bool applyRateLocked(double rate)
 	{
-		// Instant rate change (GStreamer >= 1.18): no flush, timestamps unchanged.
-		const bool ok = gst_element_seek(m_pipeline, rate, GST_FORMAT_TIME, GST_SEEK_FLAG_INSTANT_RATE_CHANGE,
-		                                 GST_SEEK_TYPE_NONE, 0, GST_SEEK_TYPE_NONE, 0);
-		RREF_LOG("instant rate change to %f %s", rate, ok ? "applied" : "failed");
+		bool ok = false;
+		if (m_options.rateChange == "instant_seek")
+		{
+			// Instant rate change (GStreamer >= 1.18): no flush.
+			ok = gst_element_seek(
+				m_pipeline, rate, GST_FORMAT_TIME,
+				GST_SEEK_FLAG_INSTANT_RATE_CHANGE, GST_SEEK_TYPE_NONE, 0,
+				GST_SEEK_TYPE_NONE, 0);
+		}
+		else if (m_options.rateChange == "custom_event")
+		{
+			GstStructure *structure =
+				gst_structure_new("custom-instant-rate-change", "rate",
+				                  G_TYPE_DOUBLE, rate, nullptr);
+			ok = gst_element_send_event(
+				m_pipeline, gst_event_new_custom(
+								GST_EVENT_CUSTOM_DOWNSTREAM_OOB, structure));
+		}
+		else
+		{
+			RREF_LOG("playback rate %.3f not applied (rateChange=none)",
+			         rate);
+			return false;
+		}
+		RREF_LOG("playback rate to %f via %s: %s", rate,
+		         m_options.rateChange.c_str(), ok ? "applied" : "failed");
 		if (ok)
 		{
 			m_rate = rate;
@@ -1397,6 +1971,27 @@ private:
 
 	// ---- streaming-thread callbacks (must not take m_mutex) ---------------
 
+	static void onSourceSetup(GstElement *, GstElement *source, gpointer user)
+	{
+		auto *stream = static_cast<Stream *>(user);
+		if (!GST_IS_APP_SRC(source))
+		{
+			RREF_LOG("playbin source is %s, not appsrc",
+			         GST_OBJECT_NAME(source));
+			return;
+		}
+		stream->owner->configureAppSrc(*stream, source);
+		GstElement *held = GST_ELEMENT(gst_object_ref(source));
+		GstElement *old = stream->appsrc.exchange(held);
+		if (old)
+		{
+			gst_object_unref(old);
+		}
+		stream->ownsAppsrcRef = true;
+		RREF_LOG("source-setup %s for sourceId=%d",
+		         GST_OBJECT_NAME(source), stream->id);
+	}
+
 	static void onNeedData(GstAppSrc *, guint, gpointer user)
 	{
 		auto *stream = static_cast<Stream *>(user);
@@ -1437,16 +2032,47 @@ private:
 		gst_object_unref(sinkPad);
 	}
 
-	static GstPadProbeReturn onSinkBuffer(GstPad *, GstPadProbeInfo *, gpointer user)
+	static GstPadProbeReturn onSinkBuffer(GstPad *, GstPadProbeInfo *info, gpointer user)
 	{
 		auto *stream = static_cast<Stream *>(user);
+		if (GstBuffer *buffer = GST_PAD_PROBE_INFO_BUFFER(info); buffer && GST_BUFFER_PTS_IS_VALID(buffer))
+		{
+			stream->lastSinkTimestampNs = static_cast<int64_t>(GST_BUFFER_PTS(buffer));
+		}
+		if (stream->type == MediaSourceType::SUBTITLE)
+		{
+			GstReferencePipeline *self = stream->owner;
+			const uint64_t generation = self->m_flushGeneration;
+			self->m_worker.post([self, generation]() {
+				std::lock_guard<std::mutex> lock(self->m_mutex);
+				if (generation != self->m_flushGeneration)
+				{
+					return;
+				}
+				const bool hasAudioVideo = std::any_of(
+					self->m_streams.begin(), self->m_streams.end(), [](const auto &entry) {
+						const Stream &candidate = *entry.second;
+						return !candidate.removed && candidate.type != MediaSourceType::SUBTITLE;
+					});
+				if (!hasAudioVideo)
+				{
+					self->m_seekRenderPending = false;
+				}
+			});
+			return GST_PAD_PROBE_OK;
+		}
 		if (stream->type != MediaSourceType::SUBTITLE && !stream->firstFrameReported.exchange(true))
 		{
 			GstReferencePipeline *self = stream->owner;
 			const int32_t sourceId = stream->id;
-			self->m_worker.post([self]() {
+			const uint64_t generation = self->m_flushGeneration;
+			self->m_worker.post([self, generation]() {
 				std::lock_guard<std::mutex> lock(self->m_mutex);
-				self->m_seekRenderPending = false;
+				// A frame from before a later seek does not end that seek.
+				if (generation == self->m_flushGeneration)
+				{
+					self->m_seekRenderPending = false;
+				}
 			});
 			RREF_LOG("first frame at sink for sourceId=%d", sourceId);
 			self->notify([sourceId](IMediaPipelineClient &client) { client.notifyFirstFrameReceived(sourceId); });
@@ -1484,6 +2110,7 @@ private:
 	// ---- members ------------------------------------------------------------
 
 	std::weak_ptr<IMediaPipelineClient> m_client;
+	const PipelineOptions m_options;
 
 	std::mutex m_mutex;
 	GstElement *m_pipeline{nullptr};
@@ -1502,6 +2129,8 @@ private:
 	double m_volume{1.0};
 	int64_t m_lastSeekPositionNs{-1};
 	bool m_seekRenderPending{false};
+	// Bumped after every flush; read by streaming threads.
+	std::atomic<uint64_t> m_flushGeneration{0};
 	int64_t m_autoAnchorNs{-1};
 	std::map<int32_t, bool> m_immediateOutput;
 	std::string m_textTrackIdentifier;
@@ -1518,34 +2147,89 @@ private:
 class GstReferencePipelineFactory final : public IMediaPipelineFactory
 {
 public:
+	explicit GstReferencePipelineFactory(const PipelineOptions &options) : m_options(options) {}
+
 	std::unique_ptr<IMediaPipeline> createMediaPipeline(std::weak_ptr<IMediaPipelineClient> client,
 	                                                    const VideoRequirements &videoRequirements) const override
 	{
-		return createGstMediaPipeline(std::move(client), videoRequirements);
+		return createGstMediaPipeline(std::move(client), videoRequirements, m_options);
 	}
+
+private:
+	const PipelineOptions m_options;
 };
 
 } // namespace
 
-std::unique_ptr<IMediaPipeline> createGstMediaPipeline(std::weak_ptr<IMediaPipelineClient> client,
-                                                       const VideoRequirements &videoRequirements)
+bool ensureGstInitialized(int *argc, char ***argv, std::string &error)
 {
-	if (!gst_is_initialized())
+	std::lock_guard<std::mutex> lock(gInitMutex);
+	if (!gInitOrigin.empty())
 	{
-		GError *error = nullptr;
-		if (!gst_init_check(nullptr, nullptr, &error))
-		{
-			RREF_LOG("GStreamer initialisation failed: %s", error ? error->message : "unknown");
-			g_clear_error(&error);
-			return nullptr;
-		}
+		return true;
 	}
-	return std::make_unique<GstReferencePipeline>(std::move(client), videoRequirements);
+	// An embedding host such as WPE may already own process-global GStreamer.
+	if (gst_is_initialized())
+	{
+		gInitOrigin = "host";
+		error.clear();
+		return true;
+	}
+	GError *gerror = nullptr;
+	if (!gst_init_check(argc, argv, &gerror))
+	{
+		error = std::string("GStreamer initialisation failed: ") +
+		        (gerror && gerror->message ? gerror->message : "unknown error");
+		g_clear_error(&gerror);
+		RREF_LOG("%s", error.c_str());
+		return false;
+	}
+	// GStreamer is shared by all pipelines and the host; never deinitialise it.
+	gInitOrigin = "rialto-reference";
+	error.clear();
+	RREF_LOG("GStreamer initialised by rialto-reference");
+	return true;
 }
 
-std::shared_ptr<IMediaPipelineFactory> createGstMediaPipelineFactory()
+std::unique_ptr<IMediaPipeline> createGstMediaPipeline(std::weak_ptr<IMediaPipelineClient> client,
+                                                       const VideoRequirements &videoRequirements,
+                                                       const PipelineOptions &options)
 {
-	return std::make_shared<GstReferencePipelineFactory>();
+	if (options.rateChange != "instant_seek" &&
+	    options.rateChange != "custom_event" &&
+	    options.rateChange != "none")
+	{
+		RREF_LOG("invalid rateChange '%s'", options.rateChange.c_str());
+		return nullptr;
+	}
+	std::string error;
+	if (!ensureGstInitialized(nullptr, nullptr, error))
+	{
+		return nullptr;
+	}
+	return std::make_unique<GstReferencePipeline>(std::move(client), videoRequirements, options);
+}
+
+std::shared_ptr<IMediaPipelineFactory> createGstMediaPipelineFactory(const PipelineOptions &options)
+{
+	return std::make_shared<GstReferencePipelineFactory>(options);
+}
+
+int runPlatformMain(int argc, char **argv,
+                    int (*body)(int, char **, void *), void *user)
+{
+	std::string error;
+	if (!ensureGstInitialized(&argc, &argv, error))
+	{
+		std::fprintf(stderr, "%s\n", error.c_str());
+		return 1;
+	}
+	#if defined(__APPLE__)
+	return gst_macos_main(reinterpret_cast<GstMainFunc>(body), argc, argv,
+	                      user);
+	#else
+	return body(argc, argv, user);
+	#endif
 }
 
 } // namespace rialto_reference

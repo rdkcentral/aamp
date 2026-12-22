@@ -19,15 +19,30 @@
 
 #include "ReferenceLog.h"
 
+#include "rialto-reference/GstReferencePipeline.h"
+
 #include <chrono>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 #include <string>
 
 namespace rialto_reference
 {
+
+namespace
+{
+std::mutex gHandlerMutex;
+LogHandler gHandler;
+} // namespace
+
+void setLogHandler(LogHandler handler)
+{
+	std::lock_guard<std::mutex> lock(gHandlerMutex);
+	gHandler = std::move(handler);
+}
 
 bool verboseLogging()
 {
@@ -40,20 +55,33 @@ bool verboseLogging()
 
 void logLine(const char *function, int line, const char *fmt, ...)
 {
-	const auto ms =
-		std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
-	char prefix[160];
-	std::snprintf(prefix, sizeof(prefix), "%lld.%03lld: [RialtoRef][%s][%d] ", static_cast<long long>(ms / 1000),
-	              static_cast<long long>(ms % 1000), function, line);
-
 	va_list args;
 	va_start(args, fmt);
 	char body[1024];
 	std::vsnprintf(body, sizeof(body), fmt, args);
 	va_end(args);
 
+	char tag[160];
+	std::snprintf(tag, sizeof(tag), "[RialtoRef][%s][%d] ", function, line);
+
+	LogHandler handler;
+	{
+		std::lock_guard<std::mutex> lock(gHandlerMutex);
+		handler = gHandler;
+	}
+	if (handler)
+	{
+		handler(std::string(tag) + body);
+		return;
+	}
+
+	const auto ms =
+		std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+	char stamp[40];
+	std::snprintf(stamp, sizeof(stamp), "%lld.%03lld: ", static_cast<long long>(ms / 1000),
+	              static_cast<long long>(ms % 1000));
 	// One write per line so it does not interleave with the host's logging.
-	std::string out = std::string(prefix) + body + "\n";
+	std::string out = std::string(stamp) + tag + body + "\n";
 	std::fputs(out.c_str(), stderr);
 }
 
