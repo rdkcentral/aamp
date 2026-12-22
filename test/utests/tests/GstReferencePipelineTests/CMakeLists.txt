@@ -32,6 +32,10 @@ if(NOT EXISTS "${RREF_RIALTO_INCLUDE_DIR}/IMediaPipeline.h")
 	return()
 endif()
 
+include(${RREF_ROOT}/cmake/RialtoReferenceConfig.cmake)
+set(RREF_GENERATED_INCLUDE_DIR ${CMAKE_CURRENT_BINARY_DIR}/include)
+rialto_reference_generate_config("${RREF_RIALTO_INCLUDE_DIR}" ${RREF_GENERATED_INCLUDE_DIR})
+
 set(TEST_SOURCES
 	GstReferencePipelineTests.cpp
 	GstReferencePipelineTestCases.cpp
@@ -50,6 +54,7 @@ add_executable(${EXEC_NAME}
 
 target_include_directories(${EXEC_NAME} PRIVATE
 	${RREF_ROOT}/include
+	${RREF_GENERATED_INCLUDE_DIR}
 	${RREF_ROOT}/source
 	${RREF_RIALTO_INCLUDE_DIR}
 	${RREF_TEST_GST_INCLUDE_DIRS}
