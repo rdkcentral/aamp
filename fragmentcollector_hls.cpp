@@ -6408,10 +6408,6 @@ void TrackState::StartInjection()
 	AAMPLOG_INFO("StartInjection()");
 
 	aamp->ResumeTrackInjection((AampMediaType) type);
-	if (playContext)
-	{
-		playContext->reset();
-	}
 	StartInjectLoop();
 }
 
@@ -6422,6 +6418,17 @@ void TrackState::StartInjection()
 void StreamAbstractionAAMP_HLS::StartInjection(void)
 {
 	mTrackState = eDISCONTINUITY_FREE;
+	// Reset every demuxer before starting any injector: a running video
+	// injector hands its base PTS to the audio demuxer, and resetting that
+	// demuxer afterwards discards it, leaving audio waiting indefinitely.
+	for (int iTrack = 0; iTrack < AAMP_TRACK_COUNT; iTrack++)
+	{
+		TrackState *track = trackState[iTrack];
+		if (track && track->Enabled() && track->playContext)
+		{
+			track->playContext->reset();
+		}
+	}
 	for (int iTrack = 0; iTrack < AAMP_TRACK_COUNT; iTrack++)
 	{
 		TrackState *track = trackState[iTrack];
