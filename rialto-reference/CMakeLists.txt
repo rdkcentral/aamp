@@ -68,41 +68,9 @@ if(NOT EXISTS "${RIALTO_REF_RIALTO_INCLUDE_DIRS}/IMediaPipeline.h")
     return()
 endif()
 
-# The Rialto IMediaPipeline interface gains pure virtual methods over time.
-# Probe the headers in use and implement each method they declare.
-include(CheckCXXSourceCompiles)
-set(CMAKE_REQUIRED_INCLUDES ${RIALTO_REF_RIALTO_INCLUDE_DIRS})
-set(CMAKE_REQUIRED_FLAGS "-std=c++17")
-set(CMAKE_REQUIRED_QUIET ON)
-set(RIALTO_REF_API_DEFINITIONS "")
-foreach(_rref_probe
-        "REPORT_DECODE_ERRORS:setReportDecodeErrors"
-        "QUEUED_FRAMES:getQueuedFrames"
-        "FRAME_COUNTERS:getFrameCounters"
-        "METRIC_SUBSCRIPTION:setMetricSubscription"
-        "BATCH_DECRYPTION:setBatchDecryption")
-    string(REPLACE ":" ";" _rref_parts "${_rref_probe}")
-    list(GET _rref_parts 0 _rref_feature)
-    list(GET _rref_parts 1 _rref_method)
-    # Not cached: the answer depends on RIALTO_INCLUDE_DIRS, which may change.
-    unset(RIALTO_REF_HAS_${_rref_feature} CACHE)
-    check_cxx_source_compiles("
-        #include \"IMediaPipeline.h\"
-        int main() { auto method = &firebolt::rialto::IMediaPipeline::${_rref_method}; (void)method; return 0; }"
-        RIALTO_REF_HAS_${_rref_feature})
-    if(RIALTO_REF_HAS_${_rref_feature})
-        set(RIALTO_REF_HAS_${_rref_feature}_VALUE 1)
-    else()
-        set(RIALTO_REF_HAS_${_rref_feature}_VALUE 0)
-    endif()
-    list(APPEND RIALTO_REF_API_DEFINITIONS RIALTO_REF_HAS_${_rref_feature}=${RIALTO_REF_HAS_${_rref_feature}_VALUE})
-endforeach()
-unset(CMAKE_REQUIRED_INCLUDES)
-unset(CMAKE_REQUIRED_FLAGS)
-unset(CMAKE_REQUIRED_QUIET)
-
+include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/RialtoReferenceConfig.cmake)
 set(RIALTO_REF_GENERATED_INCLUDE_DIR ${CMAKE_CURRENT_BINARY_DIR}/include)
-configure_file(Config.h.in ${RIALTO_REF_GENERATED_INCLUDE_DIR}/rialto-reference/Config.h @ONLY)
+rialto_reference_generate_config("${RIALTO_REF_RIALTO_INCLUDE_DIRS}" ${RIALTO_REF_GENERATED_INCLUDE_DIR})
 
 set(RIALTO_REF_PUBLIC_HEADERS
     include/rialto-reference/GstReferencePipeline.h
