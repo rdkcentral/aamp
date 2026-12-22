@@ -1168,7 +1168,6 @@ bool AampTSBSessionManager::AddAdMetaData(const std::shared_ptr<AampTsbAdMetaDat
 		}
 		if (mLastRecordedAdReservation && (mLastRecordedAdReservation->GetEventType() == EventType::END || (adType == AdType::PLACEMENT && mLastRecordedAdReservation->GetEventType() == EventType::START)))
 		{
-		{
 			useBoundary(mLastRecordedAdReservation);
 		}
 
