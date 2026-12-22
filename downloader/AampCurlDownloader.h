@@ -32,6 +32,8 @@
 #include <algorithm>
 #include <map>
 #include <string>
+#include <atomic>
+#include <condition_variable>
 #include <mutex>
 #include <sys/time.h>
 #include <iostream>
@@ -248,6 +250,10 @@ public:
 	 *          where headers are freed while curl callbacks are still running.
 	 */
 	void CleanupCurlHeaderResources();
+	/**
+	 * @brief Cancel the active or next-starting download without releasing curl resources.
+	 */
+	void CancelDownload();
 	void Clear();
 	/**
 	* @brief Download - function to start  download 
@@ -295,7 +301,10 @@ private:
 	long long mDownloadStartTime;
 	long long mDownloadUpdatedTime;
 	size_t mWriteCallbackBufferSize;
-	bool mDownloadActive;
+	std::atomic<bool> mDownloadActive; // Checked by the download loop and CURL callback; clearing it requests cancellation.
+	std::atomic<bool> mDownloadCancelRequested{false};
+	bool mDownloadInProgress{false}; // Guards Download() until its cleanup completes.
+	std::condition_variable mDownloadCancelCondVar;
 	bool mCreatedNewFd;
 	std::shared_ptr<DownloadConfig> mDnldCfg;
 	std::shared_ptr<DownloadResponse> mDownloadResponse;
