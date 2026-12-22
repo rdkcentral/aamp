@@ -480,7 +480,8 @@ void ProfileEventAAMP::ProfileReset(ProfilerBucketType type)
  */
 void ProfileEventAAMP::ProfilePerformed(ProfilerBucketType type)
 {
-	AAMPLOG_INFO("ProfilePerformed: ProfilerBucketType: %d, timestamp=%lld", type, NOW_STEADY_TS_MS);
+	AAMPLOG_INFO("ProfilePerformed: ProfilerBucketType: %d, timestamp=%lld", type,
+		static_cast<long long>(NOW_STEADY_TS_MS));
 	ProfileBegin(type);
 	buckets[type].complete = true;
 }
@@ -490,7 +491,7 @@ void ProfileEventAAMP::ProfilePerformed(ProfilerBucketType type)
  */
 void ProfileEventAAMP::ProfilePerformed(ProfilerBucketType type, long long steadyTsMs)
 {
-	AAMPLOG_INFO("ProfilePerformed: ProfilerBucketType: %d ts=%lld, difference=%lld", type, steadyTsMs, (NOW_STEADY_TS_MS -steadyTsMs));
+	AAMPLOG_INFO("ProfilePerformed: ProfilerBucketType: %d ts=%lld, difference=%lld", type, steadyTsMs, (static_cast<long long>(NOW_STEADY_TS_MS) -steadyTsMs));
 	struct ProfilerBucket *bucket = &buckets[type];
 	if (!bucket->complete && (0 == bucket->tStart))
 	{

@@ -2717,7 +2717,7 @@ void AampRialtoPlayer::OnPlaybackState(firebolt::rialto::PlaybackState state)
 
 			if (firstFrame)
 			{
-				AAMPLOG_INFO("First frame received, timestamp=%lld", NOW_STEADY_TS_MS);
+				AAMPLOG_INFO("First frame received, timestamp=%lld", static_cast<long long>(NOW_STEADY_TS_MS));
 				m_notifiable->LogFirstFrame();
 				m_notifiable->LogTuneComplete();
 				m_notifiable->NotifyFirstBufferProcessed(GetVideoRectangle());
