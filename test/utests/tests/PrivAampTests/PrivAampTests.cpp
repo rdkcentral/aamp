@@ -792,7 +792,7 @@ TEST_F(PrivAampPrivTests, AdStartTargetsAlignedToPreviousEnd)
 
 	EXPECT_CALL(*g_mockAampEventManager, SendEvent(_, _)).Times(0);
 	testp_aamp->callDeliverAdEvents(false, 100015);
-	testing::Mock::VerifyAndClearExpectations(g_mockAampEventManager.get());
+	testing::Mock::VerifyAndClearExpectations(g_mockAampEventManager);
 
 	testing::InSequence sequence;
 	EXPECT_CALL(*g_mockAampEventManager, SendEvent(AdEventAtTarget(AAMP_EVENT_AD_PLACEMENT_END, 100016), AAMP_EVENT_ASYNC_MODE));
