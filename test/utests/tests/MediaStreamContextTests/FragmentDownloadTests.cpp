@@ -575,7 +575,7 @@ TEST_F(FragmentDownloadTests, DownloadFragment_TsbCacheFullPaused_DownloadsWitho
 	EXPECT_CALL(*g_mockMediaTrack, WaitForFreeFragmentAvailable(_)).Times(0);
 	EXPECT_CALL(*g_mockPrivateInstanceAAMP, IsLocalAAMPTsbInjection()).WillRepeatedly(Return(false));
 	EXPECT_CALL(*g_mockPrivateInstanceAAMP, DownloadsAreEnabled()).WillRepeatedly(Return(true));
-	EXPECT_CALL(*g_mockPrivateInstanceAAMP, GetFile(_, _, _, _, _, _, _, _, _, _, _, _, _, _, _))
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, GetFile(_, _, _, _, _, _, _, _, _, _, _, _, _, _))
 		.WillOnce(Return(true));
 
 	EXPECT_TRUE(mMediaStreamContext->DownloadFragment(MakeMediaDownloadInfo()));
@@ -597,7 +597,7 @@ TEST_F(FragmentDownloadTests, DownloadFragment_NoTsbCacheFullPaused_WaitsForFree
 	{
 		InSequence seq;
 		EXPECT_CALL(*g_mockMediaTrack, WaitForFreeFragmentAvailable(_)).WillOnce(Return(true));
-		EXPECT_CALL(*g_mockPrivateInstanceAAMP, GetFile(_, _, _, _, _, _, _, _, _, _, _, _, _, _, _))
+		EXPECT_CALL(*g_mockPrivateInstanceAAMP, GetFile(_, _, _, _, _, _, _, _, _, _, _, _, _, _))
 			.WillOnce(Return(true));
 	}
 
@@ -621,7 +621,7 @@ TEST_F(FragmentDownloadTests, DownloadFragment_TsbCacheFullPausedUnderflow_Waits
 	{
 		InSequence seq;
 		EXPECT_CALL(*g_mockMediaTrack, WaitForFreeFragmentAvailable(_)).WillOnce(Return(true));
-		EXPECT_CALL(*g_mockPrivateInstanceAAMP, GetFile(_, _, _, _, _, _, _, _, _, _, _, _, _, _, _))
+		EXPECT_CALL(*g_mockPrivateInstanceAAMP, GetFile(_, _, _, _, _, _, _, _, _, _, _, _, _, _))
 			.WillOnce(Return(true));
 	}
 
@@ -652,7 +652,7 @@ TEST_F(FragmentDownloadTests, DownloadFragment_TsbCacheFullPauseDuringWait_Downl
 				mPrivateInstanceAAMP->mSinkPaused.store(true);
 				return false;
 			}));
-		EXPECT_CALL(*g_mockPrivateInstanceAAMP, GetFile(_, _, _, _, _, _, _, _, _, _, _, _, _, _, _))
+		EXPECT_CALL(*g_mockPrivateInstanceAAMP, GetFile(_, _, _, _, _, _, _, _, _, _, _, _, _, _))
 			.WillOnce(Return(true));
 	}
 
@@ -677,7 +677,7 @@ TEST_F(FragmentDownloadTests, DownloadFragment_LLD_TsbPaused_DownloadsWithoutTra
 	ON_CALL(*g_mockPrivateInstanceAAMP, TrackDownloadsAreEnabled(_)).WillByDefault(Return(true));
 	EXPECT_CALL(*g_mockPrivateInstanceAAMP, TrackDownloadsAreEnabled(_)).Times(0);
 	EXPECT_CALL(*g_mockPrivateInstanceAAMP, DownloadsAreEnabled()).WillRepeatedly(Return(true));
-	EXPECT_CALL(*g_mockPrivateInstanceAAMP, GetFile(_, _, _, _, _, _, _, _, _, _, _, _, _, _, _))
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, GetFile(_, _, _, _, _, _, _, _, _, _, _, _, _, _))
 		.WillOnce(Return(true));
 
 	EXPECT_TRUE(mMediaStreamContext->DownloadFragment(MakeMediaDownloadInfo()));
