@@ -1664,12 +1664,15 @@ private:
 					{
 						GstPad *pad = GST_PAD(l->data);
 						GstTask *task = GST_PAD_TASK(pad);
-						RREF_LOG("DIAG dump   pad %s:%s flushing=%d eos=%d task=%s", GST_ELEMENT_NAME(element),
+						GstPad *peer = GST_PAD_PEER(pad);
+						GstObject *peerParent = peer ? GST_OBJECT_PARENT(peer) : nullptr;
+						RREF_LOG("DIAG dump   pad %s:%s flushing=%d eos=%d task=%s peer=%s:%s", GST_ELEMENT_NAME(element),
 						         GST_PAD_NAME(pad), GST_PAD_IS_FLUSHING(pad) ? 1 : 0, GST_PAD_IS_EOS(pad) ? 1 : 0,
 						         !task ? "none"
 						               : GST_TASK_STATE(task) == GST_TASK_STARTED ? "started"
 						               : GST_TASK_STATE(task) == GST_TASK_PAUSED  ? "paused"
-						                                                          : "stopped");
+						                                                          : "stopped",
+						         peerParent ? GST_OBJECT_NAME(peerParent) : "-", peer ? GST_PAD_NAME(peer) : "-");
 					}
 					if (GST_IS_BASE_SINK(element))
 					{
@@ -2217,6 +2220,10 @@ private:
 		         debug ? debug : "");
 		g_clear_error(&error);
 		g_free(debug);
+		if (m_pipeline)
+		{
+			dumpPipelineStates(m_pipeline); // TEMPORARY DIAG: pad links at the time of the error
+		}
 
 		std::lock_guard<std::mutex> lock(m_mutex);
 		bool allEos = !m_streams.empty();
@@ -2322,9 +2329,21 @@ private:
 	static void onDecodedPad(GstElement *, GstPad *pad, gpointer user)
 	{
 		auto *stream = static_cast<Stream *>(user);
+		// TEMPORARY DIAG: L2 5010_4 (run 51130289606) failed with appsrc
+		// "not-linked" and no "decoder output" line for the audio source.
+		GstCaps *padCaps = gst_pad_get_current_caps(pad);
+		gchar *capsText = padCaps ? gst_caps_to_string(padCaps) : nullptr;
+		RREF_LOG("DIAG sourceId=%d (%s) decoder pad-added %s caps=%s", stream->id, toString(stream->type),
+		         GST_PAD_NAME(pad), capsText ? capsText : "(none)");
+		g_free(capsText);
+		if (padCaps)
+		{
+			gst_caps_unref(padCaps);
+		}
 		GstPad *sinkPad = gst_element_get_static_pad(stream->tailHead, "sink");
 		if (!sinkPad)
 		{
+			RREF_LOG("DIAG sourceId=%d decoder output not linked: tail has no sink pad", stream->id); // TEMPORARY DIAG
 			return;
 		}
 		if (!gst_pad_is_linked(sinkPad))
@@ -2332,6 +2351,10 @@ private:
 			const GstPadLinkReturn result = gst_pad_link(pad, sinkPad);
 			RREF_LOG("sourceId=%d decoder output %s", stream->id,
 			         result == GST_PAD_LINK_OK ? "linked" : gst_pad_link_get_name(result));
+		}
+		else
+		{
+			RREF_LOG("DIAG sourceId=%d decoder output not linked: tail sink pad already linked", stream->id); // TEMPORARY DIAG
 		}
 		gst_object_unref(sinkPad);
 	}
