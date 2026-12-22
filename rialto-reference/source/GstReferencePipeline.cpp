@@ -367,6 +367,7 @@ struct Stream
 	std::atomic<bool> needData{false};
 	std::atomic<bool> firstFrameReported{false};
 	std::atomic<int64_t> lastSinkTimestampNs{-1};
+	std::atomic<int64_t> lastSinkMonotonicUs{-1}; // TEMPORARY DIAG
 
 	// Guarded by GstReferencePipeline::m_mutex.
 	uint32_t pendingRequestId{0};
@@ -572,9 +573,11 @@ public:
 			{
 				entry.second->pendingRequestId = 0;
 				entry.second->dropStaged();
-				RREF_LOG("DIAG stop: sourceId=%d (%s) lastSinkPts=%lld", entry.second->id,
+				const int64_t lastSinkUs = entry.second->lastSinkMonotonicUs.load(); // TEMPORARY DIAG
+				RREF_LOG("DIAG stop: sourceId=%d (%s) lastSinkPts=%lld lastSinkAgeMs=%lld", entry.second->id,
 				         toString(entry.second->type),
-				         static_cast<long long>(entry.second->lastSinkTimestampNs.load())); // TEMPORARY DIAG
+				         static_cast<long long>(entry.second->lastSinkTimestampNs.load()),
+				         static_cast<long long>(lastSinkUs < 0 ? -1 : (g_get_monotonic_time() - lastSinkUs) / 1000)); // TEMPORARY DIAG
 			}
 			pipeline = m_pipeline ? GST_ELEMENT(gst_object_ref(m_pipeline)) : nullptr;
 		}
@@ -835,6 +838,13 @@ public:
 		const uint32_t size = mediaSegment->getDataLength();
 		sample.buffer = gst_buffer_new_allocate(nullptr, size, nullptr);
 		gst_buffer_fill(sample.buffer, 0, mediaSegment->getData(), size);
+		// TEMPORARY DIAG: the Rialto server makes the same int64 -> GstClockTime
+		// conversion, so a negative timestamp reaches the sink as >= 2^63 ns.
+		if (mediaSegment->getTimeStamp() < 0)
+		{
+			RREF_LOG("DIAG addSegment: sourceId=%d (%s) negative timestamp=%" PRId64 " ns", stream->id,
+			         toString(stream->type), mediaSegment->getTimeStamp());
+		}
 		GST_BUFFER_PTS(sample.buffer) = static_cast<GstClockTime>(mediaSegment->getTimeStamp());
 		GST_BUFFER_DURATION(sample.buffer) = mediaSegment->getDuration() > 0
 		                                         ? static_cast<GstClockTime>(mediaSegment->getDuration())
@@ -1670,13 +1680,22 @@ private:
 						GstClock *clock = GST_ELEMENT_CLOCK(element);
 						const GstClockTime target = clockId ? gst_clock_id_get_time(clockId) : GST_CLOCK_TIME_NONE;
 						const GstClockTime now = clock ? gst_clock_get_time(clock) : GST_CLOCK_TIME_NONE;
-						RREF_LOG("DIAG dump   sink %s clock_id=%p target=%" G_GUINT64_FORMAT " now=%" G_GUINT64_FORMAT
-						         " base_time=%" G_GUINT64_FORMAT " segment start=%" G_GUINT64_FORMAT " stop=%" G_GUINT64_FORMAT
-						         " base=%" G_GUINT64_FORMAT " position=%" G_GUINT64_FORMAT " clock=%s",
-						         GST_ELEMENT_NAME(element), static_cast<void *>(clockId), target, now,
-						         GST_ELEMENT_CAST(element)->base_time, sink->segment.start, sink->segment.stop,
-						         sink->segment.base, sink->segment.position,
-						         clock ? GST_OBJECT_NAME(clock) : "none");
+						// Entry status (GstClockReturn: 0 OK, 1 EARLY, 2 UNSCHEDULED,
+						// 3 BUSY, ...) and signed target-now show whether the
+						// streaming thread waits on a past target or a far-future one.
+						const int status = clockId ? static_cast<int>(GST_CLOCK_ENTRY_STATUS(GST_CLOCK_ENTRY(clockId))) : -1;
+						const double targetMinusNowS =
+							(clockId && clock)
+								? static_cast<double>(static_cast<int64_t>(target - now)) / GST_SECOND
+								: 0.0;
+						RREF_LOG("DIAG dump   sink %s clock_id=%p status=%d target-now=%.3fs target=%" G_GUINT64_FORMAT
+						         " now=%" G_GUINT64_FORMAT " base_time=%" G_GUINT64_FORMAT " segment start=%" G_GUINT64_FORMAT
+						         " stop=%" G_GUINT64_FORMAT " base=%" G_GUINT64_FORMAT " position=%" G_GUINT64_FORMAT
+						         " sync=%d max-lateness=%" G_GINT64_FORMAT " clock=%s",
+						         GST_ELEMENT_NAME(element), static_cast<void *>(clockId), status, targetMinusNowS, target,
+						         now, GST_ELEMENT_CAST(element)->base_time, sink->segment.start, sink->segment.stop,
+						         sink->segment.base, sink->segment.position, sink->sync ? 1 : 0,
+						         sink->max_lateness, clock ? GST_OBJECT_NAME(clock) : "none");
 					}
 					g_value_reset(&item);
 					break;
@@ -2324,6 +2343,7 @@ private:
 		{
 			stream->lastSinkTimestampNs = static_cast<int64_t>(GST_BUFFER_PTS(buffer));
 		}
+		stream->lastSinkMonotonicUs = g_get_monotonic_time(); // TEMPORARY DIAG
 		if (stream->type == MediaSourceType::SUBTITLE)
 		{
 			GstReferencePipeline *self = stream->owner;
