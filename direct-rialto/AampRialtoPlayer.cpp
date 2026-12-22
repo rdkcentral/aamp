@@ -40,6 +40,7 @@
 #include <chrono>
 #include <cinttypes>
 #include <algorithm>
+#include <limits>
 
 // Running with real Rialto on Ubuntu locks up intermittently
 // due to no TextTrack sink on Rialto Server, this disables
@@ -208,6 +209,20 @@ namespace {
 	constexpr int kRialtoRunningTimeoutMs = 2000;
 
 	constexpr unsigned int kMsPerSecond = 1000;
+
+	/// Rialto timestamps are int64 ns and become an unsigned GstClockTime on
+	/// the server, so a negative PTS turns into a huge value the sink never
+	/// renders (GStreamer 1.20's system clock can spin on it and block
+	/// teardown). Such samples lie before the segment start, so GStreamer's
+	/// segment clipping would discard them on the legacy path. Values that
+	/// do not fit in int64 ns (including NaN) are rejected too, as the
+	/// conversion would be undefined.
+	bool isInjectablePts(double pts)
+	{
+		constexpr double kMaxPtsSeconds =
+			static_cast<double>(std::numeric_limits<int64_t>::max() / kNsPerSecond);
+		return pts >= 0.0 && pts < kMaxPtsSeconds;
+	}
 
 	/// Deliberately no default: the compiler's switch-enum warning flags a
 	/// new StreamOutputFormat enumerator here, so a new audio format is not
@@ -1051,6 +1066,12 @@ bool AampRialtoPlayer::SendCopy(
 	{
 		AAMPLOG_WARN("No pipeline - cannot process data fragment");
 	}
+	else if (!isInjectablePts(fpts))
+	{
+		AAMPLOG_WARN("dropping mediaType=%d fragment with out-of-range pts=%f",
+			static_cast<int>(mediaType), fpts);
+		success = true;
+	}
 	else
 	{
 		if (!source->isAttached())
@@ -1440,6 +1461,12 @@ bool AampRialtoPlayer::SendSample(AampMediaType mediaType, AampMediaSample &&sam
 
 	if (m_pipeline)
 	{
+		if (!isInjectablePts(sample.mPts))
+		{
+			AAMPLOG_WARN("dropping mediaType=%d sample with out-of-range pts=%f",
+				static_cast<int>(mediaType), sample.mPts);
+			return true;
+		}
 		MaybeFlushForPendingPosition(mediaType, sample.mPts);
 		result = source->injectSingleSample(*m_pipeline, std::move(sample), morePending);
 	}
