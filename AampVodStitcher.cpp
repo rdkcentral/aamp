@@ -35,6 +35,7 @@
 #include "AampEvent.h"
 #include "AampLogManager.h"
 #include "AampDefine.h"
+#include "AampTime.h"
 
 #include <algorithm>
 #include <chrono>
@@ -366,6 +367,60 @@ static size_t GetTimelineIndex(const std::vector<uint64_t> &samples,
 static constexpr double kSpliceEpsilonSec = 1e-6;
 
 /**
+ * @brief Index of the segment containing the period-relative time sec, i.e. the last
+ *        boundary at or before it (allowing the splice snap tolerance after it).
+ *        Never returns the sentinel index.
+ */
+static size_t GetTimelineFloorIndex(const std::vector<uint64_t> &samples,
+                                    uint64_t timescale, uint64_t pto, double sec)
+{
+	if (samples.size() < 2)
+	{
+		return 0;
+	}
+	// Compare as AampTime (integer nanoseconds) so no floating point is used past this conversion
+	const AampTime limit = AampTime(sec) + AampTime(AAMP_VOD_SPLICE_SNAP_TOLERANCE_SEC);
+	size_t idx = 0;
+	for (size_t i = 0; i + 1 < samples.size(); i++)
+	{
+		AampTicks boundaryTicks(static_cast<int64_t>(samples[i]) - static_cast<int64_t>(pto),
+		                        static_cast<uint32_t>(timescale));
+		const AampTime boundary(boundaryTicks);
+		if (boundary > limit)
+		{
+			break;
+		}
+		idx = i;
+	}
+	return idx;
+}
+
+/**
+ * @brief Whether the AdaptationSet enclosing the SegmentTemplate at tmplPos carries text
+ *        (subtitles/captions), judged from its contentType, mimeType or codecs.
+ */
+static bool IsTextTemplate(const std::string &body, size_t tmplPos)
+{
+	size_t asPos = body.rfind("<AdaptationSet", tmplPos);
+	if (asPos == std::string::npos)
+	{
+		return false;
+	}
+	size_t asClose = body.find("</AdaptationSet>", asPos);
+	if (asClose != std::string::npos && asClose < tmplPos)
+	{
+		return false;
+	}
+	const std::string scope = body.substr(asPos, (asClose == std::string::npos) ? std::string::npos : asClose - asPos);
+	return scope.find("contentType=\"text\"") != std::string::npos ||
+	       scope.find("mimeType=\"text/") != std::string::npos ||
+	       scope.find("mimeType=\"application/ttml+xml\"") != std::string::npos ||
+	       scope.find("codecs=\"stpp") != std::string::npos ||
+	       scope.find("codecs=\"wvtt") != std::string::npos;
+}
+
+
+/**
  * @brief Parse SegmentTemplate@timescale (default 1).
  *        Throws std::invalid_argument / std::out_of_range for a malformed value,
  *        and std::invalid_argument for 0.
@@ -550,7 +605,14 @@ std::string TrimPeriod(const std::string &periodBody,
 		size_t idx2 = samples.size() - 1; // default: all segments (excluding sentinel)
 
 		if (startSec > 0.0)
-			idx1 = GetTimelineIndex(samples, timescale, origPto, snappedStart);
+		{
+			// Text segments are much longer than A/V ones, so one can straddle the splice. Start
+			// at the segment containing it (not the next one) so its cues after the splice are
+			// not lost; the cues before it are muted while the ad plays.
+			idx1 = IsTextTemplate(result, tmplPos)
+			       ? GetTimelineFloorIndex(samples, timescale, origPto, snappedStart)
+			       : GetTimelineIndex(samples, timescale, origPto, snappedStart);
+		}
 		if (endSec > 0.0)
 			idx2 = GetTimelineIndex(samples, timescale, origPto, snappedEnd); // samples[idx2] becomes the sentinel, so a straddling segment is already included
 
