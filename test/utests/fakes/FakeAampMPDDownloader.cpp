@@ -192,6 +192,22 @@ void AampMPDDownloader::UnRegisterCallback()
 }
 
 /**
+ * @fn RegisterEventCallback
+ * @brief Registers the callback notified of manifest events.
+ */
+void AampMPDDownloader::RegisterEventCallback(ManifestEventCallbackFunc callback)
+{
+}
+
+/**
+ * @fn UnRegisterEventCallback
+ * @brief Removes the manifest event callback.
+ */
+void AampMPDDownloader::UnRegisterEventCallback()
+{
+}
+
+/**
  * @fn 	GetLastDownloadMPDSize
  * @brief
  */
