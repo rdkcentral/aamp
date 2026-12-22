@@ -33,6 +33,7 @@
 #include <atomic>
 #include <chrono>
 #include <functional>
+#include <limits>
 #include <thread>
 
 #include "AampRialtoPlayer.h"
@@ -1794,6 +1795,24 @@ TEST_F(AampRialtoPlayerWithDemuxTest,
 	EXPECT_CALL(*m_mockSources[eMEDIATYPE_VIDEO], injectSingleSample(_, _, _))
 		.WillOnce(Return(true));
 	EXPECT_TRUE(m_player->SendSample(eMEDIATYPE_VIDEO, MakeSample(10.0, 0.04)));
+}
+
+/**
+ * @test A sample with a negative PTS (before the segment start, e.g. HLS-TS
+ *       audio that starts early across a discontinuity) is dropped instead of
+ *       being sent to Rialto, where it would become a huge unsigned
+ *       GstClockTime.
+ */
+TEST_F(AampRialtoPlayerWithDemuxTest,
+	SendSample_NegativePts_DroppedNotInjected)
+{
+	m_player->Flush(0.0, 1, false);
+	Configure();
+	SendVideoInitFragment();
+	SendAudioInitFragment();
+
+	EXPECT_CALL(*m_mockSources[eMEDIATYPE_AUDIO], injectSingleSample(_, _, _)).Times(0);
+	EXPECT_TRUE(m_player->SendSample(eMEDIATYPE_AUDIO, MakeSample(-3.58, 0.02)));
 }
 
 // Stop() ends the session outright (as opposed to Flush()'s internal
@@ -3935,6 +3954,32 @@ TEST_F(AampRialtoPlayerTest,
 		/*fpts=*/2.0, /*fdts=*/2.0, /*fDuration=*/0.1);
 
 	EXPECT_TRUE(result);
+}
+
+/**
+ * @test HLS-TS fragments arrive via SendCopy(). A PTS that is negative, or
+ *       too large for int64 nanoseconds (e.g. a 90 kHz difference that
+ *       wrapped below zero as unsigned: 2^64 / 90000 - 3.57 s), must be
+ *       dropped rather than forwarded to Rialto, where it would become a
+ *       GstClockTime the sink waits on indefinitely.
+ */
+TEST_F(AampRialtoPlayerTest,
+	SendCopy_OutOfRangePts_DroppedNotForwarded)
+{
+	Configure(FORMAT_INVALID, FORMAT_ISO_BMFF);
+	m_player->SetStreamCaps(eMEDIATYPE_AUDIO, MakeAudioAacCodecInfo());
+	ASSERT_NE(m_mockSources[eMEDIATYPE_AUDIO], nullptr);
+
+	EXPECT_CALL(*m_mockSources[eMEDIATYPE_AUDIO],
+		processDataFragment(_, _, _, _, _, _)).Times(0);
+
+	for (double pts : {-3.58, 204963823041213.656250,
+	                   std::numeric_limits<double>::quiet_NaN()})
+	{
+		std::vector<uint8_t> buffer = {0x0A, 0x0B, 0x0C, 0x0D};
+		EXPECT_TRUE(m_player->SendCopy(eMEDIATYPE_AUDIO, std::move(buffer),
+			pts, pts, /*fDuration=*/0.1)) << "pts=" << pts;
+	}
 }
 
 TEST_F(AampRialtoPlayerTest,

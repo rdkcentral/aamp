@@ -70,6 +70,17 @@ namespace {
 		return {timeStamp};
 	}
 
+	/**
+	 * @brief Signed difference (a - b) of two 33-bit timestamps, in seconds.
+	 *        A sample slightly before b gives a small negative result rather
+	 *        than ~2^64 ticks. 33-bit rollover is corrected by the caller
+	 *        (rollover_pts adds one full cycle).
+	 */
+	double PtsDiffSeconds( uint33_t a, uint33_t b )
+	{
+		return static_cast<double>(static_cast<int64_t>(a.value) - static_cast<int64_t>(b.value)) / 90000.;
+	}
+
 }
 
 bool Demuxer::CheckForSteadyState()
@@ -140,11 +151,11 @@ SegmentInfo_t Demuxer::UpdateSegmentInfo() const
 
 	if (!trickmode)
 	{
-		ret.pts_s += static_cast<double>(current_pts.value - base_pts.value) / 90000.;
+		ret.pts_s += PtsDiffSeconds(current_pts, base_pts);
 	}
 	if (!trickmode)
 	{
-		ret.dts_s = position + static_cast<double>(current_dts.value - base_pts.value) / 90000.;
+		ret.dts_s = position + PtsDiffSeconds(current_dts, base_pts);
 	}
 	if( rollover_pts )
 	{

@@ -327,6 +327,42 @@ TEST_F(DemuxerTests, NonRestampMode_PtsOffsetNotAdded)
 }
 
 /**
+ * @test NonRestampMode_SampleBeforeBasePts_GivesSignedOffset
+ *
+ * After steady state, a sample whose PTS is slightly earlier than base_pts
+ * (HLS-TS "audio early" across a discontinuity) must map to a position just
+ * before the segment position. The unsigned 33-bit subtraction used to wrap
+ * to ~2^64 ticks (pts_s ~2.05e14), which Direct Rialto turned into an
+ * overflowed int64 timestamp; GStreamer 1.20's system clock then spun on it
+ * and deadlocked the pipeline stop (L2 2000 HLSDiscontinuityaudioearly).
+ */
+TEST_F(DemuxerTests, NonRestampMode_SampleBeforeBasePts_GivesSignedOffset)
+{
+	EXPECT_CALL(*g_mockAampConfig,
+	            IsConfigSet(eAAMPConfig_HlsTsEnablePTSReStamp))
+		.WillRepeatedly(Return(false));
+
+	Demuxer demux(mAamp, eMEDIATYPE_VIDEO, /*optimizeMuxed=*/false);
+	demux.init(24.0, 4.0, false, true, false);
+	constexpr uint64_t kBase = 900000ULL; // 10.0 s
+	demux.setBasePTS(kBase, true);
+
+	// First sample at base + 1.0 s reaches steady state; the second is 0.1 s
+	// before base_pts.
+	constexpr uint64_t kAfter = kBase + 90000ULL;
+	constexpr uint64_t kBefore = kBase - 9000ULL;
+	ProcessPacket(demux, MakeTsPacket(kAfter, kAfter));
+	ProcessPacket(demux, MakeTsPacket(kBefore, kBefore));
+
+	const auto emitted = DrainAll(demux);
+
+	ASSERT_EQ(emitted.size(), 2u);
+	EXPECT_NEAR(emitted[0].pts_s, 25.0, EPS_SMALL);
+	EXPECT_NEAR(emitted[1].pts_s, 23.9, EPS_SMALL);
+	EXPECT_NEAR(emitted[1].dts_s, 23.9, EPS_SMALL);
+}
+
+/**
  * @test SetPtsOffset_SuppressesRolloverDetectionOnNextPts
  *
  * Key regression test for the SSAI video-freeze bug:
