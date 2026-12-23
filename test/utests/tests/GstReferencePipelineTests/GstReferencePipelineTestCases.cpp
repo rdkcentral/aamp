@@ -38,6 +38,7 @@
 #include <gst/gst.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdlib>
@@ -87,6 +88,7 @@ struct SinkRecorder
 	std::vector<SinkEntry> entries;
 	bool holdPreroll{false};
 	bool unlocked{false};
+	GstElement *sink{nullptr}; // latest test sink instance, not owned
 
 	void add(SinkEntry entry)
 	{
@@ -238,6 +240,7 @@ void rref_test_sink_class_init(RrefTestSinkClass *klass)
 
 void rref_test_sink_init(RrefTestSink *sink)
 {
+	sinkRecorder().sink = GST_ELEMENT(sink);
 	gst_base_sink_set_sync(GST_BASE_SINK(sink), TRUE);
 	gst_pad_add_probe(GST_BASE_SINK_PAD(sink),
 	                  static_cast<GstPadProbeType>(GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM | GST_PAD_PROBE_TYPE_EVENT_UPSTREAM |
@@ -372,6 +375,59 @@ size_t lastFlushStop(const std::vector<SinkEntry> &entries)
 		}
 	}
 	return std::string::npos;
+}
+
+// Counts FLUSH_STOP events leaving every appsrc in the pipeline that holds the
+// test sink.
+bool countAppSrcFlushStops(std::atomic<int> &count)
+{
+	GstElement *top = sinkRecorder().sink ? GST_ELEMENT(gst_object_ref(sinkRecorder().sink)) : nullptr;
+	while (top)
+	{
+		GstElement *parent = GST_ELEMENT(gst_element_get_parent(top));
+		if (!parent)
+		{
+			break;
+		}
+		gst_object_unref(top);
+		top = parent;
+	}
+	if (!top || !GST_IS_BIN(top))
+	{
+		if (top)
+		{
+			gst_object_unref(top);
+		}
+		return false;
+	}
+	bool found = false;
+	GstIterator *it = gst_bin_iterate_recurse(GST_BIN(top));
+	GValue item = G_VALUE_INIT;
+	while (gst_iterator_next(it, &item) == GST_ITERATOR_OK)
+	{
+		GstElement *element = GST_ELEMENT(g_value_get_object(&item));
+		GstElementFactory *factory = gst_element_get_factory(element);
+		if (factory && g_strcmp0(GST_OBJECT_NAME(factory), "appsrc") == 0)
+		{
+			GstPad *pad = gst_element_get_static_pad(element, "src");
+			gst_pad_add_probe(pad, GST_PAD_PROBE_TYPE_EVENT_FLUSH,
+			                  [](GstPad *, GstPadProbeInfo *info, gpointer user) {
+				                  if (GST_EVENT_TYPE(GST_PAD_PROBE_INFO_EVENT(info)) == GST_EVENT_FLUSH_STOP)
+				                  {
+					                  ++*static_cast<std::atomic<int> *>(user);
+				                  }
+				                  return GST_PAD_PROBE_OK;
+			                  },
+			                  &count, nullptr);
+			gst_object_unref(pad);
+			found = true;
+		}
+		g_value_reset(&item);
+	}
+	g_value_unset(&item);
+	gst_iterator_free(it);
+	gst_object_unref(top);
+	return found;
 }
 
 size_t countAfter(const std::vector<SinkEntry> &entries, size_t from, SinkEntry::Kind kind)
@@ -631,6 +687,83 @@ TEST_F(GstReferencePipelineTest, SetPositionWhilePrerolling_PrerollsOnPostSeekDa
 	}
 	const auto log = m_client->log();
 	EXPECT_LT(indexOf(log, "SEEKING"), indexOf(log, "SEEK_DONE"));
+}
+
+/**
+ * @test A source flush while the pipeline prerolls, before any data was fed,
+ *       sends no flush downstream (the server flushes only from PAUSED), so
+ *       it cannot disturb decodebin while it plugs the branch. The pipeline
+ *       still requests data and prerolls.
+ */
+TEST_F(GstReferencePipelineTest, FlushWhilePrerollingBeforeData_SendsNoFlushDownstream)
+{
+	// Static: the probe stays on the appsrc until TearDown destroys the pipeline.
+	static std::atomic<int> appSrcFlushStops{0};
+	appSrcFlushStops = 0;
+	ASSERT_TRUE(countAppSrcFlushStops(appSrcFlushStops));
+	ASSERT_TRUE(m_pipeline->allSourcesAttached());
+	bool async = true;
+	ASSERT_TRUE(m_pipeline->flush(m_sourceId, true, async));
+	EXPECT_FALSE(async);
+
+	int64_t ptsNs = 0;
+	ASSERT_TRUE(feedUntil(
+		[](const std::vector<SinkEntry> &entries) {
+			return std::any_of(entries.begin(), entries.end(),
+			                   [](const SinkEntry &entry) { return entry.kind == SinkEntry::PREROLL; });
+		},
+		ptsNs));
+	ASSERT_TRUE(m_client->waitForState("PAUSED"));
+	EXPECT_EQ(appSrcFlushStops.load(), 0);
+}
+
+/**
+ * @test A source flush while the pipeline prerolls, after data was fed,
+ *       still flushes downstream, so the pipeline prerolls on post-flush
+ *       data only.
+ */
+TEST_F(GstReferencePipelineTest, FlushWhilePrerollingAfterData_PrerollsOnPostFlushDataOnly)
+{
+	{
+		std::lock_guard<std::mutex> lock(sinkRecorder().mutex);
+		sinkRecorder().holdPreroll = true;
+	}
+	ASSERT_TRUE(m_pipeline->allSourcesAttached());
+
+	int64_t ptsNs = 0;
+	ASSERT_TRUE(feedUntil(
+		[](const std::vector<SinkEntry> &entries) {
+			return std::any_of(entries.begin(), entries.end(),
+			                   [](const SinkEntry &entry) { return entry.kind == SinkEntry::PREROLL; });
+		},
+		ptsNs));
+
+	bool async = false;
+	ASSERT_TRUE(m_pipeline->flush(m_sourceId, true, async));
+	ASSERT_TRUE(m_pipeline->setSourcePosition(m_sourceId, kSeekTargetNs, true, 1.0, GST_CLOCK_TIME_NONE));
+	{
+		std::lock_guard<std::mutex> lock(sinkRecorder().mutex);
+		sinkRecorder().holdPreroll = false;
+	}
+	sinkRecorder().cv.notify_all();
+
+	int64_t postFlushPts = kSeekTargetNs;
+	ASSERT_TRUE(feedUntil(
+		[](const std::vector<SinkEntry> &entries) {
+			const size_t flush = lastFlushStop(entries);
+			return flush != std::string::npos && countAfter(entries, flush, SinkEntry::PREROLL) >= 1;
+		},
+		postFlushPts));
+
+	const auto entries = sinkRecorder().snapshot();
+	const size_t flush = lastFlushStop(entries);
+	for (size_t i = flush + 1; i < entries.size(); ++i)
+	{
+		if (entries[i].kind == SinkEntry::PREROLL || entries[i].kind == SinkEntry::BUFFER)
+		{
+			EXPECT_GE(entries[i].value, kSeekTargetNs) << "pre-flush buffer prerolled after the flush";
+		}
+	}
 }
 
 // ---------------------------------------------------------------------------
