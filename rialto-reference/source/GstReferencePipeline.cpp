@@ -1550,14 +1550,24 @@ private:
 			                 G_CALLBACK(
 								 &GstReferencePipeline::onDecodedPad),
 			                 &stream);
-			// The handler keeps its own copy of the source identity: decodebin
-			// also emits deep-element signals while the pipeline is disposed,
+			// The handlers keep their own copy of the source identity: decodebin
+			// also emits deep-element-removed while the pipeline is disposed,
 			// after the Stream is gone.
 			auto deleteTag = [](gpointer tag, GClosure *) { delete static_cast<DecoderTag *>(tag); };
 			g_signal_connect_data(decoder, "deep-element-added",
 			                      G_CALLBACK(+[](GstBin *, GstBin *, GstElement *element, gpointer user) {
 				                      const auto *tag = static_cast<DecoderTag *>(user);
+				                      RREF_LOG("DIAG sourceId=%d (%s) decodebin added %s", tag->id,
+				                               toString(tag->type), GST_ELEMENT_NAME(element)); // TEMPORARY DIAG
 				                      configureDecoder(tag->id, element);
+			                      }),
+			                      new DecoderTag{stream.id, stream.type}, deleteTag, GConnectFlags{});
+			// TEMPORARY DIAG: decodebin removes an element when plugging it fails.
+			g_signal_connect_data(decoder, "deep-element-removed",
+			                      G_CALLBACK(+[](GstBin *, GstBin *, GstElement *element, gpointer user) {
+				                      const auto *tag = static_cast<DecoderTag *>(user);
+				                      RREF_LOG("DIAG sourceId=%d (%s) decodebin removed %s", tag->id,
+				                               toString(tag->type), GST_ELEMENT_NAME(element));
 			                      }),
 			                      new DecoderTag{stream.id, stream.type}, deleteTag, GConnectFlags{});
 		}
