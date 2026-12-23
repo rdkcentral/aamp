@@ -1012,6 +1012,11 @@ public:
 
 	std::queue<AAMPEventPtr> mAdEventsQ;   		/**< A Queue of Ad events */
 	std::mutex mAdEventQMtx;            		/**< Add events' queue protector */
+	uint64_t mLastQueuedAdEndTargetMs{0};		/**< Greatest queued END/ERROR target, protected by mAdEventQMtx; reset with the queue */
+
+	/** @brief Align START targets and track END/ERROR boundaries. Caller must hold mAdEventQMtx. */
+	void AlignAdEventTarget(bool isStart, bool isEnd, uint64_t &absolutePositionMs);
+
 	bool mInitSuccess;				/**< TODO: Need to replace with player state */
 	StreamOutputFormat mVideoFormat;
 	StreamOutputFormat mAudioFormat;
@@ -1708,6 +1713,13 @@ public:
 	bool GetBufUnderFlowStatus() { return mBufUnderFlowStatus.load(); }
 	void SetBufUnderFlowStatus(bool statusFlag) { mBufUnderFlowStatus.store(statusFlag); }
 	void ResetBufUnderFlowStatus() { mBufUnderFlowStatus.store(false);}
+	/**
+	 * @brief Is the pipeline paused, other than for underflow? With AAMP TSB,
+	 *        fragments downloaded in this state are written to the TSB only
+	 *        and are not injected.
+	 */
+	bool IsSinkPausedWithoutUnderflow() { return mSinkPaused.load() && !mBufUnderFlowStatus.load(); }
+	bool IsLocalAAMPTsbPausedWithoutUnderflow() { return IsLocalAAMPTsb() && IsSinkPausedWithoutUnderflow(); }
 	/** Returns the steady-clock timestamp (ms) at which the current buffering episode began,
 	 *  or -1 if no episode is in progress. Exposed for unit testing. */
 	long long GetBufferingStartTimeMS() const { return mBufferingStartTimeMS.load(); }
