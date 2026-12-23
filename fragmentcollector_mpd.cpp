@@ -243,7 +243,7 @@ StreamAbstractionAAMP_MPD::StreamAbstractionAAMP_MPD(class PrivateInstanceAAMP *
 		AAMPLOG_INFO("{ %s, %d }", pair.first.c_str(), pair.second);
 	}
 
-	trickplayMode = (mPlayRate != AAMP_NORMAL_PLAY_RATE);
+	trickplayMode = (aamp->rate != AAMP_NORMAL_PLAY_RATE);
 }
 
 /**
@@ -9850,6 +9850,8 @@ void StreamAbstractionAAMP_MPD::AdvanceTrack(int trackIdx, bool trickPlay, doubl
 		{
 			if (trickPlay && pMediaStreamContext->mDownloadedFragment.capacity() == 0 && !pMediaStreamContext->freshManifest)
 			{
+				// Single snapshot: aamp->rate can change concurrently during a rate switch
+				const float rate = aamp->rate;
 				double skipTime = 0;
 				skipTime = delta;
 				// When player started in trickplay rate during player switching, make sure that we are showing at least one frame (mainly to avoid cases where trickplay rate is so high that an ad could get skipped completely)
@@ -9860,9 +9862,9 @@ void StreamAbstractionAAMP_MPD::AdvanceTrack(int trackIdx, bool trickPlay, doubl
 					skipTime = 0;
 					aamp->playerStartedWithTrickPlay = false;
 				}
-				else if ((mPlayRate > AAMP_RATE_PAUSE && skipTime <= 0) || (mPlayRate < AAMP_RATE_PAUSE && skipTime >= 0))
+				else if ((rate > AAMP_RATE_PAUSE && skipTime <= 0) || (rate < AAMP_RATE_PAUSE && skipTime >= 0))
 				{
-					skipTime = mPlayRate / vodTrickplayFPS;
+					skipTime = rate / vodTrickplayFPS;
 				}
 				double currFragTime = pMediaStreamContext->fragmentTime;
 				skipTime = SkipFragments(pMediaStreamContext, skipTime);
