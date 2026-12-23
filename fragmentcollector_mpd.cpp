@@ -905,10 +905,20 @@ bool StreamAbstractionAAMP_MPD::PushNextFragment( class MediaStreamContext *pMed
 					pMediaStreamContext->type, timelines.size(), pMediaStreamContext->timeLineIndex, pMediaStreamContext->fragmentDescriptor.Time, pMediaStreamContext->lastSegmentTime, pMediaStreamContext->fragmentTime, mLiveEndPosition);
 #endif
 				// On rewind an ad ends at its own start, which is before the period start when the
-				// ad break started in an earlier period (split period)
+				// ad break started in an earlier period (split period). The rewind can also cross back
+				// into the period of the ad break while the ad period, and so mPeriodStartTime, stays
+				// the same; use the break start when known.
 				auto adStartTime = [this]() {
-					const double seededStart = GetCurrentAdStartTimeSeconds();
-					return (seededStart >= 0) ? seededStart : mPeriodStartTime;
+					double adStart = GetCurrentAdStartTimeSeconds();
+					if (adStart < 0 && mCdaiObject->mCurAdIdx == 0)
+					{
+						auto it = mCdaiObject->mAdBreaks.find(mCdaiObject->mCurPlayingBreakId);
+						if (it != mCdaiObject->mAdBreaks.end() && it->second.mAbsoluteAdBreakStartTime != 0.0)
+						{
+							adStart = it->second.mAbsoluteAdBreakStartTime.inSeconds();
+						}
+					}
+					return (adStart >= 0) ? adStart : mPeriodStartTime;
 				};
 				if ((pMediaStreamContext->timeLineIndex >= timelines.size()) || (pMediaStreamContext->timeLineIndex < 0)
 						||(AdState::IN_ADBREAK_AD_PLAYING == mCdaiObject->mAdState &&
