@@ -374,6 +374,7 @@ struct Stream
 	std::vector<StagedSample> staged;
 	std::vector<SegmentData> initialPositions;
 	bool segmentPushed{false};
+	bool fedSinceFlush{false}; // a segment, buffer or EOS reached appsrc since attach or the last flush
 	bool eos{false};
 	bool removed{false};
 	bool muted{false};
@@ -525,6 +526,7 @@ public:
 		if (GstElement *appsrc = stream->appsrc.load())
 		{
 			gst_app_src_end_of_stream(GST_APP_SRC(appsrc));
+			stream->fedSinceFlush = true;
 		}
 		return true;
 	}
@@ -791,6 +793,7 @@ public:
 					g_object_get(appsrc, "current-level-time", &levelTime, nullptr);
 				}
 				const GstFlowReturn eosResult = gst_app_src_end_of_stream(GST_APP_SRC(appsrc));
+				stream->fedSinceFlush = true;
 				RREF_LOG("DIAG sourceId=%d end_of_stream=%s level bytes=%" G_GUINT64_FORMAT
 				         " time=%" GST_TIME_FORMAT " pipeline=%s",
 				         stream->id, gst_flow_get_name(eosResult),
@@ -1896,11 +1899,13 @@ private:
 				gst_caps_unref(caps);
 			}
 			stream.segmentPushed = true;
+			stream.fedSinceFlush = true;
 		}
 		stream.initialPositions.clear();
 
 		for (auto &sample : stream.staged)
 		{
+			stream.fedSinceFlush = true;
 			if (sample.caps)
 			{
 				gst_app_src_set_caps(GST_APP_SRC(stream.appsrc.load()), sample.caps);
@@ -1926,6 +1931,22 @@ private:
 		{
 			return;
 		}
+		// Like the server, which sends flush events only from PAUSED up: while
+		// the pipeline prerolls, decodebin may still be autoplugging this
+		// branch (it starts on the caps appsrc negotiates when its task
+		// starts). A flush in that window fails the sticky events to the new
+		// parser, so decodebin drops it, links the decoder straight to typefind
+		// and never links the decoder output: the first push stops
+		// "not-linked". With nothing fed since attach or the last flush there
+		// is nothing to discard, so skip the flush.
+		if (GST_STATE(m_pipeline) < GST_STATE_PAUSED && !stream.fedSinceFlush)
+		{
+			RREF_LOG("sourceId=%d (%s): nothing fed while prerolling; flush events skipped", stream.id,
+			         toString(stream.type));
+			stream.needData = true;
+			return;
+		}
+		stream.fedSinceFlush = false;
 		gst_element_send_event(appsrc, gst_event_new_flush_start());
 		// Before GStreamer 1.24 appsrc clears its EOS flag only on a
 		// FLUSH_STOP that reaches it through its pad, not one sent to the
