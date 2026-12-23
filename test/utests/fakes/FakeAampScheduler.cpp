@@ -40,6 +40,10 @@ void AampScheduler::StopScheduler()
 
 void AampScheduler::SuspendScheduler()
 {
+    if (g_mockAampScheduler != nullptr)
+    {
+        g_mockAampScheduler->SuspendScheduler();
+    }
 }
 
 void AampScheduler::ResumeScheduler()
