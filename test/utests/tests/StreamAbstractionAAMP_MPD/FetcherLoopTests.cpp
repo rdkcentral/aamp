@@ -3627,6 +3627,44 @@ TEST_F(FullCacheInitSegmentTests, SegmentBase_TsbPausedByUnderflow_InitSkippedWi
 }
 
 /**
+ * @brief With a full cache and no pause, a SegmentBase media fetch is deferred
+ *        rather than run (and waited on) on the fetcher thread, so the other
+ *        tracks are not held up until this one is consumed. The fragment index
+ *        must not advance, so the same fragment is fetched on a later iteration.
+ */
+TEST_F(FullCacheInitSegmentTests, SegmentBase_NotPaused_MediaFetchDeferredWithFullCache)
+{
+	mPrivateInstanceAAMP->SetLocalAAMPTsb(true);
+	InitAndExpectInitFetches(kSegmentBaseVodManifest, 0);
+	MediaStreamContext *ctx = static_cast<MediaStreamContext *>(
+		mTestableStreamAbstractionAAMP_MPD->GetMediaTrack(eTRACK_VIDEO));
+	ASSERT_NE(ctx, nullptr);
+	const int fragmentIndexBefore = ctx->fragmentIndex;
+
+	EXPECT_CALL(*g_mockMediaStreamContext,
+		CacheFragment(kSegBaseVideoUrl, _, _, _, _, false, _, _, _)).Times(0);
+
+	EXPECT_FALSE(PushNextFragment(eTRACK_VIDEO));
+	EXPECT_EQ(ctx->fragmentIndex, fragmentIndexBefore);
+	EXPECT_FALSE(ctx->eos);
+}
+
+/**
+ * @brief While paused with AAMP TSB the SegmentBase media fragment goes to the
+ *        TSB only, so it is fetched even though the cache is full.
+ */
+TEST_F(FullCacheInitSegmentTests, SegmentBase_TsbPaused_MediaFetchedWithFullCache)
+{
+	SetTsbPaused(false);
+	InitAndExpectInitFetches(kSegmentBaseVodManifest, 1);
+
+	EXPECT_CALL(*g_mockMediaStreamContext,
+		CacheFragment(kSegBaseVideoUrl, _, _, _, _, false, _, _, _)).WillOnce(Return(true));
+
+	EXPECT_TRUE(PushNextFragment(eTRACK_VIDEO));
+}
+
+/**
  * @brief SegmentList init is fetched while paused with AAMP TSB,
  *        even though the injection cache is full.
  */

@@ -1633,7 +1633,15 @@ bool StreamAbstractionAAMP_MPD::PushNextFragment( class MediaStreamContext *pMed
 	else
 	{
 		ISegmentBase *segmentBase = pMediaStreamContext->representation->GetSegmentBase();
-		if (segmentBase)
+		if (segmentBase && pMediaStreamContext->IsFragmentCacheFull() && !aamp->IsLocalAAMPTsbInjection() &&
+			!aamp->IsLocalAAMPTsbPausedWithoutUnderflow())
+		{
+			// SegmentBase downloads run on this thread, and DownloadFragment would wait here for a
+			// free cache slot, holding up the other tracks until this one is consumed. Try again on
+			// the next fetcher iteration instead.
+			AAMPLOG_TRACE("Type[%d] SegmentBase: fragment cache full, fetch deferred", pMediaStreamContext->type);
+		}
+		else if (segmentBase)
 		{ // single-segment
 			std::string fragmentUrl;
 			ConstructFragmentURL(fragmentUrl, &pMediaStreamContext->fragmentDescriptor, "", aamp->mConfig);
