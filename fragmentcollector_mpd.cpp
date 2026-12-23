@@ -168,6 +168,7 @@ StreamAbstractionAAMP_MPD::StreamAbstractionAAMP_MPD(class PrivateInstanceAAMP *
 	,abortTsbReader(false)
 	,mShortAdOffsetCalc(false)
 	,mNextPts(0.0)
+	,mAdTerminatedEarly(false)
 	,mVODSynthesisIframeActive(false)
 	,mAudioSurplus(0)
 	,mVideoSurplus(0)
@@ -4654,6 +4655,7 @@ AAMPStatusType StreamAbstractionAAMP_MPD::Init(TuneType tuneType)
 		// all segments including the init segments for the GST buffer that goes with the init
 		mPTSOffset = 0.0;
 		mNextPts = 0.0;
+		mAdTerminatedEarly = false;
 		UpdatePtsOffset(true);
 		FetchAndInjectInitFragments();
 	}
@@ -9920,6 +9922,7 @@ void StreamAbstractionAAMP_MPD::AdvanceTrack(int trackIdx, bool trickPlay, doubl
 				AAMPLOG_WARN("[CDAI] Track[%d] Adbreak ended early. Terminating Ad playback. fragmentTime[%lf] periodStartOffset[%lf]",
 							 trackIdx, pMediaStreamContext->fragmentTime, pMediaStreamContext->periodStartOffset);
 				pMediaStreamContext->eos = true;
+				mAdTerminatedEarly = true;
 			}
 		}
 		else
@@ -10084,6 +10087,30 @@ void StreamAbstractionAAMP_MPD::AdjustPtsOffsetAfterAdCancellation(void)
 	AAMPLOG_INFO("Idx %d Id %s Adjusting mNextPts from %f to %f",
 				 mCurrentPeriodIdx, mCurrentPeriod->GetId().c_str(), mNextPts.inSeconds(), (mNextPts.inSeconds() + duration.inSeconds()));
 	mNextPts += duration;
+}
+
+void StreamAbstractionAAMP_MPD::AlignPtsOffsetToTerminatedAd(void)
+{
+	if (!mAdTerminatedEarly)
+	{
+		return;
+	}
+	mAdTerminatedEarly = false;
+	// A cancelled ad is re-aligned once the ad break catches up (IN_ADBREAK_WAIT2CATCHUP).
+	// The ad start is taken from the ad break of the base period, so the base period must
+	// be the period of the ad break.
+	if (mCdaiObject && mCdaiObject->mCurAds && mCdaiObject->mCurAdIdx >= 0 &&
+		mCdaiObject->mCurAdIdx < static_cast<int>(mCdaiObject->mCurAds->size()) &&
+		mMediaStreamContext[eMEDIATYPE_AUDIO] && mMediaStreamContext[eMEDIATYPE_VIDEO])
+	{
+		const AdNode &ad = mCdaiObject->mCurAds->at(mCdaiObject->mCurAdIdx);
+		auto adBreak = mCdaiObject->mAdBreaks.find(mBasePeriodId);
+		if (!ad.cancelled && ad.basePeriodOffset != INVALID_BASE_PERIOD_OFFSET &&
+			adBreak != mCdaiObject->mAdBreaks.end() && adBreak->second.mAbsoluteAdBreakStartTime != 0.0)
+		{
+			AdjustPtsOffsetAfterAdCancellation();
+		}
+	}
 }
 
 AampTrackSet StreamAbstractionAAMP_MPD::EosTracks() const
@@ -11088,8 +11115,10 @@ void StreamAbstractionAAMP_MPD::FetcherLoop()
 						// Handle ad end logic
 						if (mCdaiObject->mAdState == AdState::IN_ADBREAK_AD_PLAYING)
 						{
+							AlignPtsOffsetToTerminatedAd();
 							adStateChanged = onAdEvent(AdEvent::AD_FINISHED);
 						}
+						mAdTerminatedEarly = false;
 
 						// Decide whether to wait or exit
 						if (IsAtLiveEdge() && mCdaiObject->mAdState != AdState::IN_ADBREAK_WAIT2CATCHUP)
