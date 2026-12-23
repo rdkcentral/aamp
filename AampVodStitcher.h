@@ -122,6 +122,9 @@ double ResolveVodSplicePoint(const std::string &periodBody, double periodDur, do
  *        SnapVodSpliceTime() so every track splits around the same content
  *        position; each track then uses its own boundary nearest that time
  *        (within AAMP_VOD_SPLICE_SNAP_TOLERANCE_SEC), otherwise the next one.
+ *        The exception is the window start of a text track, which uses the
+ *        segment containing the time so cues of a long text segment straddling
+ *        the splice are not lost.
  *        Exposed for L1 unit tests.
  *
  * @param periodBody  Inner XML of the <Period> element.
