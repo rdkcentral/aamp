@@ -2209,7 +2209,10 @@ TEST_F(FetcherLoopTests, FetcherLoopSkipsAdvanceTrackWhenExceedsLiveEdge)
  *
  * mVodManifest is tuned at 40 s, so p1 (start 30 s) is the current period. The ad is
  * set up as the first ad of break "p0" starting 10 s before p1 (a split period), or of
- * break "p1" when the break starts in the current period.
+ * break "p1" when the base period is the period of the ad break. In the "p1" case the
+ * break start 10 s before mPeriodStartTime models a rewind that crossed back from the
+ * split part of the ad into the period of the break: the ad period does not change, so
+ * mPeriodStartTime still holds the start of the later period.
  */
 class AdRewindEosTests : public FetcherLoopTests
 {
@@ -2217,7 +2220,7 @@ protected:
 	MediaStreamContext *mCtx{nullptr};
 	double mPeriodStart{0};
 
-	void SetUpAd(const std::string &breakId)
+	void SetUpAd(const std::string &breakId, bool breakStartKnown = true)
 	{
 		EXPECT_CALL(*g_mockMediaStreamContext, CacheFragment(_, _, _, _, _, _, _, _, _))
 			.WillRepeatedly(Return(true));
@@ -2231,7 +2234,7 @@ protected:
 		auto ads = std::make_shared<std::vector<AdNode>>(1);
 		ads->at(0).duration = 15000;
 		AdBreakObject adBreak;
-		adBreak.mAbsoluteAdBreakStartTime = mPeriodStart - 10.0;
+		adBreak.mAbsoluteAdBreakStartTime = breakStartKnown ? (mPeriodStart - 10.0) : 0.0;
 		cdai->mAdBreaks[breakId] = adBreak;
 		cdai->mCurPlayingBreakId = breakId;
 		cdai->mCurAds = ads;
@@ -2267,11 +2270,34 @@ TEST_F(AdRewindEosTests, SplitPeriodAd_AtAdStart_Eos)
 }
 
 /**
- * @brief An ad whose break starts in the current period still ends at the period start.
+ * @brief After the rewind crosses back into the period of the ad break, the ad must
+ *        continue past the stale period start down to the start of the break.
  */
-TEST_F(AdRewindEosTests, AdInBreakPeriod_AtPeriodStart_Eos)
+TEST_F(AdRewindEosTests, AdInBreakPeriod_BeforeStalePeriodStart_NotEos)
 {
 	SetUpAd("p1");
+	mCtx->fragmentTime = mPeriodStart - 2.0;
+	PushNextFragment(eTRACK_VIDEO);
+	EXPECT_FALSE(mCtx->eos);
+}
+
+/**
+ * @brief An ad in the period of its ad break ends at the start of the break.
+ */
+TEST_F(AdRewindEosTests, AdInBreakPeriod_AtBreakStart_Eos)
+{
+	SetUpAd("p1");
+	mCtx->fragmentTime = mPeriodStart - 10.0;
+	PushNextFragment(eTRACK_VIDEO);
+	EXPECT_TRUE(mCtx->eos);
+}
+
+/**
+ * @brief When the start of the ad break is not known, the ad ends at the period start.
+ */
+TEST_F(AdRewindEosTests, AdBreakStartUnknown_AtPeriodStart_Eos)
+{
+	SetUpAd("p1", false);
 	mCtx->fragmentTime = mPeriodStart;
 	PushNextFragment(eTRACK_VIDEO);
 	EXPECT_TRUE(mCtx->eos);
