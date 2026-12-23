@@ -10989,15 +10989,23 @@ void PrivateInstanceAAMP::DeliverAdEvents(bool immediate, double position)
 }
 
 /**
- * @brief Keep a START target from preceding the END queued before it
+ * @brief Keep a START target from preceding the END queued before it, by up to MAX_AD_EVENT_ALIGN_MS
  */
 void PrivateInstanceAAMP::AlignAdEventTarget(bool isStart, bool isEnd, uint64_t &absolutePositionMs)
 {
 	if (isStart && absolutePositionMs < mLastQueuedAdEndTargetMs)
 	{
-		AAMPLOG_WARN("[CDAI] Aligning Ad START target original=%" PRIu64 "ms aligned=%" PRIu64 "ms",
-			absolutePositionMs, mLastQueuedAdEndTargetMs);
-		absolutePositionMs = mLastQueuedAdEndTargetMs;
+		if (mLastQueuedAdEndTargetMs - absolutePositionMs <= MAX_AD_EVENT_ALIGN_MS)
+		{
+			AAMPLOG_WARN("[CDAI] Aligning Ad START target original=%" PRIu64 "ms aligned=%" PRIu64 "ms",
+				absolutePositionMs, mLastQueuedAdEndTargetMs);
+			absolutePositionMs = mLastQueuedAdEndTargetMs;
+		}
+		else
+		{
+			AAMPLOG_WARN("[CDAI] Not aligning Ad START target original=%" PRIu64 "ms boundary=%" PRIu64 "ms exceeds %dms",
+				absolutePositionMs, mLastQueuedAdEndTargetMs, MAX_AD_EVENT_ALIGN_MS);
+		}
 	}
 	else if (isEnd && absolutePositionMs > mLastQueuedAdEndTargetMs)
 	{

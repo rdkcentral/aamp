@@ -392,6 +392,7 @@ private:
 	/**
 	 * @brief Store ad metadata with START targets aligned to preceding
 	 * END boundaries and placement STARTs at or after reservation STARTs.
+	 * A START is moved by at most MAX_AD_EVENT_ALIGN_MS.
 	 * @return true if the metadata was added.
 	 */
 	bool AddAdMetaData(

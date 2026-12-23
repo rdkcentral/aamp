@@ -834,6 +834,41 @@ TEST_F(FunctionalTests, AdFailedAddDoesNotAffectClamp)
 }
 
 /**
+ * @brief A START is moved to the preceding END only within MAX_AD_EVENT_ALIGN_MS.
+ */
+TEST_F(FunctionalTests, AdStartAlignedOnlyWithinTolerance)
+{
+	std::vector<std::shared_ptr<AampTsbMetaData>> added;
+	EXPECT_CALL(*g_mockAampTsbMetaDataManager, AddMetaData(
+		testing::An<const std::shared_ptr<AampTsbMetaData>&>()))
+		.Times(6)
+		.WillRepeatedly(Invoke(
+			[&added](const std::shared_ptr<AampTsbMetaData>& meta)
+			{
+				added.push_back(meta);
+				return true;
+			}));
+
+	EXPECT_TRUE(mAampTSBSessionManager->EndAdReservation(
+		"brk1", 0, AampTime(100.0), "completed"));
+	EXPECT_TRUE(mAampTSBSessionManager->StartAdReservation(
+		"brk2", 0, AampTime(98.0)));
+	EXPECT_TRUE(mAampTSBSessionManager->EndAdReservation(
+		"brk2", 0, AampTime(200.0), "completed"));
+	EXPECT_TRUE(mAampTSBSessionManager->StartAdReservation(
+		"brk3", 0, AampTime(197.5)));
+	EXPECT_TRUE(mAampTSBSessionManager->EndAdReservation(
+		"brk3", 0, AampTime(300.0), "completed"));
+	EXPECT_TRUE(mAampTSBSessionManager->StartAdReservation(
+		"brk4", 0, AampTime(150.0)));
+
+	ASSERT_EQ(added.size(), 6u);
+	EXPECT_EQ(added[1]->GetPosition().milliseconds(), 100000);
+	EXPECT_EQ(added[3]->GetPosition().milliseconds(), 197500);
+	EXPECT_EQ(added[5]->GetPosition().milliseconds(), 150000);
+}
+
+/**
  * @brief Placement START follows a reservation START aligned to a later END.
  */
 TEST_F(FunctionalTests, AdPlacementStartFollowsAlignedReservationStart)

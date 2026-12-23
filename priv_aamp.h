@@ -4510,6 +4510,7 @@ protected:
 	/**
 	 * @fn AlignAdEventTarget
 	 * @brief Keep a START target from preceding the END queued before it.
+	 *        Gaps larger than MAX_AD_EVENT_ALIGN_MS are logged and left unchanged.
 	 *        Caller must hold mAdEventQMtx.
 	 *
 	 * @param[in] isStart - true for a reservation/placement START event

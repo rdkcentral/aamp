@@ -1162,12 +1162,24 @@ bool AampTSBSessionManager::AddAdMetaData(
 		const AampTime originalPosition = metaData->GetPosition();
 		AampTime position = originalPosition;
 
-		auto useBoundary = [&position](
+		auto useBoundary = [&position, &originalPosition, adType](
 			const std::shared_ptr<AampTsbAdMetaData>& previous)
 		{
 			if (previous && position < previous->GetPosition())
 			{
-				position = previous->GetPosition();
+				const AampTime boundary = previous->GetPosition();
+				if ((boundary - originalPosition).milliseconds() <= MAX_AD_EVENT_ALIGN_MS)
+				{
+					position = boundary;
+				}
+				else
+				{
+					AAMPLOG_WARN(
+						"[CDAI] Not aligning TSB START target: AdType=%d "
+						"original=%" PRId64 "ms boundary=%" PRId64 "ms exceeds %dms",
+						static_cast<int>(adType), originalPosition.milliseconds(),
+						boundary.milliseconds(), MAX_AD_EVENT_ALIGN_MS);
+				}
 			}
 		};
 
