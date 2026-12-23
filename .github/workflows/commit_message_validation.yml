@@ -37,8 +37,8 @@ jobs:
           fi
 
           if ! awk '
-            /^[[:blank:]]*(Reason for change|Test Procedure)[[:blank:]]*:/ {
-              field = ($0 ~ /^[[:blank:]]*Reason/) ? "reason" : "test"
+            tolower($0) ~ /^[[:blank:]]*(reason for change|test procedure)[[:blank:]]*:/ {
+              field = (tolower($0) ~ /^[[:blank:]]*reason/) ? "reason" : "test"
               sub(/^[^:]*:/, "")
             }
             field && /[^[:space:]]/ { filled[field] = 1 }
