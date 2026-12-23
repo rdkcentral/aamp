@@ -1636,7 +1636,7 @@ void AampRialtoPlayer::StopInternal(bool keepLastFrame, bool preservePendingPosi
 	AAMPLOG_INFO("EXIT");
 }
 
-void AampRialtoPlayer::Flush(double position, int rate, bool shouldTearDown, bool positionIsAuthoritative)
+void AampRialtoPlayer::Flush(double position, int rate, bool shouldTearDown, bool positionIsAuthoritative, bool /*isEarlyNewTune*/)
 {
 	AAMPLOG_INFO("ENTRY position=%f rate=%d shouldTearDown=%d positionIsAuthoritative=%d",
 		position, rate, shouldTearDown, positionIsAuthoritative);
