@@ -55,14 +55,6 @@
 #if defined(__APPLE__)
 #include <gst/gstmacos.h>
 #endif
-#if defined(__linux__)
-// TEMPORARY DIAG: per-thread backtraces when stop() hangs.
-#include <dirent.h>
-#include <execinfo.h>
-#include <signal.h>
-#include <sys/syscall.h>
-#include <unistd.h>
-#endif
 
 #include <atomic>
 #include <chrono>
@@ -84,56 +76,6 @@ using namespace firebolt::rialto;
 
 namespace
 {
-
-#if defined(__linux__)
-// TEMPORARY DIAG: each thread prints its own stack from a SIGUSR2 handler,
-// so a hung stop() can be diagnosed on CI without gdb or ptrace.
-void diagBacktraceHandler(int)
-{
-	void *frames[64];
-	const int count = backtrace(frames, 64);
-	char header[64];
-	const int len = snprintf(header, sizeof(header), "DIAG backtrace tid=%ld\n",
-	                         static_cast<long>(syscall(SYS_gettid)));
-	if (len > 0)
-	{
-		(void)!write(STDERR_FILENO, header, static_cast<size_t>(len));
-	}
-	backtrace_symbols_fd(frames, count, STDERR_FILENO);
-}
-
-void dumpAllThreadBacktraces()
-{
-	void *warmup[1];
-	(void)backtrace(warmup, 1); // loads the unwinder outside the signal handler
-	struct sigaction action
-	{
-	};
-	action.sa_handler = &diagBacktraceHandler;
-	sigemptyset(&action.sa_mask);
-	action.sa_flags = SA_RESTART;
-	sigaction(SIGUSR2, &action, nullptr);
-	const long self = static_cast<long>(syscall(SYS_gettid));
-	DIR *dir = opendir("/proc/self/task");
-	if (!dir)
-	{
-		return;
-	}
-	while (struct dirent *entry = readdir(dir))
-	{
-		const long tid = std::strtol(entry->d_name, nullptr, 10);
-		if (tid <= 0 || tid == self)
-		{
-			continue;
-		}
-		syscall(SYS_tgkill, static_cast<long>(getpid()), tid, SIGUSR2);
-		std::this_thread::sleep_for(std::chrono::milliseconds(50));
-	}
-	closedir(dir);
-}
-#else
-void dumpAllThreadBacktraces() {}
-#endif
 
 constexpr uint32_t kFramesPerRequest = 24;
 constexpr auto kPositionReportInterval = std::chrono::milliseconds(250);
@@ -367,7 +309,6 @@ struct Stream
 	std::atomic<bool> needData{false};
 	std::atomic<bool> firstFrameReported{false};
 	std::atomic<int64_t> lastSinkTimestampNs{-1};
-	std::atomic<int64_t> lastSinkMonotonicUs{-1}; // TEMPORARY DIAG
 
 	// Guarded by GstReferencePipeline::m_mutex.
 	uint32_t pendingRequestId{0};
@@ -575,11 +516,6 @@ public:
 			{
 				entry.second->pendingRequestId = 0;
 				entry.second->dropStaged();
-				const int64_t lastSinkUs = entry.second->lastSinkMonotonicUs.load(); // TEMPORARY DIAG
-				RREF_LOG("DIAG stop: sourceId=%d (%s) lastSinkPts=%lld lastSinkAgeMs=%lld", entry.second->id,
-				         toString(entry.second->type),
-				         static_cast<long long>(entry.second->lastSinkTimestampNs.load()),
-				         static_cast<long long>(lastSinkUs < 0 ? -1 : (g_get_monotonic_time() - lastSinkUs) / 1000)); // TEMPORARY DIAG
 			}
 			pipeline = m_pipeline ? GST_ELEMENT(gst_object_ref(m_pipeline)) : nullptr;
 		}
@@ -603,29 +539,7 @@ public:
 			}
 			const auto diagStart = std::chrono::steady_clock::now(); // TEMPORARY DIAG
 			RREF_LOG("DIAG stop: set_state(NULL) from %s", gst_element_state_get_name(GST_STATE(pipeline)));
-			// TEMPORARY DIAG: log state changes and task start/stop during
-			// teardown, and dump element and pad-task states if set_state(NULL)
-			// has not returned after 3 s.
-			gst_debug_set_threshold_from_string("GST_STATES:5,task:5", FALSE);
-			std::atomic<bool> diagDone{false};
-			const bool diagForceDump = std::getenv("RIALTO_REF_DIAG_STOP_DUMP") != nullptr;
-			std::thread diagWatchdog([pipeline, &diagDone, diagForceDump]() {
-				for (int i = 0; i < 30 && !diagDone.load() && !diagForceDump; ++i)
-				{
-					std::this_thread::sleep_for(std::chrono::milliseconds(100));
-				}
-				if (!diagDone.load() || diagForceDump)
-				{
-					RREF_LOG("DIAG stop: set_state(NULL) still running - dumping pipeline");
-					dumpPipelineStates(pipeline);
-					RREF_LOG("DIAG stop: per-thread backtraces follow");
-					dumpAllThreadBacktraces();
-					RREF_LOG("DIAG stop: backtraces done");
-				}
-			});
 			const GstStateChangeReturn nullResult = gst_element_set_state(pipeline, GST_STATE_NULL);
-			diagDone = true;
-			diagWatchdog.join();
 			RREF_LOG("DIAG stop: set_state(NULL)=%s after %lld ms", gst_element_state_change_return_get_name(nullResult),
 			         static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(
 			                                    std::chrono::steady_clock::now() - diagStart)
@@ -841,13 +755,6 @@ public:
 		const uint32_t size = mediaSegment->getDataLength();
 		sample.buffer = gst_buffer_new_allocate(nullptr, size, nullptr);
 		gst_buffer_fill(sample.buffer, 0, mediaSegment->getData(), size);
-		// TEMPORARY DIAG: the Rialto server makes the same int64 -> GstClockTime
-		// conversion, so a negative timestamp reaches the sink as >= 2^63 ns.
-		if (mediaSegment->getTimeStamp() < 0)
-		{
-			RREF_LOG("DIAG addSegment: sourceId=%d (%s) negative timestamp=%" PRId64 " ns", stream->id,
-			         toString(stream->type), mediaSegment->getTimeStamp());
-		}
 		GST_BUFFER_PTS(sample.buffer) = static_cast<GstClockTime>(mediaSegment->getTimeStamp());
 		GST_BUFFER_DURATION(sample.buffer) = mediaSegment->getDuration() > 0
 		                                         ? static_cast<GstClockTime>(mediaSegment->getDuration())
@@ -1550,24 +1457,14 @@ private:
 			                 G_CALLBACK(
 								 &GstReferencePipeline::onDecodedPad),
 			                 &stream);
-			// The handlers keep their own copy of the source identity: decodebin
-			// also emits deep-element-removed while the pipeline is disposed,
+			// The handler keeps its own copy of the source identity: decodebin
+			// also emits deep-element signals while the pipeline is disposed,
 			// after the Stream is gone.
 			auto deleteTag = [](gpointer tag, GClosure *) { delete static_cast<DecoderTag *>(tag); };
 			g_signal_connect_data(decoder, "deep-element-added",
 			                      G_CALLBACK(+[](GstBin *, GstBin *, GstElement *element, gpointer user) {
 				                      const auto *tag = static_cast<DecoderTag *>(user);
-				                      RREF_LOG("DIAG sourceId=%d (%s) decodebin added %s", tag->id,
-				                               toString(tag->type), GST_ELEMENT_NAME(element)); // TEMPORARY DIAG
 				                      configureDecoder(tag->id, element);
-			                      }),
-			                      new DecoderTag{stream.id, stream.type}, deleteTag, GConnectFlags{});
-			// TEMPORARY DIAG: decodebin removes an element when plugging it fails.
-			g_signal_connect_data(decoder, "deep-element-removed",
-			                      G_CALLBACK(+[](GstBin *, GstBin *, GstElement *element, gpointer user) {
-				                      const auto *tag = static_cast<DecoderTag *>(user);
-				                      RREF_LOG("DIAG sourceId=%d (%s) decodebin removed %s", tag->id,
-				                               toString(tag->type), GST_ELEMENT_NAME(element));
 			                      }),
 			                      new DecoderTag{stream.id, stream.type}, deleteTag, GConnectFlags{});
 		}
@@ -1688,81 +1585,6 @@ private:
 		{
 			addAppSrcDiagProbe(stream, appsrc);
 		}
-	}
-
-	// TEMPORARY DIAG: element states and pad task states, read without taking
-	// element locks so it cannot block behind a stuck state change.
-	static void dumpPipelineStates(GstElement *pipeline)
-	{
-		GstIterator *it = gst_bin_iterate_recurse(GST_BIN(pipeline));
-		GValue item = G_VALUE_INIT;
-		bool done = false;
-		while (!done)
-		{
-			switch (gst_iterator_next(it, &item))
-			{
-				case GST_ITERATOR_OK:
-				{
-					GstElement *element = GST_ELEMENT(g_value_get_object(&item));
-					RREF_LOG("DIAG dump element %s (%s) state=%s pending=%s next=%s return=%s",
-					         GST_ELEMENT_NAME(element), G_OBJECT_TYPE_NAME(element),
-					         gst_element_state_get_name(GST_STATE(element)),
-					         gst_element_state_get_name(GST_STATE_PENDING(element)),
-					         gst_element_state_get_name(GST_STATE_NEXT(element)),
-					         gst_element_state_change_return_get_name(GST_STATE_RETURN(element)));
-					for (GList *l = GST_ELEMENT_PADS(element); l; l = l->next)
-					{
-						GstPad *pad = GST_PAD(l->data);
-						GstTask *task = GST_PAD_TASK(pad);
-						GstPad *peer = GST_PAD_PEER(pad);
-						GstObject *peerParent = peer ? GST_OBJECT_PARENT(peer) : nullptr;
-						RREF_LOG("DIAG dump   pad %s:%s flushing=%d eos=%d task=%s peer=%s:%s", GST_ELEMENT_NAME(element),
-						         GST_PAD_NAME(pad), GST_PAD_IS_FLUSHING(pad) ? 1 : 0, GST_PAD_IS_EOS(pad) ? 1 : 0,
-						         !task ? "none"
-						               : GST_TASK_STATE(task) == GST_TASK_STARTED ? "started"
-						               : GST_TASK_STATE(task) == GST_TASK_PAUSED  ? "paused"
-						                                                          : "stopped",
-						         peerParent ? GST_OBJECT_NAME(peerParent) : "-", peer ? GST_PAD_NAME(peer) : "-");
-					}
-					if (GST_IS_BASE_SINK(element))
-					{
-						// Fields read directly (no locks): the clock entry the
-						// streaming thread waits on and the time it targets.
-						GstBaseSink *sink = GST_BASE_SINK(element);
-						GstClockID clockId = sink->clock_id;
-						GstClock *clock = GST_ELEMENT_CLOCK(element);
-						const GstClockTime target = clockId ? gst_clock_id_get_time(clockId) : GST_CLOCK_TIME_NONE;
-						const GstClockTime now = clock ? gst_clock_get_time(clock) : GST_CLOCK_TIME_NONE;
-						// Entry status (GstClockReturn: 0 OK, 1 EARLY, 2 UNSCHEDULED,
-						// 3 BUSY, ...) and signed target-now show whether the
-						// streaming thread waits on a past target or a far-future one.
-						const int status = clockId ? static_cast<int>(GST_CLOCK_ENTRY_STATUS(GST_CLOCK_ENTRY(clockId))) : -1;
-						const double targetMinusNowS =
-							(clockId && clock)
-								? static_cast<double>(static_cast<int64_t>(target - now)) / GST_SECOND
-								: 0.0;
-						RREF_LOG("DIAG dump   sink %s clock_id=%p status=%d target-now=%.3fs target=%" G_GUINT64_FORMAT
-						         " now=%" G_GUINT64_FORMAT " base_time=%" G_GUINT64_FORMAT " segment start=%" G_GUINT64_FORMAT
-						         " stop=%" G_GUINT64_FORMAT " base=%" G_GUINT64_FORMAT " position=%" G_GUINT64_FORMAT
-						         " sync=%d max-lateness=%" G_GINT64_FORMAT " clock=%s",
-						         GST_ELEMENT_NAME(element), static_cast<void *>(clockId), status, targetMinusNowS, target,
-						         now, GST_ELEMENT_CAST(element)->base_time, sink->segment.start, sink->segment.stop,
-						         sink->segment.base, sink->segment.position, sink->sync ? 1 : 0,
-						         sink->max_lateness, clock ? GST_OBJECT_NAME(clock) : "none");
-					}
-					g_value_reset(&item);
-					break;
-				}
-				case GST_ITERATOR_RESYNC:
-					gst_iterator_resync(it);
-					break;
-				default:
-					done = true;
-					break;
-			}
-		}
-		g_value_unset(&item);
-		gst_iterator_free(it);
 	}
 
 	// TEMPORARY DIAG: trace EOS/segment/flush leaving each appsrc.
@@ -2288,10 +2110,6 @@ private:
 		         debug ? debug : "");
 		g_clear_error(&error);
 		g_free(debug);
-		if (m_pipeline)
-		{
-			dumpPipelineStates(m_pipeline); // TEMPORARY DIAG: pad links at the time of the error
-		}
 
 		std::lock_guard<std::mutex> lock(m_mutex);
 		bool allEos = !m_streams.empty();
@@ -2397,21 +2215,9 @@ private:
 	static void onDecodedPad(GstElement *, GstPad *pad, gpointer user)
 	{
 		auto *stream = static_cast<Stream *>(user);
-		// TEMPORARY DIAG: L2 5010_4 (run 51130289606) failed with appsrc
-		// "not-linked" and no "decoder output" line for the audio source.
-		GstCaps *padCaps = gst_pad_get_current_caps(pad);
-		gchar *capsText = padCaps ? gst_caps_to_string(padCaps) : nullptr;
-		RREF_LOG("DIAG sourceId=%d (%s) decoder pad-added %s caps=%s", stream->id, toString(stream->type),
-		         GST_PAD_NAME(pad), capsText ? capsText : "(none)");
-		g_free(capsText);
-		if (padCaps)
-		{
-			gst_caps_unref(padCaps);
-		}
 		GstPad *sinkPad = gst_element_get_static_pad(stream->tailHead, "sink");
 		if (!sinkPad)
 		{
-			RREF_LOG("DIAG sourceId=%d decoder output not linked: tail has no sink pad", stream->id); // TEMPORARY DIAG
 			return;
 		}
 		if (!gst_pad_is_linked(sinkPad))
@@ -2419,10 +2225,6 @@ private:
 			const GstPadLinkReturn result = gst_pad_link(pad, sinkPad);
 			RREF_LOG("sourceId=%d decoder output %s", stream->id,
 			         result == GST_PAD_LINK_OK ? "linked" : gst_pad_link_get_name(result));
-		}
-		else
-		{
-			RREF_LOG("DIAG sourceId=%d decoder output not linked: tail sink pad already linked", stream->id); // TEMPORARY DIAG
 		}
 		gst_object_unref(sinkPad);
 	}
@@ -2434,7 +2236,6 @@ private:
 		{
 			stream->lastSinkTimestampNs = static_cast<int64_t>(GST_BUFFER_PTS(buffer));
 		}
-		stream->lastSinkMonotonicUs = g_get_monotonic_time(); // TEMPORARY DIAG
 		if (stream->type == MediaSourceType::SUBTITLE)
 		{
 			GstReferencePipeline *self = stream->owner;
