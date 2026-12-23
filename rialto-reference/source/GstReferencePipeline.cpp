@@ -1367,6 +1367,32 @@ private:
 		return nullptr;
 	}
 
+	struct DecoderTag
+	{
+		int32_t id;
+		MediaSourceType type;
+	};
+
+	// libav video decoders default to frame threading when upstream is not
+	// live (appsrc is not), which holds back about one frame per thread (up to
+	// 16) before the first output. Sparse trick-mode I-frames then reach the
+	// sink only when EOS drains the decoder. Device decoders have no such
+	// latency, so use slice threading, which outputs each frame as decoded.
+	static void configureDecoder(int32_t sourceId, GstElement *element)
+	{
+		GstElementFactory *factory = gst_element_get_factory(element);
+		const char *klass = factory ? gst_element_factory_get_metadata(factory, GST_ELEMENT_METADATA_KLASS) : nullptr;
+		if (!klass || !strstr(klass, "Decoder") || !strstr(klass, "Video") ||
+		    !g_object_class_find_property(G_OBJECT_GET_CLASS(element), "thread-type"))
+		{
+			return;
+		}
+		constexpr guint kLibavThreadTypeSlice = 0x2;
+		g_object_set(element, "thread-type", kLibavThreadTypeSlice, nullptr);
+		RREF_LOG("sourceId=%d %s thread-type=slice (cpus=%u)", sourceId, GST_ELEMENT_NAME(element),
+		         g_get_num_processors());
+	}
+
 	bool buildDirectBranch(Stream &stream)
 	{
 		const bool isVideo = stream.type == MediaSourceType::VIDEO;
@@ -1515,6 +1541,7 @@ private:
 		}
 		if (linked && explicitDecoder)
 		{
+			configureDecoder(stream.id, decoder);
 			linked = gst_element_link(decoder, tail.front());
 		}
 		else if (linked && decoder && !explicitDecoder)
@@ -1523,6 +1550,16 @@ private:
 			                 G_CALLBACK(
 								 &GstReferencePipeline::onDecodedPad),
 			                 &stream);
+			// The handler keeps its own copy of the source identity: decodebin
+			// also emits deep-element signals while the pipeline is disposed,
+			// after the Stream is gone.
+			auto deleteTag = [](gpointer tag, GClosure *) { delete static_cast<DecoderTag *>(tag); };
+			g_signal_connect_data(decoder, "deep-element-added",
+			                      G_CALLBACK(+[](GstBin *, GstBin *, GstElement *element, gpointer user) {
+				                      const auto *tag = static_cast<DecoderTag *>(user);
+				                      configureDecoder(tag->id, element);
+			                      }),
+			                      new DecoderTag{stream.id, stream.type}, deleteTag, GConnectFlags{});
 		}
 		for (size_t i = 0; linked && i + 1 < tail.size(); ++i)
 		{
