@@ -5537,6 +5537,43 @@ TEST_F(StreamAbstractionAAMP_MPDTest, MPDUpdateCallbackExec_RefreshFailsNotBuffe
 }
 
 /**
+ * @brief An abort during Stop must not be escalated as a manifest refresh failure.
+ *
+ * Stop disables downloads before requesting cancellation, so the callback should
+ * unblock the fetcher without reporting a download error or rechecking buffering.
+ */
+TEST_F(StreamAbstractionAAMP_MPDTest,
+	MPDUpdateCallbackExec_AbortedByCallbackDuringStop_DoesNotReportFailure)
+{
+	auto *testable =
+		static_cast<TestableStreamAbstractionAAMP_MPD *>(mStreamAbstractionAAMP_MPD);
+	testable->SetupMediaStreamContexts(1);
+	MediaTrack *primaryTrack =
+		mStreamAbstractionAAMP_MPD->GetMediaTrack(eTRACK_VIDEO);
+	ASSERT_NE(primaryTrack, nullptr);
+	const uint32_t manifestUpdateCounter =
+		primaryTrack->GetManifestUpdateCounter();
+
+	ManifestDownloadResponsePtr abortedResponse = MakeSharedManifestDownloadResponsePtr();
+	abortedResponse->mMPDStatus = AAMPStatusType::eAAMPSTATUS_MANIFEST_DOWNLOAD_ERROR;
+	abortedResponse->mMPDDownloadResponse->iHttpRetValue = CURLE_ABORTED_BY_CALLBACK;
+
+	EXPECT_CALL(*g_mockAampMPDDownloader, GetManifest(_, _, _))
+		.WillOnce(Return(abortedResponse));
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, DownloadsAreEnabled())
+		.WillOnce(Return(false));
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, SendDownloadErrorEvent(_, _))
+		.Times(0);
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, HandleManifestRefreshFailureOnBuffering())
+		.Times(0);
+
+	mPrivateInstanceAAMP->SetBufUnderFlowStatus(true);
+	mStreamAbstractionAAMP_MPD->CallMPDUpdateCallbackExec();
+	EXPECT_EQ(manifestUpdateCounter + 1,
+			  primaryTrack->GetManifestUpdateCounter());
+}
+
+/**
  * @brief An OK-status cached-manifest notification while buffering must re-check the failure policy.
  *
  * With MPD stitching, pushDownloadDataToQueue() serves the last valid cached manifest

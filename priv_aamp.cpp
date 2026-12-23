@@ -2577,7 +2577,28 @@ void PrivateInstanceAAMP::MonitorProgress(bool sync, bool beginningOfStream)
 				CDAIObjectMPD *cdaiMpd = dynamic_cast<CDAIObjectMPD *>(mCdaiObject);
 				PrivateCDAIObjectMPD *cdaiPriv = cdaiMpd ? cdaiMpd->GetPrivateCDAIObjectMPD() : nullptr;
 				if (cdaiPriv && cdaiPriv->mVodManifestStitched)
+				{
 					cdaiPriv->CheckVodStitchedAdEvents(position);
+					AampTicks positionTicks(static_cast<int64_t>(position), AampTime::milli);
+					bool inVodStitchedAd = cdaiPriv->IsVodStitchedAdPosition(AampTime(positionTicks));
+					if (inVodStitchedAd != mInVodStitchedAd)
+					{
+						mInVodStitchedAd = inVodStitchedAd;
+						AAMPLOG_INFO("[CDAI-VOD] %s VOD stitched ad at pos=%.3fs",
+									mInVodStitchedAd ? "enter" : "exit", position / 1000.0);
+						// Hide or restore subtitles as the playhead enters or leaves a stitched ad.
+						// In-band CC is handled by PlayerCCManager and is not hidden for stitched ads.
+						if (!mIsInbandCC && ISCONFIGSET_PRIV(eAAMPConfig_GstSubtecEnabled))
+						{
+							std::lock_guard<std::recursive_mutex> lock(mStreamLock);
+							SetCCStatusInternal();
+						}
+					}
+				}
+				else
+				{
+					mInVodStitchedAd = false;
+				}
 			}
 
 			if(ISCONFIGSET_PRIV(eAAMPConfig_ReportVideoPTS))
@@ -7386,6 +7407,7 @@ void PrivateInstanceAAMP::Tune(const char *mainManifestUrl,
 	}
 
 	SAFE_DELETE(mCdaiObject);
+	mInVodStitchedAd = false;
 
 	{
 		std::lock_guard<std::recursive_mutex> lock(mStreamLock);
@@ -7932,12 +7954,13 @@ void PrivateInstanceAAMP::detach()
 		{
 			mAampTrackWorkerManager->StopWorkers();
 		}
-		mpStreamAbstractionAAMP->SeekPosUpdate(seek_pos_seconds );
-		mpStreamAbstractionAAMP->StopInjection();
 		if(mMPDDownloaderInstance != nullptr)
 		{
+			// Call Release() here to ensure the MPD downloader is properly cleaned up.
 			mMPDDownloaderInstance->Release();
 		}
+		mpStreamAbstractionAAMP->SeekPosUpdate(seek_pos_seconds );
+		mpStreamAbstractionAAMP->StopInjection();
 		// Stop CC when pipeline is stopped
 		if (ISCONFIGSET_PRIV(eAAMPConfig_NativeCCRendering))
 		{
@@ -8430,7 +8453,7 @@ void PrivateInstanceAAMP::SetSubtitleMute(bool muted)
 		std::lock_guard<std::recursive_mutex> lock(mStreamLock);
 		if (mpStreamAbstractionAAMP)
 		{
-			SetSubtitleMuteInternal(video_muted.load() || muted);
+			SetSubtitleMuteInternal(SubtitlesMuted());
 		}
 		else
 		{
@@ -8451,6 +8474,21 @@ void PrivateInstanceAAMP::SetSubtitleMuteInternal(bool muted)
 	{
 		sink->SetSubtitleMute(muted);
 	}
+}
+
+/**
+ * @brief Decide whether subtitles should currently be hidden
+ */
+bool PrivateInstanceAAMP::SubtitlesMuted()
+{
+	// Subtitles are muted while a VOD stitched CDAI ad is playing, as ad periods carry no subtitles
+	const bool videoMuted = video_muted.load();
+	const bool subtitlesMuted = subtitles_muted.load();
+	const bool inVodStitchedAd = mInVodStitchedAd.load();
+	const bool muted = videoMuted || subtitlesMuted || inVodStitchedAd;
+	AAMPLOG_INFO("video_muted %d subtitles_muted %d inVodStitchedAd %d -> muted %d",
+				videoMuted, subtitlesMuted, inVodStitchedAd, muted);
+	return muted;
 }
 
 /**
@@ -8885,6 +8923,12 @@ void PrivateInstanceAAMP::Stop( bool sendStateChangeEvent )
 		mAutoResumeTaskPending = false;
 	}
 	DisableDownloads();
+
+	if(mMPDDownloaderInstance != nullptr)
+	{
+		mMPDDownloaderInstance->RequestStop();
+	}
+
 	mDeferredSpeedChange.Cancel();
 	{
 		std::string abandoned = mTrickplayTransitionProfiler.Stop();
@@ -9115,6 +9159,7 @@ void PrivateInstanceAAMP::Stop( bool sendStateChangeEvent )
 	}
 
 	SAFE_DELETE(mCdaiObject);
+	mInVodStitchedAd = false;
 	mPendingVodAdBreaks.clear();
 	mPendingAlternateContents.clear();
 
@@ -9895,7 +9940,7 @@ void PrivateInstanceAAMP::UpdateVideoEndProfileResolution(AampMediaType mediaTyp
 /**
  *  @brief updates download metrics to VideoStat object, this is used for VideoFragment as it takes duration for calculation purpose.
  */
-void PrivateInstanceAAMP::UpdateVideoEndMetrics(AampMediaType mediaType, BitsPerSecond bitrate, int curlOrHTTPCode, std::string& strUrl, double duration, double curlDownloadTime)
+void PrivateInstanceAAMP::UpdateVideoEndMetrics(AampMediaType mediaType, BitsPerSecond bitrate, int curlOrHTTPCode, const std::string& strUrl, double duration, double curlDownloadTime)
 {
 	UpdateVideoEndMetrics(mediaType, bitrate, curlOrHTTPCode, strUrl,duration,curlDownloadTime, false,false);
 }
@@ -10016,7 +10061,7 @@ void PrivateInstanceAAMP::CancelVodAdBreak(const std::string &breakId)
 /**
  * @brief updates download metrics to VideoStat object, this is used for VideoFragment as it takes duration for calculation purpose.
  */
-void PrivateInstanceAAMP::UpdateVideoEndMetrics(AampMediaType mediaType, BitsPerSecond bitrate, int curlOrHTTPCode, std::string& strUrl, double duration, double curlDownloadTime, bool keyChanged, bool isEncrypted, ManifestData * manifestData)
+void PrivateInstanceAAMP::UpdateVideoEndMetrics(AampMediaType mediaType, BitsPerSecond bitrate, int curlOrHTTPCode, const std::string& strUrl, double duration, double curlDownloadTime, bool keyChanged, bool isEncrypted, ManifestData * manifestData)
 {
 	int audioIndex = 1;
 	// ignore for write and aborted errors
@@ -10212,7 +10257,7 @@ void PrivateInstanceAAMP::UpdateVideoEndMetrics(double adjustedRate)
 /**
  * @brief updates download metrics to VideoStat object, this is used for VideoFragment as it takes duration for calculation purpose.
  */
-void PrivateInstanceAAMP::UpdateVideoEndMetrics(AampMediaType mediaType, BitsPerSecond bitrate, int curlOrHTTPCode, std::string& strUrl, double curlDownloadTime, ManifestData * manifestData)
+void PrivateInstanceAAMP::UpdateVideoEndMetrics(AampMediaType mediaType, BitsPerSecond bitrate, int curlOrHTTPCode, const std::string& strUrl, double curlDownloadTime, ManifestData * manifestData)
 {
 	UpdateVideoEndMetrics(mediaType, bitrate, curlOrHTTPCode, strUrl,0,curlDownloadTime, false, false, manifestData);
 }
@@ -12687,8 +12732,10 @@ void PrivateInstanceAAMP::SetCCStatusInternal(void)
 	if (mpStreamAbstractionAAMP)
 	{
 		// Mute subtitles if either video is muted or subtitles are muted
-		bool mute_subtitles_applied = video_muted.load() || subtitles_muted.load();
 		bool isGstSubtecEnabled = ISCONFIGSET_PRIV(eAAMPConfig_GstSubtecEnabled);
+		// In-band CC is handled by PlayerCCManager and is not hidden for stitched ads
+		bool mute_subtitles_applied = (mIsInbandCC || !isGstSubtecEnabled) ?
+										(video_muted.load() || subtitles_muted.load()) : SubtitlesMuted();
 		AAMPLOG_INFO("mIsInbandCC %d GstSubtecEnabled %d mute_subtitles_applied %d video_muted %d subtitles_muted %d",
 					  mIsInbandCC, isGstSubtecEnabled, mute_subtitles_applied, video_muted.load(), subtitles_muted.load());
 
