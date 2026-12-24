@@ -1519,8 +1519,12 @@ void PrivateInstanceAAMP::SendHTTPHeaderResponse()
 
 void PrivateInstanceAAMP::LoadIDX(ProfilerBucketType bucketType, std::string fragmentUrl, std::string& effectiveUrl, std::vector<uint8_t>& fragment, unsigned int curlInstance, const char *range, int& http_code, double *downloadTime, AampMediaType mediaType, int *fogError)
 {
-	// Ensure deterministic default values when no mock is installed
+	// Set before calling the mock, whose actions may leave these outputs untouched
 	http_code = 0;
+	if (downloadTime != nullptr)
+	{
+		*downloadTime = 0.0;
+	}
 	if (g_mockPrivateInstanceAAMP != nullptr)
 	{
 		g_mockPrivateInstanceAAMP->LoadIDX(bucketType, fragmentUrl, effectiveUrl, fragment, curlInstance, range, http_code, downloadTime, mediaType, fogError);
@@ -1530,10 +1534,6 @@ void PrivateInstanceAAMP::LoadIDX(ProfilerBucketType bucketType, std::string fra
 	// No mock installed: initialize all outputs to stable defaults
 	effectiveUrl = fragmentUrl;
 	fragment.clear();
-	if (downloadTime != nullptr)
-	{
-		*downloadTime = 0.0;
-	}
 	if (fogError != nullptr)
 	{
 		*fogError = 0;
