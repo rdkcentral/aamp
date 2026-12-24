@@ -47,6 +47,7 @@
 #include <libxml/xmlreader.h>
 
 using ::testing::_;
+using ::testing::AnyNumber;
 using ::testing::Return;
 using ::testing::StrictMock;
 using ::testing::WithArgs;
@@ -168,6 +169,8 @@ protected:
       }
       return gDownloadsEnabled.load();
     }));
+    // Download metrics are not under test here.
+    EXPECT_CALL(*g_mockPrivateInstanceAAMP, UpdateVideoEndMetrics(_, _, _, _, _, _)).Times(AnyNumber());
     mCdaiObj = new CDAIObjectMPD(mPrivateInstanceAAMP);
     mPrivateCDAIObjectMPD = mCdaiObj->GetPrivateCDAIObjectMPD();
     EXPECT_TRUE(mPrivateCDAIObjectMPD->mAdObjThreadID.joinable());

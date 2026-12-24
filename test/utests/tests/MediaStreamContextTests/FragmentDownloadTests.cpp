@@ -83,6 +83,9 @@ protected:
 			.Times(AnyNumber()).WillRepeatedly(Return(5.0));
 		EXPECT_CALL(*g_mockPrivateInstanceAAMP, GetAudioBufferedDurationSecs())
 			.Times(AnyNumber()).WillRepeatedly(Return(5.0));
+		// Download metrics are not under test here.
+		EXPECT_CALL(*g_mockPrivateInstanceAAMP, UpdateVideoEndMetrics(_, _, _, _, _, _))
+			.Times(AnyNumber());
 		// IsFragmentCacheFull() delegates to the mock after the fake was updated to
 		// support TSB-aware testing.  Default to false so all pre-existing tests
 		// are unaffected; individual tests can override this expectation.

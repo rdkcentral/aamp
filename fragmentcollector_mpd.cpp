@@ -1650,7 +1650,6 @@ bool StreamAbstractionAAMP_MPD::PushNextFragment( class MediaStreamContext *pMed
 				int http_code;
 				double downloadTime;
 				int iFogError = -1;
-				int iCurrentRate = aamp->rate; //  Store it as back up, As sometimes by the time File is downloaded, rate might have changed due to user initiated Trick-Play
 				AampCurlInstance curlInst = aamp->GetPlaylistCurlInstance(actualType, false);
 				aamp->CurlInit(curlInst, 1, aamp->GetNetworkProxy());
 				std::vector<uint8_t> loadedIdx;
@@ -1659,20 +1658,6 @@ bool StreamAbstractionAAMP_MPD::PushNextFragment( class MediaStreamContext *pMed
 				if (!loadedIdx.empty())
 				{
 					pMediaStreamContext->IDX.LoadIfEmpty(std::move(loadedIdx));
-				}
-
-
-				if (iCurrentRate != AAMP_NORMAL_PLAY_RATE)
-				{
-					if(actualType == eMEDIATYPE_VIDEO)
-					{
-						actualType = eMEDIATYPE_IFRAME;
-					}
-					//CID:101284 - To resolve  deadcode
-					else if(actualType == eMEDIATYPE_INIT_VIDEO)
-					{
-						actualType = eMEDIATYPE_INIT_IFRAME;
-					}
 				}
 
 				//update videoend info

@@ -3272,6 +3272,36 @@ TEST_F(FetcherLoopTests, SegmentBase_PushNextFragment_AdvancesDescriptorTime)
 }
 
 /**
+ * @brief A SegmentBase index load is reported as a video playlist download in
+ * the VideoEnd metrics, including during trick play.
+ */
+TEST_F(FetcherLoopTests, SegmentBase_IndexLoadInTrickPlay_ReportedAsVideoPlaylist)
+{
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, LoadIDX(_, _, _, _, _, _, _, _, _, _))
+		.WillRepeatedly(WithArg<3>(Invoke([](std::vector<uint8_t>& idxBuffer)
+		{
+			idxBuffer.insert(idxBuffer.end(), std::cbegin(sidxBox), std::cend(sidxBox));
+		})));
+	EXPECT_CALL(*g_mockMediaStreamContext,
+		CacheFragment(kSegBaseVideoUrl, _, _, _, _, _, _, _, _))
+		.WillRepeatedly(Return(true));
+
+	ASSERT_EQ(InitializeMPD(kSegmentBaseVodManifest), eAAMPSTATUS_OK);
+
+	MediaStreamContext *ctx = static_cast<MediaStreamContext *>(
+		mTestableStreamAbstractionAAMP_MPD->GetMediaTrack(eTRACK_VIDEO));
+	ASSERT_NE(ctx, nullptr);
+
+	// Init() already loaded the index; drop it so PushNextFragment reloads it.
+	ctx->IDX.Clear();
+	mPrivateInstanceAAMP->rate = 4.0f;
+
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP,
+		UpdateVideoEndMetrics(eMEDIATYPE_PLAYLIST_VIDEO, _, _, _, _, _));
+	EXPECT_TRUE(PushNextFragment(eTRACK_VIDEO));
+}
+
+/**
  * @brief SkipFragments resets stale fragmentTime before forward seek.
  *
  * After a rate change, UpdateTrackInfo resets fragmentIndex to 0 but leaves
