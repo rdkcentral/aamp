@@ -311,6 +311,15 @@ void AampStreamSinkManager::DeleteStreamSink(PrivateInstanceAAMP *aamp)
 			{
 				mClientStreamSinkMap.erase(aamp);
 			}
+
+			// Keep last player removed, allow the next player to choose Single or Multi
+			// again (the Single branch above already resets the mode in the same way).
+			if ((mPipelineMode == ePIPELINEMODE_MULTI) &&
+				mActivePlayersMap.empty() && mInactivePlayersMap.empty() && mClientStreamSinkMap.empty())
+			{
+				AAMPLOG_WARN("AampStreamSinkManager(%p) No players present, resetting Multi Pipeline mode to Undefined, PLAYER[%d]", this, aamp->mPlayerId);
+				mPipelineMode = ePIPELINEMODE_UNDEFINED;
+			}
 		}
 		break;
 	}
