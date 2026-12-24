@@ -1432,7 +1432,8 @@ protected:
 	/**
 	 * @fn GetFetchRate
 	 * @brief Get the rate at which the fragment collector fetches
-	 * @retval Normal play rate with local AAMP TSB, otherwise the player rate
+	 * @retval Normal play rate with local AAMP TSB, otherwise the rate the
+	 *         collector was created with
 	 */
 	float GetFetchRate() const;
 

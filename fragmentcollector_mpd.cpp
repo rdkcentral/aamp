@@ -15680,12 +15680,14 @@ bool StreamAbstractionAAMP_MPD::ShouldCheckOnlyIframeAdaptation() const
 /**
  * @fn GetFetchRate
  * @brief Get the rate at which the fragment collector fetches
- * @retval Normal play rate with local AAMP TSB, otherwise the player rate
+ * @retval Normal play rate with local AAMP TSB, otherwise the rate the
+ *         collector was created with
  */
 float StreamAbstractionAAMP_MPD::GetFetchRate() const
 {
 	// The collector feeding AAMP TSB keeps fetching at normal rate during trick play.
-	return aamp->IsLocalAAMPTsb() ? AAMP_NORMAL_PLAY_RATE : aamp->rate;
+	// Not aamp->rate: it changes before the collector is stopped on a rate change or seek.
+	return aamp->IsLocalAAMPTsb() ? AAMP_NORMAL_PLAY_RATE : mPlayRate;
 }
 
 /**

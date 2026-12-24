@@ -445,12 +445,12 @@ TEST_F(TrackSelectionTests, StreamSelection_TrickPlayWithAampTsb_KeepsAudioAndSu
 }
 
 /**
- * @brief Without AAMP TSB, track selection follows the player rate.
+ * @brief Without AAMP TSB, a rate change does not affect the collector it is about to replace.
  *
- * Oracle: trick play is video only. The manifest has no iframe adaptation set, so nothing is
- * selected, even though the collector was created at normal rate.
+ * Oracle: the player rate is written before the outgoing collector is stopped, and that collector
+ * was created at normal rate, so it must keep selecting the tracks of normal play.
  */
-TEST_F(TrackSelectionTests, StreamSelection_TrickPlayWithoutAampTsb_DropsAudioAndSubtitle)
+TEST_F(TrackSelectionTests, StreamSelection_RateChangedBeforeStopWithoutAampTsb_KeepsAudioAndSubtitle)
 {
 	const std::string manifest = std::string{MPD_PREFIX} + VIDEO_SET + AUDIO_SET + SUBTITLE_SET + MPD_SUFFIX;
 	EXPECT_CALL(*g_mockMediaStreamContext, CacheFragment(_, _, _, _, _, _, _, _, _))
@@ -460,7 +460,8 @@ TEST_F(TrackSelectionTests, StreamSelection_TrickPlayWithoutAampTsb_DropsAudioAn
 	mPrivateInstanceAAMP->rate = 4;
 	mCollector->PublicStreamSelection();
 
-	EXPECT_EQ(mCollector->PublicActiveTracks(), AampTrackSet{});
+	EXPECT_EQ(mCollector->PublicActiveTracks(),
+		(AampTrackSet{eMEDIATYPE_VIDEO, eMEDIATYPE_AUDIO, eMEDIATYPE_SUBTITLE}));
 }
 
 /**
