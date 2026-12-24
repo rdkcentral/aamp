@@ -37,6 +37,8 @@ public:
 
 	MOCK_METHOD(AAMPPlayerState, GetState, ());
 
+	MOCK_METHOD(bool, IsEventListenerAvailable, (AAMPEventType eventType));
+
 	MOCK_METHOD(void, SetState, (AAMPPlayerState state, bool sendStateChangeEvent));
 
 	MOCK_METHOD(bool, GetFile, (std::string remoteUrl, AampMediaType mediaType, std::vector<uint8_t> &buffer, std::string& effectiveUrl,
