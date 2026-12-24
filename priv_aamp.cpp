@@ -13130,6 +13130,35 @@ void PrivateInstanceAAMP::ResetDiscontinuityInTracks()
 }
 
 /**
+ * @brief Check if a track rendition matches the preferred rendition
+ *
+ * A track can carry several roles, which are stored as a comma separated list (e.g. "dub,alternate"),
+ * so the preferred rendition matches if it equals the whole string or any one of the roles.
+ */
+static bool IsRenditionMatching(const std::string &trackRendition, const std::string &preferredRendition)
+{
+	if (trackRendition == preferredRendition)
+	{
+		return true;
+	}
+	size_t start = 0;
+	while (start <= trackRendition.size())
+	{
+		size_t end = trackRendition.find(',', start);
+		if (end == std::string::npos)
+		{
+			end = trackRendition.size();
+		}
+		if (trackRendition.compare(start, end - start, preferredRendition) == 0)
+		{
+			return true;
+		}
+		start = end + 1;
+	}
+	return false;
+}
+
+/**
  *  @brief set preferred Audio Language properties like language, rendition, type, name and codec
  */
 void PrivateInstanceAAMP::SetPreferredLanguages(const char *languageList, const char *preferredRendition, const char *preferredType, const char *codecList, const char *labelList, const Accessibility *accessibilityItem, const char *preferredName)
@@ -13563,7 +13592,7 @@ void PrivateInstanceAAMP::SetPreferredLanguages(const char *languageList, const 
 					// CID:280504 - Using invalid iterator
 					for (auto &temp : trackInfo)
 					{
-						if ((temp.rendition == preferredRenditionString) && (temp.rendition != currentPrefRendition))
+						if (IsRenditionMatching(temp.rendition, preferredRenditionString) && (temp.rendition != currentPrefRendition))
 						{
 							renditionPresent = true;
 							if (temp.isAvailable)
