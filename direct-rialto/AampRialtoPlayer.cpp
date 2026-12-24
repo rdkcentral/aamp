@@ -629,6 +629,7 @@ void AampRialtoPlayer::Configure(
 	// Reset first-frame flag so the new tune session forwards the initial
 	// PLAYING notification correctly.
 	m_firstFrameNotified.store(false, std::memory_order_relaxed);
+	m_firstBufferPushed.store(false, std::memory_order_relaxed);
 
 	if (!m_client)
 	{
@@ -852,7 +853,7 @@ void AampRialtoPlayer::Configure(
 
 	if (videoFormat != FORMAT_INVALID)
 	{
-		auto src = m_sourceCreator(eMEDIATYPE_VIDEO);
+		auto src = CreateSource(eMEDIATYPE_VIDEO);
 		if (src)
 		{
 			src->setFormat(videoFormat);
@@ -882,7 +883,7 @@ void AampRialtoPlayer::Configure(
 	}
 	if (audioFormat != FORMAT_INVALID)
 	{
-		auto src = m_sourceCreator(eMEDIATYPE_AUDIO);
+		auto src = CreateSource(eMEDIATYPE_AUDIO);
 		if (src)
 		{
 			src->setFormat(audioFormat);
@@ -900,7 +901,7 @@ void AampRialtoPlayer::Configure(
 #if !defined(RIALTO_PLAYER_DISABLE_SUBTITLES)
 	if (subFormat == FORMAT_SUBTITLE_TTML || subFormat == FORMAT_SUBTITLE_MP4 || subFormat == FORMAT_SUBTITLE_WEBVTT)
 	{
-		auto src = m_sourceCreator(eMEDIATYPE_SUBTITLE);
+		auto src = CreateSource(eMEDIATYPE_SUBTITLE);
 		if (src)
 		{
 			src->setFormat(subFormat);
@@ -930,7 +931,7 @@ void AampRialtoPlayer::Configure(
 		// No sidecar subtitle track — create an inband CC source that uses
 		// the "application/x-subtitle-cc" MIME type so the Rialto pipeline
 		// can deliver closed-caption data from the video stream.
-		auto src = m_sourceCreator(eMEDIATYPE_SUBTITLE);
+		auto src = CreateSource(eMEDIATYPE_SUBTITLE);
 		if (src)
 		{
 			src->setFormat(FORMAT_INVALID);
@@ -1041,9 +1042,10 @@ bool AampRialtoPlayer::SendCopy(
 		auto sharedBuffer =
 			std::make_shared<std::vector<uint8_t>>(std::move(buffer));
 		MaybeFlushForPendingPosition(mediaType, fpts);
-		if (!source->processDataFragment(
+		const bool processed = source->processDataFragment(
 					*m_pipeline, std::move(sharedBuffer),
-					fpts, fdts, fDuration, 0.0))
+					fpts, fdts, fDuration, 0.0);
+		if (!processed)
 		{
 			AAMPLOG_WARN("processDataFragment failed for mediaType=%d",
 				static_cast<int>(mediaType));
@@ -1118,9 +1120,10 @@ bool AampRialtoPlayer::SendTransfer(
 	else if (m_pipeline)
 	{
 		MaybeFlushForPendingPosition(mediaType, fpts);
-		if (!source->processDataFragment(
+		const bool processed = source->processDataFragment(
 				*m_pipeline, std::move(sharedBuffer),
-				fpts, fdts, fDuration, fragmentPTSoffset))
+				fpts, fdts, fDuration, fragmentPTSoffset);
+		if (!processed)
 		{
 			result = false;
 		}
@@ -1128,6 +1131,24 @@ bool AampRialtoPlayer::SendTransfer(
 
 	AAMPLOG_INFO("EXIT");
 	return result;
+}
+
+std::unique_ptr<AampRialtoMediaSource> AampRialtoPlayer::CreateSource(
+	AampMediaType mediaType)
+{
+	auto src = m_sourceCreator(mediaType);
+	if (src)
+	{
+		src->setSampleAcceptedCallback([this](long long tsMs)
+		{
+			if (m_notifiable &&
+			    !m_firstBufferPushed.exchange(true, std::memory_order_acq_rel))
+			{
+				m_notifiable->LogFirstBuffer(tsMs);
+			}
+		});
+	}
+	return src;
 }
 
 // ---------------------------------------------------------------------------
@@ -2616,6 +2637,7 @@ void AampRialtoPlayer::ResetFirstFrame()
 	// Mirrors Configure()'s own reset: ActivatePlayer() calls this to resume
 	// an incomplete tune in single-pipeline mode, so a stale true here would
 	// skip the first-frame/tune-complete notification for the resumed session.
+	m_firstBufferPushed.store(false, std::memory_order_relaxed);
 	m_firstFrameNotified.store(false, std::memory_order_relaxed);
 	AAMPLOG_INFO("EXIT");
 }
@@ -2695,6 +2717,7 @@ void AampRialtoPlayer::OnPlaybackState(firebolt::rialto::PlaybackState state)
 
 			if (firstFrame)
 			{
+				AAMPLOG_INFO("First frame received, timestamp=%lld", static_cast<long long>(NOW_STEADY_TS_MS));
 				m_notifiable->LogFirstFrame();
 				m_notifiable->LogTuneComplete();
 				m_notifiable->NotifyFirstBufferProcessed(GetVideoRectangle());

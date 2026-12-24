@@ -144,6 +144,19 @@ TEST_F(PrivateInstanceAAMPNotifiableTest,
 }
 
 TEST_F(PrivateInstanceAAMPNotifiableTest,
+	LogFirstBuffer_SchedulesTask)
+{
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP,
+		ScheduleAsyncTask(_, _, std::string("LogFirstBuffer")))
+		.WillOnce([](IdleTask task, void *arg, std::string) -> int {
+			task(arg);
+			return 1;
+		});
+
+	m_notifiable->LogFirstBuffer(1234);
+}
+
+TEST_F(PrivateInstanceAAMPNotifiableTest,
 	LogTuneComplete_SchedulesTask)
 {
 	EXPECT_CALL(*g_mockPrivateInstanceAAMP,
