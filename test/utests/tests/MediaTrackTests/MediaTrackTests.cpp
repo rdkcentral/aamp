@@ -1315,6 +1315,30 @@ TEST_F(MediaTrackTests, CheckForDiscontinuity_IgnoresDiscontinuity_WhenInjectedD
 	EXPECT_FALSE(fragment.discontinuity);
 }
 
+TEST_F(MediaTrackTests, CheckForDiscontinuity_SetsESChangeForCodecMarkedFragment)
+{
+	mPrivateInstanceAAMP->mpStreamAbstractionAAMP = mStreamAbstractionAAMP_MPD;
+	mPrivateInstanceAAMP->rate = AAMP_NORMAL_PLAY_RATE;
+
+	TestableMediaTrack audioTrack{eTRACK_AUDIO, mPrivateInstanceAAMP, "audio",
+		mStreamAbstractionAAMP_MPD};
+	CachedFragment fragment;
+	fragment.fragment.assign(FRAGMENT_TEST_DATA,
+		FRAGMENT_TEST_DATA + FRAGMENT_TEST_DATA_SIZE);
+	fragment.codecChanged = true;
+	bool fragmentDiscarded{false};
+	bool isDiscontinuity{false};
+	bool ret{true};
+
+	EXPECT_FALSE(mStreamAbstractionAAMP_MPD->GetESChangeStatus());
+	audioTrack.CheckForDiscontinuity(&fragment, fragmentDiscarded,
+		isDiscontinuity, ret);
+	EXPECT_TRUE(mStreamAbstractionAAMP_MPD->GetESChangeStatus());
+
+	mStreamAbstractionAAMP_MPD->ResetESChangeStatus();
+	EXPECT_FALSE(mStreamAbstractionAAMP_MPD->GetESChangeStatus());
+}
+
 /**
 * @brief Test that CheckForDiscontinuity falls back to the plain
 * ProcessDiscontinuity path when neither FORMAT_ISO_BMFF nor mp4demux applies.
