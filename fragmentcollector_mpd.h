@@ -1430,6 +1430,14 @@ protected:
 	bool ShouldCheckOnlyIframeAdaptation() const;
 
 	/**
+	 * @fn GetFetchRate
+	 * @brief Get the rate at which the fragment collector fetches
+	 * @retval Normal play rate with local AAMP TSB, otherwise the rate the
+	 *         collector was created with
+	 */
+	float GetFetchRate() const;
+
+	/**
 	 * @fn IsEmptyPeriod
 	 * @param[in] iPeriodIndex Index of the period to check whether it is empty
 	 * @retval Return true on empty Period
