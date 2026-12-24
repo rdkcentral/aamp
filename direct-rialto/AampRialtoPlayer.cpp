@@ -34,6 +34,8 @@
 #include "AampRialtoControlBackend.h"
 #include "AampRialtoMonitorAV.h"
 #include "PlayerCCManager.h"
+#include "ID3Metadata.hpp"
+#include "AampSegmentInfo.hpp"
 #include <glib.h>
 #include <chrono>
 #include <cinttypes>
@@ -994,6 +996,34 @@ static GstStreamOutputFormat toGstStreamOutputFormat(StreamOutputFormat fmt)
 	return gstFmt;
 }
 
+void AampRialtoPlayer::NotifyId3IfPresent(
+	AampMediaType mediaType, const std::vector<uint8_t> &buffer,
+	double fpts, double fdts, double fDuration)
+{
+	namespace aih = aamp::id3_metadata::helpers;
+	if (m_ID3MetadataHandler && aih::IsValidMediaType(mediaType) &&
+		aih::IsValidHeader(buffer.data(), buffer.size()))
+	{
+		m_ID3MetadataHandler(mediaType, buffer.data(), buffer.size(),
+			SegmentInfo_t(fpts, fdts, fDuration), nullptr);
+	}
+}
+
+void AampRialtoPlayer::AttachAllSourcesForEs()
+{
+	// For HLS-TS, the codec format is all that Rialto requires to set the stream caps.
+	for (const auto& source: m_sources)
+	{
+		if (source && !source->isAttached())
+		{
+			AAMPLOG_INFO("Setting stream caps for mediaType=%d", static_cast<int>(source->mediaType()));
+			MediaCodecInfo codecInfo{};
+			codecInfo.mCodecFormat = toGstStreamOutputFormat(source->format());
+			SetStreamCaps(source->mediaType(), std::move(codecInfo));
+		}
+	}
+}
+
 bool AampRialtoPlayer::SendCopy(
 	AampMediaType mediaType,
 	std::vector<uint8_t> &&buffer,
@@ -1004,6 +1034,7 @@ bool AampRialtoPlayer::SendCopy(
 	AAMPLOG_INFO("ENTRY mediaType=%d bufferSize=%zu fpts=%f fdts=%f fDuration=%f", static_cast<int>(mediaType), buffer.size(), fpts, fdts, fDuration);
 	bool success = false;
 
+	NotifyId3IfPresent(mediaType, buffer, fpts, fdts, fDuration);
 	auto *source = getSource(mediaType);
 	if (!source)
 	{
@@ -1024,18 +1055,7 @@ bool AampRialtoPlayer::SendCopy(
 	{
 		if (!source->isAttached())
 		{
-			// Attaching all sources to avoid deadlock with muxed HLS-TS which uses only one injection thread
-			// For HLS-TS, the codec format is all that Rialto requires to set the stream caps.
-			for (const auto& source2: m_sources)
-			{
-				if (source2 && !source2->isAttached())
-				{
-					AAMPLOG_INFO("Setting stream caps for mediaType=%d", static_cast<int>(source2->mediaType()));
-					MediaCodecInfo codecInfo{};
-					codecInfo.mCodecFormat = toGstStreamOutputFormat(source2->format());
-					SetStreamCaps(source2->mediaType(), std::move(codecInfo));
-				}
-			}
+			AttachAllSourcesForEs();
 		}
 
 		auto sharedBuffer =
@@ -1073,6 +1093,10 @@ bool AampRialtoPlayer::SendTransfer(
 				fpts, fdts, fDuration, fragmentPTSoffset,
 				initFragment, discontinuity);
 
+	if (!initFragment)
+	{
+		NotifyId3IfPresent(mediaType, buffer, fpts, fdts, fDuration);
+	}
 	auto *source = getSource(mediaType);
 	if (!source)
 	{
@@ -1117,6 +1141,12 @@ bool AampRialtoPlayer::SendTransfer(
 	}
 	else if (m_pipeline)
 	{
+		if (!source->hasDemuxer() && !source->isAttached())
+		{
+			// Unwrapped HLS-TS elementary stream (e.g. audio-only .aac)
+			// has no init fragment; attach from the codec format.
+			AttachAllSourcesForEs();
+		}
 		MaybeFlushForPendingPosition(mediaType, fpts);
 		if (!source->processDataFragment(
 				*m_pipeline, std::move(sharedBuffer),
@@ -1222,11 +1252,24 @@ void AampRialtoPlayer::AttachSource(
 	const int64_t attachPositionNs =
 		m_pendingPositionNs.load(std::memory_order_relaxed);
 
+	const bool anchorVideoAtFirstSample =
+		type == eMEDIATYPE_VIDEO && !source.isAttached() && attachPositionNs < 0;
+	if (anchorVideoAtFirstSample)
+	{
+		m_anchorAtFirstSample.store(true, std::memory_order_release);
+	}
+
 	auto result = source.attachOrUpdate(
 		*m_pipeline, codecInfo, m_drmBridge.get(),
 		attachPositionNs,
 		protectionCopy,
 		appliedRate);
+
+	if (anchorVideoAtFirstSample &&
+	    result != AampRialtoMediaSource::AttachResult::NEWLY_ATTACHED)
+	{
+		m_anchorAtFirstSample.store(false, std::memory_order_relaxed);
+	}
 
 	if (result == AampRialtoMediaSource::AttachResult::NEWLY_ATTACHED ||
 	    result == AampRialtoMediaSource::AttachResult::UPDATED)
@@ -1407,6 +1450,7 @@ bool AampRialtoPlayer::SendSample(AampMediaType mediaType, AampMediaSample &&sam
 
 void AampRialtoPlayer::ArmPositionPending(const char *reason)
 {
+	m_anchorAtFirstSample.store(false, std::memory_order_relaxed);
 	m_pendingPositionFlushClaimed.store(false, std::memory_order_relaxed);
 	m_positionPending.store(true, std::memory_order_relaxed);
 	AAMPLOG_INFO("armed position-pending: %s", reason);
@@ -1415,6 +1459,14 @@ void AampRialtoPlayer::ArmPositionPending(const char *reason)
 void AampRialtoPlayer::MaybeFlushForPendingPosition(
 	AampMediaType mediaType, double position)
 {
+	const AampMediaType slot = toSourceSlot(mediaType);
+	if (m_anchorAtFirstSample.load(std::memory_order_acquire) &&
+	    (slot == eMEDIATYPE_VIDEO || slot == eMEDIATYPE_AUDIO))
+	{
+		AnchorSourcesAtFirstSample(position);
+		return;
+	}
+
 	if (!m_positionPending.load(std::memory_order_relaxed))
 	{
 		return;
@@ -1436,7 +1488,7 @@ void AampRialtoPlayer::MaybeFlushForPendingPosition(
 	const AampMediaType electedType =
 		(videoSource && videoSource->isAttached()) ? eMEDIATYPE_VIDEO
 		                                           : eMEDIATYPE_AUDIO;
-	if (toSourceSlot(mediaType) != electedType)
+	if (slot != electedType)
 	{
 		return;
 	}
@@ -1458,6 +1510,37 @@ void AampRialtoPlayer::MaybeFlushForPendingPosition(
 	// SEEK_DONE handler ungates every source and issues play().  Without it
 	// the sources gated by Configure()/Flush() would never be released.
 	Stream();
+}
+
+void AampRialtoPlayer::AnchorSourcesAtFirstSample(double position)
+{
+	std::lock_guard<std::mutex> lock(m_attachMutex);
+	if (!m_anchorAtFirstSample.load(std::memory_order_relaxed) || !m_pipeline)
+	{
+		return;
+	}
+
+	const int64_t posNs = static_cast<int64_t>(position * kNsPerSecond);
+	const int rate = m_pendingFlushRate.load(std::memory_order_relaxed);
+	AAMPLOG_MIL("no position staged before first sample - anchoring sources "
+		"at first PTS position=%f", position);
+	m_pendingPositionNs.store(posNs, std::memory_order_relaxed);
+	// The anchor only avoids a first-PTS startup delay; position stays on the
+	// PTS timeline (seek_pos + PTS), as the GStreamer path reports it with a
+	// segment start of 0.
+	m_segmentStartPositionNs.store(0, std::memory_order_relaxed);
+	for (auto &source : m_sources)
+	{
+		if (source && source->isAttached() &&
+		    !m_pipeline->setSourcePosition(source->sourceId(), posNs,
+		        /*resetTime=*/true,
+		        computeAppliedRate(rate, source->mediaType())))
+		{
+			AAMPLOG_WARN("setSourcePosition(%" PRId64 ") failed for "
+				"sourceId=%d", posNs, source->sourceId());
+		}
+	}
+	m_anchorAtFirstSample.store(false, std::memory_order_release);
 }
 
 bool AampRialtoPlayer::PipelineConfiguredForMedia(AampMediaType type)
@@ -1627,6 +1710,7 @@ void AampRialtoPlayer::StopInternal(bool keepLastFrame, bool preservePendingPosi
 		m_pendingPositionNs.store(-1, std::memory_order_relaxed);
 		m_segmentStartPositionNs.store(0, std::memory_order_relaxed);
 	}
+	m_anchorAtFirstSample.store(false, std::memory_order_relaxed);
 	{
 		std::lock_guard<std::mutex> lock(m_ptsCheckMutex);
 		m_lastKnownPts = 0;
@@ -1659,6 +1743,7 @@ void AampRialtoPlayer::Flush(double position, int rate, bool shouldTearDown, boo
 	// even happen (teardown / non-flushable paths), so a sample injected
 	// concurrently does not try to resolve an already-resolved position.
 	m_positionPending.store(false, std::memory_order_relaxed);
+	m_anchorAtFirstSample.store(false, std::memory_order_relaxed);
 
 	// Caller-supplied signal for Configure() below, unconditionally mirrored
 	// (not just set-if-true) so a later non-authoritative Flush() cannot
