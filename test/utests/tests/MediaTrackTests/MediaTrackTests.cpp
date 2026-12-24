@@ -1240,14 +1240,30 @@ TEST_F(MediaTrackTests, WaitForCachedFragmentInjected_MinFreeFragments_WaitsForE
 	EXPECT_TRUE(videoTrack.WaitForCachedFragmentInjected(0));
 	EXPECT_FALSE(videoTrack.WaitForCachedFragmentInjected(50 /*ms*/, nullptr, 2));
 
-	std::thread injectThread([&videoTrack]() {
-		std::this_thread::sleep_for(std::chrono::milliseconds(50));
-		videoTrack.UpdateTSAfterInject();
+	// The predicate is checked again when wait_for() times out, so a missed wake-up would still return
+	// true at the timeout. Use a long timeout and require the waiter to finish well before it.
+	const int timeoutMs = 10000;
+	std::promise<void> waiterStarted;
+	auto waiter = std::async(std::launch::async, [&videoTrack, &waiterStarted, timeoutMs]() {
+		waiterStarted.set_value();
+		return videoTrack.WaitForCachedFragmentInjected(timeoutMs, nullptr, 2);
 	});
-	const bool result = videoTrack.WaitForCachedFragmentInjected(5000 /*ms*/, nullptr, 2);
-	injectThread.join();
+	waiterStarted.get_future().wait();
+	// With one slot free the waiter cannot return true early; give it time to start waiting before the injection
+	ASSERT_EQ(waiter.wait_for(std::chrono::milliseconds(100)), std::future_status::timeout);
 
-	EXPECT_TRUE(result);
+	const auto injectTime = std::chrono::steady_clock::now();
+	videoTrack.UpdateTSAfterInject();
+	const auto status = waiter.wait_for(std::chrono::milliseconds(timeoutMs / 2));
+	const auto wakeUpMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - injectTime).count();
+	if (status != std::future_status::ready)
+	{
+		videoTrack.AbortWaitForCachedAndFreeFragment(true);
+	}
+
+	ASSERT_EQ(status, std::future_status::ready) << "injection freeing the second slot did not wake the waiter";
+	EXPECT_TRUE(waiter.get());
+	EXPECT_LT(wakeUpMs, timeoutMs / 2);
 	EXPECT_EQ(videoTrack.numberOfFragmentsCached, cacheSize - 2);
 }
 
