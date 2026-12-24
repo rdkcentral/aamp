@@ -29,6 +29,63 @@
 #include <cmath>
 #include <cinttypes>
 
+namespace
+{
+constexpr double MAX_VIDEO_FRAME_RATE = 1000.0;
+
+bool IsValidFrameRate(double frameRate)
+{
+	return std::isfinite(frameRate) && frameRate > 0.0 && frameRate <= MAX_VIDEO_FRAME_RATE;
+}
+
+bool IsVideoCodec(const MediaCodecInfo& codecInfo)
+{
+	return codecInfo.mCodecFormat == GST_FORMAT_VIDEO_ES_H264 ||
+		codecInfo.mCodecFormat == GST_FORMAT_VIDEO_ES_HEVC;
+}
+
+bool HasValidVideoFrameRate(const MediaCodecInfo& codecInfo)
+{
+	return IsVideoCodec(codecInfo) &&
+		codecInfo.mInfo.video.mFrameRateNumerator > 0 &&
+		codecInfo.mInfo.video.mFrameRateDenominator > 0 &&
+		IsValidFrameRate(static_cast<double>(codecInfo.mInfo.video.mFrameRateNumerator) /
+			codecInfo.mInfo.video.mFrameRateDenominator);
+}
+
+double EstimateFrameRate(const std::vector<mp4demux::Sample>& samples)
+{
+	if (samples.empty())
+	{
+		return 0.0;
+	}
+
+	double totalDuration = 0.0;
+	for (const auto& sample : samples)
+	{
+		if (!std::isfinite(sample.mDuration) || sample.mDuration <= 0.0)
+		{
+			return 0.0;
+		}
+		totalDuration += sample.mDuration;
+	}
+
+	const double frameRate = static_cast<double>(samples.size()) / totalDuration;
+	return IsValidFrameRate(frameRate) ? frameRate : 0.0;
+}
+
+void SetVideoFrameRate(MediaCodecInfo& codecInfo, double frameRate)
+{
+	if (IsVideoCodec(codecInfo) && IsValidFrameRate(frameRate))
+	{
+		constexpr uint32_t frameRateDenominator = 1000;
+		codecInfo.mInfo.video.mFrameRateNumerator =
+			static_cast<uint32_t>(frameRate * frameRateDenominator + 0.5);
+		codecInfo.mInfo.video.mFrameRateDenominator = frameRateDenominator;
+	}
+}
+}
+
 
 /**
  * @brief MP4 Demuxer Constructor
@@ -114,6 +171,7 @@ void AampMp4Demuxer::abort()
 void AampMp4Demuxer::reset()
 {
 	mAborted.store(false, std::memory_order_relaxed);
+	mPendingVideoCodecInfo.reset();
 	resetTrickMode();
 }
 
@@ -276,6 +334,22 @@ bool AampMp4Demuxer::sendSegment(std::vector<uint8_t>&& buffer, double position,
 			auto samples = mMp4Demux->GetSamples();
 			if (!samples.empty())
 			{
+				if (mPendingVideoCodecInfo)
+				{
+					auto codecInfo = std::move(mPendingVideoCodecInfo);
+					if (!HasValidVideoFrameRate(*codecInfo))
+					{
+						const double estimatedFrameRate = EstimateFrameRate(samples);
+						AAMPLOG_DEBUG("Estimated frame rate %f from %zu samples", estimatedFrameRate, samples.size());
+						SetVideoFrameRate(*codecInfo, estimatedFrameRate);
+					}
+					AAMPLOG_DEBUG("Deferred video caps frame rate numerator:%u denominator:%u",
+						codecInfo->mInfo.video.mFrameRateNumerator,
+						codecInfo->mInfo.video.mFrameRateDenominator);
+					AAMPLOG_INFO("Updating codecInfo with format:%d from media sample timing", codecInfo->mCodecFormat);
+					mAamp->SetStreamCaps(eMEDIATYPE_VIDEO, std::move(*codecInfo));
+				}
+
 				size_t sampleIndex = 0;
 				const size_t totalSamples = samples.size();
 				if (mIsTrickMode)
@@ -398,9 +472,37 @@ bool AampMp4Demuxer::sendSegment(std::vector<uint8_t>&& buffer, double position,
 				if (codecInfo.mCodecFormat != GST_FORMAT_INVALID &&
 					codecInfo.mCodecFormat != GST_FORMAT_UNKNOWN)
 				{
-					// Invoke SetStreamCaps for proper codec info
-					AAMPLOG_INFO("Updating codecInfo with format:%d", codecInfo.mCodecFormat);
-					mAamp->SetStreamCaps(mMediaType, std::move(codecInfo));
+					if (mMediaType == eMEDIATYPE_VIDEO)
+					{
+						mPendingVideoCodecInfo.reset();
+					}
+
+					const bool missingVideoFrameRate =
+						mMediaType == eMEDIATYPE_VIDEO &&
+						IsVideoCodec(codecInfo) &&
+						!HasValidVideoFrameRate(codecInfo);
+
+					if (missingVideoFrameRate)
+					{
+						AAMPLOG_DEBUG("Deferring video caps format:%d, no valid frame rate (numerator:%u denominator:%u)",
+							codecInfo.mCodecFormat,
+							codecInfo.mInfo.video.mFrameRateNumerator,
+							codecInfo.mInfo.video.mFrameRateDenominator);
+						mPendingVideoCodecInfo =
+							std::make_unique<MediaCodecInfo>(std::move(codecInfo));
+					}
+					else
+					{
+						if (IsVideoCodec(codecInfo))
+						{
+							AAMPLOG_DEBUG("Video caps frame rate numerator:%u denominator:%u",
+								codecInfo.mInfo.video.mFrameRateNumerator,
+								codecInfo.mInfo.video.mFrameRateDenominator);
+						}
+						// Invoke SetStreamCaps for proper codec info
+						AAMPLOG_INFO("Updating codecInfo with format:%d", codecInfo.mCodecFormat);
+						mAamp->SetStreamCaps(mMediaType, std::move(codecInfo));
+					}
 				}
 				else
 				{
