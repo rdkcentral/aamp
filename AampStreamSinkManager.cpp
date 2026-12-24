@@ -79,6 +79,7 @@ void AampStreamSinkManager::Clear(void)
 	}
 	mPipelineMode = ePIPELINEMODE_UNDEFINED;
 	mEncryptedHeaders.clear();
+	mEncryptedAamp = nullptr;
 	mEncryptedHeadersInjected = false;
 	ClearMediaHeaders();
 }
@@ -239,6 +240,12 @@ void AampStreamSinkManager::DeleteStreamSink(PrivateInstanceAAMP *aamp)
 	//Do not edit or remove this log - it is used in L2 test
 	AAMPLOG_WARN("AampStreamSinkManager(%p) DeleteStreamSink for PLAYER[%d]", this, aamp->mPlayerId);
 
+	if (mEncryptedAamp == aamp)
+	{
+		// aamp is about to be destroyed - don't leave a dangling pointer to it.
+		mEncryptedAamp = nullptr;
+	}
+
 	switch(mPipelineMode)
 	{
 		case ePIPELINEMODE_SINGLE:
@@ -338,6 +345,7 @@ void AampStreamSinkManager::SetEncryptedHeaders(PrivateInstanceAAMP *aamp, std::
 				{
 					AAMPLOG_ERR("AampStreamSinkManager(%p) encrypted player (%d) does not match current player (%d)", this, encryptedPlayerId, aamp->mPlayerId);
 					mEncryptedHeaders.clear();
+					mEncryptedAamp = nullptr;
 					mEncryptedHeadersInjected = false;
 				}
 			}
@@ -351,6 +359,7 @@ void AampStreamSinkManager::SetEncryptedHeaders(PrivateInstanceAAMP *aamp, std::
 				AAMPLOG_INFO("AampStreamSinkManager(%p) Set encrypted player to PLAYER[%d]", this, aamp->mPlayerId);
 				mStreamPlayer->SetEncryptedAamp(aamp);
 				mEncryptedHeaders = mappedHeaders;
+				mEncryptedAamp = aamp;
 			}
 			else
 			{
@@ -396,6 +405,25 @@ bool AampStreamSinkManager::IsEncryptedHeadersCached(int mediaType)
 	return mEncryptedHeaders.find(mediaType) != mEncryptedHeaders.end();
 }
 
+bool AampStreamSinkManager::IsEncryptedHeadersCachedWithMatchingCodec(StreamOutputFormat videoFormat, StreamOutputFormat audioFormat)
+{
+	std::lock_guard<std::mutex> lock(mStreamSinkMutex);
+	if (mEncryptedHeaders.empty() || mEncryptedAamp == nullptr)
+	{
+		return false;
+	}
+	if (videoFormat == FORMAT_INVALID && audioFormat == FORMAT_INVALID)
+	{
+		// This asset's own codec isn't known yet - can't confirm a match.
+		return false;
+	}
+	// A track missing here (FORMAT_INVALID) is not itself a mismatch - only compare the tracks
+	// this asset actually has.
+	const bool videoMatches = (videoFormat == FORMAT_INVALID) || (videoFormat == mEncryptedAamp->mVideoFormat);
+	const bool audioMatches = (audioFormat == FORMAT_INVALID) || (audioFormat == mEncryptedAamp->mAudioFormat);
+	return videoMatches && audioMatches;
+}
+
 void AampStreamSinkManager::DeactivatePlayer(PrivateInstanceAAMP *aamp, bool stop)
 {
 	std::lock_guard<std::mutex> lock(mStreamSinkMutex);
@@ -410,6 +438,7 @@ void AampStreamSinkManager::DeactivatePlayer(PrivateInstanceAAMP *aamp, bool sto
 				AAMPLOG_WARN("AampStreamSinkManager(%p) Multi Pipeline mode, deactivating and stopping active PLAYER[%d]", this, aamp->mPlayerId);
 				mEncryptedHeadersInjected = false;
 				mEncryptedHeaders.clear();
+				mEncryptedAamp = nullptr;
 				ClearMediaHeaders();
 			}
 			else
@@ -433,6 +462,7 @@ void AampStreamSinkManager::DeactivatePlayer(PrivateInstanceAAMP *aamp, bool sto
 					AAMPLOG_WARN("AampStreamSinkManager(%p) Single Pipeline mode, deactivating and stopping active PLAYER[%d]", this, aamp->mPlayerId);
 					mEncryptedHeadersInjected = false;
 					mEncryptedHeaders.clear();
+					mEncryptedAamp = nullptr;
 					ClearMediaHeaders();
 				}
 				else
