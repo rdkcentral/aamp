@@ -39,6 +39,7 @@
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -475,6 +476,33 @@ public:
 	 */
 	virtual int64_t firstPtsMs() const;
 
+	/// True if a sample has been accepted since the last markSeekDone().
+	/// Unlike firstPtsMs() this survives unblockInjection(), so a period
+	/// discontinuity does not look like "no data flowed".
+	bool hasAddedSinceSeekDone() const
+	{
+		return m_addedSinceSeekDone.load(std::memory_order_relaxed);
+	}
+
+	/// Start a new "no sample added yet" window (called on SEEK_DONE).
+	void markSeekDone()
+	{
+		m_addedSinceSeekDone.store(false, std::memory_order_relaxed);
+	}
+
+	/**
+	 * @brief Set the callback run when the pipeline stops asking for data.
+	 *
+	 * Rialto's counterpart of appsrc "enough-data": a sample is ready, the
+	 * pipeline has taken data since the last SEEK_DONE, and no needData
+	 * request is outstanding. Called on the injector thread without the
+	 * source lock held; may be called repeatedly.
+	 */
+	void setSinkFullCallback(std::function<void()> callback)
+	{
+		m_onSinkFull = std::move(callback);
+	}
+
 	/**
 	 * @brief Signal end-of-stream for this source.
 	 */
@@ -580,6 +608,12 @@ protected:
 	/// compare-exchange after addSegment(OK) in injectOneSample().
 	/// kFirstPtsNotSet = not set.
 	std::atomic<int64_t> m_firstPtsMs{kFirstPtsNotSet};
+
+	/// Set when addSegment(OK) succeeds; cleared by markSeekDone().
+	std::atomic<bool> m_addedSinceSeekDone{false};
+
+	/// See setSinkFullCallback().
+	std::function<void()> m_onSinkFull;
 
 private:
 	// -----------------------------------------------------------------

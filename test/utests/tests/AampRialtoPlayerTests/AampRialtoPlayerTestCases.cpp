@@ -33,6 +33,7 @@
 #include <atomic>
 #include <chrono>
 #include <functional>
+#include <limits>
 #include <thread>
 
 #include "AampRialtoPlayer.h"
@@ -1710,6 +1711,110 @@ TEST_F(AampRialtoPlayerWithDemuxTest,
 	SendVideoInitFragment();
 }
 
+/**
+ * @test HLS TS fresh tune: DoEarlyStreamSinkFlush() is false for a new tune,
+ *       so no Flush() stages a position before the sources attach. The
+ *       first demuxed sample's PTS must become every source's segment start
+ *       (as tsdemux does in the legacy GStreamer path) before any data is
+ *       processed, using setSourcePosition() rather than a flushing seek,
+ *       whichever track delivers first. Reported progress stays on the PTS
+ *       timeline (the first PTS, as the GStreamer path reports with a segment
+ *       start of 0), and later samples must not re-anchor.
+ */
+TEST_F(AampRialtoPlayerTest,
+	SendCopy_FreshTuneWithoutStagedPosition_AnchorsSourcesAtFirstPts)
+{
+	constexpr int64_t kFirstPtsNs = 420'000'000LL;
+
+	Configure(FORMAT_VIDEO_ES_H264, FORMAT_AUDIO_ES_AAC);
+	m_player->SetStreamCaps(eMEDIATYPE_VIDEO, MakeVideoH264CodecInfo());
+	m_player->SetStreamCaps(eMEDIATYPE_AUDIO, MakeAudioAacCodecInfo());
+	ASSERT_TRUE(m_player->PipelineConfiguredForMedia(eMEDIATYPE_VIDEO));
+	ASSERT_TRUE(m_player->PipelineConfiguredForMedia(eMEDIATYPE_AUDIO));
+	ASSERT_NE(m_mockSources[eMEDIATYPE_SUBTITLE], nullptr);
+	m_player->Stream();
+
+	for (auto type : {eMEDIATYPE_VIDEO, eMEDIATYPE_AUDIO})
+	{
+		ON_CALL(*m_mockSources[type], processDataFragment(_, _, _, _, _, _))
+			.WillByDefault(Return(true));
+	}
+
+	EXPECT_CALL(*m_mockPipelinePtr, setPosition(_)).Times(0);
+	{
+		testing::InSequence seq;
+		EXPECT_CALL(*m_mockPipelinePtr, setSourcePosition(
+			m_mockSources[eMEDIATYPE_VIDEO]->sourceId(), kFirstPtsNs, true, _, _))
+			.WillOnce(Return(true));
+		EXPECT_CALL(*m_mockPipelinePtr, setSourcePosition(
+			m_mockSources[eMEDIATYPE_AUDIO]->sourceId(), kFirstPtsNs, true, _, _))
+			.WillOnce(Return(true));
+		EXPECT_CALL(*m_mockPipelinePtr, setSourcePosition(
+			m_mockSources[eMEDIATYPE_SUBTITLE]->sourceId(), kFirstPtsNs, true, _, _))
+			.WillOnce(Return(true));
+		EXPECT_CALL(*m_mockSources[eMEDIATYPE_AUDIO],
+			processDataFragment(_, _, /*fpts=*/0.42, _, _, _))
+			.WillOnce(Return(true));
+		EXPECT_CALL(*m_mockSources[eMEDIATYPE_VIDEO],
+			processDataFragment(_, _, /*fpts=*/0.5, _, _, _))
+			.WillOnce(Return(true));
+	}
+
+	std::vector<uint8_t> audio = {0x01, 0x02, 0x03, 0x04};
+	EXPECT_TRUE(m_player->SendCopy(eMEDIATYPE_AUDIO, std::move(audio),
+		/*fpts=*/0.42, /*fdts=*/0.42, /*fDuration=*/0.17));
+	std::vector<uint8_t> video = {0x05, 0x06, 0x07, 0x08};
+	EXPECT_TRUE(m_player->SendCopy(eMEDIATYPE_VIDEO, std::move(video),
+		/*fpts=*/0.5, /*fdts=*/0.42, /*fDuration=*/0.04));
+
+	EXPECT_CALL(*m_mockPipelinePtr, getPosition(_))
+		.WillOnce(DoAll(SetArgReferee<0>(kFirstPtsNs), Return(true)));
+	EXPECT_EQ(m_player->GetPositionMilliseconds(), kFirstPtsNs / 1'000'000LL);
+}
+
+/**
+ * @test DASH fresh tune: DoEarlyStreamSinkFlush() stages the position via
+ *       Flush() before the sources attach, so AttachSource() already sets
+ *       the segment start. Stream() must play immediately and the first
+ *       sample must not re-anchor or seek.
+ */
+TEST_F(AampRialtoPlayerWithDemuxTest,
+	SendSample_FreshTuneWithStagedPosition_DoesNotReAnchorOnFirstSample)
+{
+	m_player->Flush(10.0, 1, false);
+	Configure();
+	SendVideoInitFragment();
+	SendAudioInitFragment();
+
+	EXPECT_CALL(*m_mockPipelinePtr, play(_)).WillOnce(Return(true));
+	m_player->Stream();
+	testing::Mock::VerifyAndClearExpectations(m_mockPipelinePtr);
+
+	EXPECT_CALL(*m_mockPipelinePtr, setSourcePosition(_, _, _, _, _)).Times(0);
+	EXPECT_CALL(*m_mockPipelinePtr, setPosition(_)).Times(0);
+	EXPECT_CALL(*m_mockSources[eMEDIATYPE_VIDEO], injectSingleSample(_, _, _))
+		.WillOnce(Return(true));
+	EXPECT_TRUE(m_player->SendSample(eMEDIATYPE_VIDEO, MakeSample(10.0, 0.04)));
+}
+
+/**
+ * @test A sample with a negative PTS (before the segment start, e.g. HLS-TS
+ *       audio that starts early across a discontinuity) is dropped instead of
+ *       being sent to Rialto, where it would become a huge unsigned
+ *       GstClockTime.
+ */
+TEST_F(AampRialtoPlayerWithDemuxTest,
+	SendSample_NegativePts_DroppedNotInjected)
+{
+	m_player->Flush(0.0, 1, false);
+	Configure();
+	SendVideoInitFragment();
+	SendAudioInitFragment();
+
+	EXPECT_CALL(*m_mockSources[eMEDIATYPE_AUDIO], injectSingleSample(_, _, _)).Times(0);
+	EXPECT_TRUE(m_player->SendSample(eMEDIATYPE_AUDIO, MakeSample(-3.58, 0.02)));
+}
+
 // Stop() ends the session outright (as opposed to Flush()'s internal
 // teardown-recovery call, which pre-stages a position for the very next
 // Configure()/AttachSource()).  A stale m_pendingPositionNs left over from
@@ -1897,6 +2002,8 @@ TEST_F(AampRialtoPlayerWithDemuxTest,
 	Pause_False_CallsPipelinePlay)
 {
 	Configure();
+	SendVideoInitFragment();
+	SendAudioInitFragment();
 	EXPECT_CALL(*m_mockPipelinePtr, play(_)).Times(1).WillOnce(Return(true));
 	EXPECT_TRUE(m_player->Pause(/*pause=*/false, false));
 }
@@ -2641,6 +2748,30 @@ TEST_F(AampRialtoPlayerWithDemuxTest,
 	EXPECT_EQ(m_mockSources[eMEDIATYPE_AUDIO]->state().gateMode, AampRialtoMediaSource::GateMode::NONE);
 }
 
+/**
+ * @test A buffering resume (Pause(false)) that lands while the pipeline is
+ *       being rebuilt - Configure() has created a new pipeline but its
+ *       sources are not yet attached - must not call play() on a pipeline
+ *       Rialto has not loaded. It reports success and play() is issued once
+ *       all sources attach, so PrivateInstanceAAMP clears mSinkPaused
+ *       (L2 8026 HotCold reported rate 0 for the rest of playback).
+ */
+TEST_F(AampRialtoPlayerWithDemuxTest,
+	PauseFalse_BeforeAllSourcesAttached_DefersPlayUntilAttached)
+{
+	Configure();
+	{
+		testing::InSequence seq;
+		EXPECT_CALL(*m_mockPipelinePtr, allSourcesAttached()).WillOnce(Return(true));
+		EXPECT_CALL(*m_mockPipelinePtr, play(_)).WillOnce(Return(true));
+	}
+
+	EXPECT_TRUE(m_player->Pause(/*pause=*/false, /*forceStopGstreamerPreBuffering=*/false));
+
+	SendVideoInitFragment();
+	SendAudioInitFragment();
+}
+
 TEST_F(AampRialtoPlayerWithDemuxTest,
 	Stream_AlreadyPlaying_ClearsGateModeAndCallsPlay)
 {
@@ -2705,6 +2836,8 @@ TEST_F(AampRialtoPlayerWithDemuxTest,
 	Pause_False_ClearsGateModeOnAllSources)
 {
 	Configure();
+	SendVideoInitFragment();
+	SendAudioInitFragment();
 
 	m_mockSources[eMEDIATYPE_VIDEO]->state().gateMode = AampRialtoMediaSource::GateMode::BLOCKED;
 	m_mockSources[eMEDIATYPE_AUDIO]->state().gateMode = AampRialtoMediaSource::GateMode::BLOCKED;
@@ -2953,7 +3086,9 @@ TEST_F(AampRialtoPlayerWithDemuxTest,
 
 	// The subsequent flush cycle that finally resolves the re-armed
 	// position must still perform the deferred ungate/play once ITS
-	// SEEK_DONE arrives.
+	// SEEK_DONE arrives. Data flowed since the stale SEEK_DONE, so this is a
+	// real flushing seek rather than a reposition.
+	m_mockSources[eMEDIATYPE_VIDEO]->simulateDataAdded();
 	EXPECT_CALL(*m_mockPipelinePtr, setPosition(_)).WillOnce(Return(true));
 	m_player->Flush(/*position=*/6.0, /*rate=*/1, /*shouldTearDown=*/false);
 
@@ -3819,6 +3954,32 @@ TEST_F(AampRialtoPlayerTest,
 		/*fpts=*/2.0, /*fdts=*/2.0, /*fDuration=*/0.1);
 
 	EXPECT_TRUE(result);
+}
+
+/**
+ * @test HLS-TS fragments arrive via SendCopy(). A PTS that is negative, or
+ *       too large for int64 nanoseconds (e.g. a 90 kHz difference that
+ *       wrapped below zero as unsigned: 2^64 / 90000 - 3.57 s), must be
+ *       dropped rather than forwarded to Rialto, where it would become a
+ *       GstClockTime the sink waits on indefinitely.
+ */
+TEST_F(AampRialtoPlayerTest,
+	SendCopy_OutOfRangePts_DroppedNotForwarded)
+{
+	Configure(FORMAT_INVALID, FORMAT_ISO_BMFF);
+	m_player->SetStreamCaps(eMEDIATYPE_AUDIO, MakeAudioAacCodecInfo());
+	ASSERT_NE(m_mockSources[eMEDIATYPE_AUDIO], nullptr);
+
+	EXPECT_CALL(*m_mockSources[eMEDIATYPE_AUDIO],
+		processDataFragment(_, _, _, _, _, _)).Times(0);
+
+	for (double pts : {-3.58, 204963823041213.656250,
+	                   std::numeric_limits<double>::quiet_NaN()})
+	{
+		std::vector<uint8_t> buffer = {0x0A, 0x0B, 0x0C, 0x0D};
+		EXPECT_TRUE(m_player->SendCopy(eMEDIATYPE_AUDIO, std::move(buffer),
+			pts, pts, /*fDuration=*/0.1)) << "pts=" << pts;
+	}
 }
 
 TEST_F(AampRialtoPlayerTest,
@@ -6657,6 +6818,115 @@ TEST_F(AampRialtoPlayerWithDemuxTest,
 		AampRialtoMediaSource::GateMode::BLOCKED);
 	EXPECT_EQ(m_mockSources[eMEDIATYPE_AUDIO]->state().gateMode,
 		AampRialtoMediaSource::GateMode::BLOCKED);
+}
+
+/**
+ * @test HLS TS trick-play entry: TeardownStream()'s Flush(0, rate) seeks,
+ *       then TuneHelper()'s Flush(GetFirstPTS()) and the position resolved
+ *       from the first re-timestamped iframe (after TSProcessor's
+ *       SetStreamFormat() Configure() re-arms) follow before any data has
+ *       been injected. Only the first may cost a SEEKING/SEEK_DONE round
+ *       trip; the later ones must reposition every source's segment with
+ *       setSourcePosition() so the iframe timestamp is what takes effect.
+ */
+TEST_F(AampRialtoPlayerTest,
+	Flush_AfterSeekDoneWithNoDataInjected_RepositionsSegmentWithoutSeeking)
+{
+	Configure(FORMAT_VIDEO_ES_H264, FORMAT_AUDIO_ES_AAC);
+	m_player->SetStreamCaps(eMEDIATYPE_VIDEO, MakeVideoH264CodecInfo());
+	m_player->SetStreamCaps(eMEDIATYPE_AUDIO, MakeAudioAacCodecInfo());
+	m_player->Stream();
+	PostPlaybackState(firebolt::rialto::PlaybackState::PLAYING);
+	ASSERT_EQ(m_player->GetCurrentPlayerState(), PlayerStateId::PLAYING);
+	const int32_t videoId = m_mockSources[eMEDIATYPE_VIDEO]->sourceId();
+
+	EXPECT_CALL(*m_mockPipelinePtr, setPosition(0)).WillOnce(Return(true));
+	m_player->Flush(/*position=*/0.0, /*rate=*/2, /*shouldTearDown=*/true);
+	PostPlaybackState(firebolt::rialto::PlaybackState::SEEK_DONE);
+	ASSERT_EQ(m_player->GetCurrentPlayerState(), PlayerStateId::FLUSHED);
+	testing::Mock::VerifyAndClearExpectations(m_mockPipelinePtr);
+
+	const auto trickCodecs = [] {
+		return MakeCodecInfo(FORMAT_VIDEO_ES_H264, FORMAT_INVALID, FORMAT_INVALID);
+	};
+	ON_CALL(*m_mockSources[eMEDIATYPE_VIDEO], processDataFragment(_, _, _, _, _, _))
+		.WillByDefault(Return(true));
+	EXPECT_CALL(*m_mockPipelinePtr, setPosition(_)).Times(0);
+	EXPECT_CALL(*m_mockPipelinePtr, setSourcePosition(Ne(videoId), _, _, _, _))
+		.WillRepeatedly(Return(true));
+	{
+		testing::InSequence seq;
+		EXPECT_CALL(*m_mockPipelinePtr,
+			setSourcePosition(videoId, 3'773'000'000LL, true, _, _))
+			.WillOnce(Return(true));
+		EXPECT_CALL(*m_mockPipelinePtr,
+			setSourcePosition(videoId, 0, true, _, _))
+			.WillOnce(Return(true));
+		EXPECT_CALL(*m_mockSources[eMEDIATYPE_VIDEO],
+			processDataFragment(_, _, /*fpts=*/0.0, _, _, _))
+			.WillOnce(Return(true));
+	}
+
+	m_player->Configure(trickCodecs(), false, false);
+	m_player->Flush(/*position=*/3.773, /*rate=*/2, /*shouldTearDown=*/false);
+	m_player->Stream();
+
+	m_player->Configure(trickCodecs(), false, false);
+	std::vector<uint8_t> iframe = {0x01, 0x02, 0x03, 0x04};
+	EXPECT_TRUE(m_player->SendCopy(eMEDIATYPE_VIDEO, std::move(iframe),
+		/*fpts=*/0.0, /*fdts=*/0.0, /*fDuration=*/0.0));
+	EXPECT_NE(m_player->GetCurrentPlayerState(), PlayerStateId::FLUSHING);
+}
+
+/**
+ * @test Once data has been injected after a seek, a further Flush() must
+ *       still perform a real flushing seek - the pipeline holds data that
+ *       has to be discarded.
+ */
+TEST_F(AampRialtoPlayerTest,
+	Flush_AfterDataInjectedSinceSeekDone_IssuesFlushingSeek)
+{
+	Configure(FORMAT_VIDEO_ES_H264, FORMAT_INVALID);
+	m_player->SetStreamCaps(eMEDIATYPE_VIDEO, MakeVideoH264CodecInfo());
+	m_player->Stream();
+	PostPlaybackState(firebolt::rialto::PlaybackState::PLAYING);
+
+	EXPECT_CALL(*m_mockPipelinePtr, setPosition(0)).WillOnce(Return(true));
+	m_player->Flush(0.0, 1, true);
+	PostPlaybackState(firebolt::rialto::PlaybackState::SEEK_DONE);
+	ASSERT_EQ(m_player->GetCurrentPlayerState(), PlayerStateId::FLUSHED);
+	testing::Mock::VerifyAndClearExpectations(m_mockPipelinePtr);
+
+	ON_CALL(*m_mockSources[eMEDIATYPE_VIDEO], firstPtsMs())
+		.WillByDefault(Return(0));
+	m_mockSources[eMEDIATYPE_VIDEO]->simulateDataAdded();
+	EXPECT_CALL(*m_mockPipelinePtr, setPosition(5'000'000'000LL))
+		.WillOnce(Return(true));
+	m_player->Flush(5.0, 1, false);
+	EXPECT_EQ(m_player->GetCurrentPlayerState(), PlayerStateId::FLUSHING);
+}
+
+/**
+ * @test A Flush() that changes the rate must still seek even when no data
+ *       was injected since the previous SEEK_DONE - the rate is applied by
+ *       the seek.
+ */
+TEST_F(AampRialtoPlayerTest,
+	Flush_RateChangeAfterSeekDoneWithNoData_IssuesFlushingSeek)
+{
+	Configure(FORMAT_VIDEO_ES_H264, FORMAT_INVALID);
+	m_player->SetStreamCaps(eMEDIATYPE_VIDEO, MakeVideoH264CodecInfo());
+	m_player->Stream();
+	PostPlaybackState(firebolt::rialto::PlaybackState::PLAYING);
+
+	EXPECT_CALL(*m_mockPipelinePtr, setPosition(0)).WillOnce(Return(true));
+	m_player->Flush(0.0, 2, true);
+	PostPlaybackState(firebolt::rialto::PlaybackState::SEEK_DONE);
+	testing::Mock::VerifyAndClearExpectations(m_mockPipelinePtr);
+
+	EXPECT_CALL(*m_mockPipelinePtr, setPosition(0)).WillOnce(Return(true));
+	m_player->Flush(0.0, 4, false);
+	EXPECT_EQ(m_player->GetCurrentPlayerState(), PlayerStateId::FLUSHING);
 }
 
 /**

@@ -77,4 +77,11 @@ public:
 	MOCK_METHOD(int64_t, firstPtsMs, (), (const, override));
 
 	MOCK_METHOD(bool, isInbandCC, (), (const, override));
+
+	/// Mark a sample as accepted since the last SEEK_DONE, as a successful
+	/// addSegment() does (see hasAddedSinceSeekDone()).
+	void simulateDataAdded()
+	{
+		m_addedSinceSeekDone.store(true, std::memory_order_relaxed);
+	}
 };

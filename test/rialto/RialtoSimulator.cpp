@@ -1461,7 +1461,34 @@ public:
 		if (UseGstBackend())
 		{
 			RIALTO_SIM_LOG("createMediaPipeline: backend=gst");
-			return rialto_reference::createGstMediaPipeline(client, videoRequirements);
+			// Like the "sim" backend, playback rate changes are off unless
+			// RIALTO_SIM_ENABLE_PLAYBACK_RATE=1. The reference pipeline's
+			// instant-rate seek can block against a concurrent pause, and L2
+			// tests assume the rate stays 1.0.
+			rialto_reference::PipelineOptions options;
+			const char *envRate = std::getenv("RIALTO_SIM_ENABLE_PLAYBACK_RATE");
+			if (!envRate || std::string(envRate) != "1")
+			{
+				options.rateChange = "none";
+			}
+			// Headless runs render to fakesink, as the GStreamer player uses
+			// tcpserversink. Auto sinks probe the display and audio servers
+			// (about 1 s per pipeline on CI) and render on the host.
+			const char *envHeadless = std::getenv("RIALTO_SIM_HEADLESS");
+			if (envHeadless && std::string(envHeadless) == "1")
+			{
+				const char *envVideoSink = std::getenv("RIALTO_REF_VIDEO_SINK");
+				const char *envAudioSink = std::getenv("RIALTO_REF_AUDIO_SINK");
+				if (!envVideoSink || !*envVideoSink)
+				{
+					options.videoSink = "fakesink";
+				}
+				if (!envAudioSink || !*envAudioSink)
+				{
+					options.audioSink = "fakesink";
+				}
+			}
+			return rialto_reference::createGstMediaPipeline(client, videoRequirements, options);
 		}
 #else
 		(void)UseGstBackend();

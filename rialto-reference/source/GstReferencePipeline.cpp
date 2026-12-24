@@ -61,6 +61,7 @@
 #include <cinttypes>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -314,6 +315,7 @@ struct Stream
 	std::vector<StagedSample> staged;
 	std::vector<SegmentData> initialPositions;
 	bool segmentPushed{false};
+	bool fedSinceFlush{false}; // a segment, buffer or EOS reached appsrc since attach or the last flush
 	bool eos{false};
 	bool removed{false};
 	bool muted{false};
@@ -465,6 +467,7 @@ public:
 		if (GstElement *appsrc = stream->appsrc.load())
 		{
 			gst_app_src_end_of_stream(GST_APP_SRC(appsrc));
+			stream->fedSinceFlush = true;
 		}
 		return true;
 	}
@@ -691,6 +694,7 @@ public:
 			if (GstElement *appsrc = stream->appsrc.load())
 			{
 				gst_app_src_end_of_stream(GST_APP_SRC(appsrc));
+				stream->fedSinceFlush = true;
 			}
 			return true;
 		}
@@ -1252,6 +1256,32 @@ private:
 		return nullptr;
 	}
 
+	struct DecoderTag
+	{
+		int32_t id;
+		MediaSourceType type;
+	};
+
+	// libav video decoders default to frame threading when upstream is not
+	// live (appsrc is not), which holds back about one frame per thread (up to
+	// 16) before the first output. Sparse trick-mode I-frames then reach the
+	// sink only when EOS drains the decoder. Device decoders have no such
+	// latency, so use slice threading, which outputs each frame as decoded.
+	static void configureDecoder(int32_t sourceId, GstElement *element)
+	{
+		GstElementFactory *factory = gst_element_get_factory(element);
+		const char *klass = factory ? gst_element_factory_get_metadata(factory, GST_ELEMENT_METADATA_KLASS) : nullptr;
+		if (!klass || !strstr(klass, "Decoder") || !strstr(klass, "Video") ||
+		    !g_object_class_find_property(G_OBJECT_GET_CLASS(element), "thread-type"))
+		{
+			return;
+		}
+		constexpr guint kLibavThreadTypeSlice = 0x2;
+		g_object_set(element, "thread-type", kLibavThreadTypeSlice, nullptr);
+		RREF_LOG("sourceId=%d %s thread-type=slice (cpus=%u)", sourceId, GST_ELEMENT_NAME(element),
+		         g_get_num_processors());
+	}
+
 	bool buildDirectBranch(Stream &stream)
 	{
 		const bool isVideo = stream.type == MediaSourceType::VIDEO;
@@ -1400,6 +1430,7 @@ private:
 		}
 		if (linked && explicitDecoder)
 		{
+			configureDecoder(stream.id, decoder);
 			linked = gst_element_link(decoder, tail.front());
 		}
 		else if (linked && decoder && !explicitDecoder)
@@ -1408,6 +1439,16 @@ private:
 			                 G_CALLBACK(
 								 &GstReferencePipeline::onDecodedPad),
 			                 &stream);
+			// The handler keeps its own copy of the source identity: decodebin
+			// also emits deep-element signals while the pipeline is disposed,
+			// after the Stream is gone.
+			auto deleteTag = [](gpointer tag, GClosure *) { delete static_cast<DecoderTag *>(tag); };
+			g_signal_connect_data(decoder, "deep-element-added",
+			                      G_CALLBACK(+[](GstBin *, GstBin *, GstElement *element, gpointer user) {
+				                      const auto *tag = static_cast<DecoderTag *>(user);
+				                      configureDecoder(tag->id, element);
+			                      }),
+			                      new DecoderTag{stream.id, stream.type}, deleteTag, GConnectFlags{});
 		}
 		for (size_t i = 0; linked && i + 1 < tail.size(); ++i)
 		{
@@ -1590,7 +1631,17 @@ private:
 		// A source that never got a position would start its segment at 0 and
 		// wait until its first PTS before presenting; anchor at the first PTS
 		// seen instead, shared by all sources.
-		if (!stream.segmentPushed && stream.initialPositions.empty() && !stream.staged.empty())
+		static const bool strictPosition = [] {
+			const char *value = std::getenv("RIALTO_REF_STRICT_POSITION");
+			return value && std::strcmp(value, "1") == 0;
+		}();
+		if (!stream.segmentPushed && stream.initialPositions.empty() && !stream.staged.empty() && strictPosition)
+		{
+			RREF_LOG("sourceId=%d (%s): no position set before data (strict); segment starts at 0, first PTS %" PRId64,
+			         stream.id, toString(stream.type), static_cast<int64_t>(GST_BUFFER_PTS(stream.staged.front().buffer)));
+			stream.segmentPushed = true;
+		}
+		else if (!stream.segmentPushed && stream.initialPositions.empty() && !stream.staged.empty())
 		{
 			if (m_autoAnchorNs < 0)
 			{
@@ -1623,11 +1674,13 @@ private:
 				gst_caps_unref(caps);
 			}
 			stream.segmentPushed = true;
+			stream.fedSinceFlush = true;
 		}
 		stream.initialPositions.clear();
 
 		for (auto &sample : stream.staged)
 		{
+			stream.fedSinceFlush = true;
 			if (sample.caps)
 			{
 				gst_app_src_set_caps(GST_APP_SRC(stream.appsrc.load()), sample.caps);
@@ -1653,7 +1706,35 @@ private:
 		{
 			return;
 		}
+		// Like the server, which sends flush events only from PAUSED up: while
+		// the pipeline prerolls, decodebin may still be autoplugging this
+		// branch (it starts on the caps appsrc negotiates when its task
+		// starts). A flush in that window fails the sticky events to the new
+		// parser, so decodebin drops it, links the decoder straight to typefind
+		// and never links the decoder output: the first push stops
+		// "not-linked". With nothing fed since attach or the last flush there
+		// is nothing to discard, so skip the flush.
+		if (GST_STATE(m_pipeline) < GST_STATE_PAUSED && !stream.fedSinceFlush)
+		{
+			RREF_LOG("sourceId=%d (%s): nothing fed while prerolling; flush events skipped", stream.id,
+			         toString(stream.type));
+			stream.needData = true;
+			return;
+		}
+		stream.fedSinceFlush = false;
 		gst_element_send_event(appsrc, gst_event_new_flush_start());
+		// Before GStreamer 1.24 appsrc clears its EOS flag only on a
+		// FLUSH_STOP that reaches it through its pad, not one sent to the
+		// element, so a source that had ended would end again as soon as it
+		// restarted (the server's flushing pipeline seek clears it in
+		// do_seek). Deliver one through the pad while the source is still
+		// flushing and its task is paused; the element FLUSH_STOP below then
+		// flushes downstream and restarts the task as before.
+		if (GstPad *pad = gst_element_get_static_pad(appsrc, "src"))
+		{
+			gst_pad_send_event(pad, gst_event_new_flush_stop(FALSE));
+			gst_object_unref(pad);
+		}
 		gst_element_send_event(appsrc,
 		                       gst_event_new_flush_stop(resetTime ? TRUE
 		                                                         : FALSE));
@@ -1684,23 +1765,43 @@ private:
 
 	bool applyRateLocked(double rate)
 	{
-		bool ok = false;
 		if (m_options.rateChange == "instant_seek")
 		{
-			// Instant rate change (GStreamer >= 1.18): no flush.
-			ok = gst_element_seek(
-				m_pipeline, rate, GST_FORMAT_TIME,
-				GST_SEEK_FLAG_INSTANT_RATE_CHANGE, GST_SEEK_TYPE_NONE, 0,
-				GST_SEEK_TYPE_NONE, 0);
+			// The seek can wait on a streaming thread that needs m_mutex to
+			// deliver data to the client, so execute it asynchronously.
+			m_rate = rate;
+			gst_element_call_async(
+				m_pipeline,
+				[](GstElement *pipeline, gpointer data) {
+					const double requested = *static_cast<double *>(data);
+					const bool ok = gst_element_seek(
+						pipeline, requested, GST_FORMAT_TIME,
+						GST_SEEK_FLAG_INSTANT_RATE_CHANGE,
+						GST_SEEK_TYPE_NONE, 0, GST_SEEK_TYPE_NONE, 0);
+					RREF_LOG("playback rate to %f via instant_seek: %s",
+					         requested, ok ? "applied" : "failed");
+				},
+				new double(rate),
+				[](gpointer data) {
+					delete static_cast<double *>(data);
+				});
+			return true;
 		}
 		else if (m_options.rateChange == "custom_event")
 		{
 			GstStructure *structure =
 				gst_structure_new("custom-instant-rate-change", "rate",
 				                  G_TYPE_DOUBLE, rate, nullptr);
-			ok = gst_element_send_event(
+			const bool ok = gst_element_send_event(
 				m_pipeline, gst_event_new_custom(
 								GST_EVENT_CUSTOM_DOWNSTREAM_OOB, structure));
+			RREF_LOG("playback rate to %f via custom_event: %s", rate,
+			         ok ? "applied" : "failed");
+			if (ok)
+			{
+				m_rate = rate;
+			}
+			return ok;
 		}
 		else
 		{
@@ -1708,13 +1809,6 @@ private:
 			         rate);
 			return false;
 		}
-		RREF_LOG("playback rate to %f via %s: %s", rate,
-		         m_options.rateChange.c_str(), ok ? "applied" : "failed");
-		if (ok)
-		{
-			m_rate = rate;
-		}
-		return ok;
 	}
 
 	// ---- state ------------------------------------------------------------
