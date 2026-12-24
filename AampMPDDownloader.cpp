@@ -30,7 +30,6 @@
 #include "AampLogManager.h"
 #include <inttypes.h>
 #include <cmath>
-#include <limits>
 
 
 #define DEFAULT_INTERVAL_BETWEEN_MPD_UPDATES_MS 3000
@@ -999,7 +998,7 @@ bool AampMPDDownloader::readMPDData(ManifestDownloadResponsePtr dnldManifest)
 		// stale period; a different but older one, e.g. a stale cached copy, does not. The time since the
 		// last refresh is not evidence of a stall, as the refresh interval can exceed the threshold; only a
 		// refresh that does not bring a newer publishTime is checked (after each refresh in downloadMPDThread1).
-		mStallSegmentDurationSec = getManifestSegmentDurationSec(dnldManifest);
+		mStallSegmentDurationSec = dnldManifest->GetMPDParseHelper()->GetManifestSegmentDurationSec();
 		mStallPublishTimeMs = publishTimeMSec;
 		mStallPublishSeenAtMs = NOW_STEADY_TS_MS;
 		mManifestStallReported = false;
@@ -1031,157 +1030,6 @@ bool AampMPDDownloader::readMPDData(ManifestDownloadResponsePtr dnldManifest)
 }
 
 /**
-* @fn getManifestSegmentDurationSec
-* @brief Stall duration for the current live manifest: a valid minimumUpdatePeriod first, otherwise
-*        the latest valid
-*        SegmentTimeline entry (or fixed duration) of the last Period's first usable SegmentTemplate,
-*        merging Representation and AdaptationSet levels, or SegmentList duration/timescale from
-*        Representation, AdaptationSet, or Period. Falls back to earlier Periods and then
-*        MPD@maxSegmentDuration. The oldest timeline entry is not used: a retained boundary segment can
-*        be shorter than the cadence, and older Periods can differ. Read each manifest because duration
-*        can change during the stream (mLLDashData is only a snapshot of the first manifest). 0 if unknown.
-*/
-double AampMPDDownloader::getManifestSegmentDurationSec(const ManifestDownloadResponsePtr& dnldManifest) const
-{
-	dash::mpd::IMPD *mpd = dnldManifest->mMPDInstance.get();
-	if (mpd == nullptr)
-	{
-		AAMPLOG_DEBUG("Cannot determine manifest segment duration: parsed MPD is null");
-		return 0.0;
-	}
-	const std::string minimumUpdatePeriod = mpd->GetMinimumUpdatePeriod();
-	if (!minimumUpdatePeriod.empty())
-	{
-		const uint32_t durationMs = ParseISO8601Duration(minimumUpdatePeriod.c_str());
-		if (durationMs > 0)
-		{
-			const double durationSec = durationMs / 1000.0;
-			AAMPLOG_INFO("Manifest stall duration %.3fs from minimumUpdatePeriod", durationSec);
-			return durationSec;
-		}
-	}
-
-	const auto getSegmentListDurationSec = [](const ISegmentList *segmentList)
-	{
-		if (segmentList == nullptr)
-		{
-			return 0.0;
-		}
-		const uint32_t duration = segmentList->GetDuration();
-		const uint32_t timeScale = segmentList->GetTimescale();
-		if (duration == 0 || timeScale == 0)
-		{
-			return 0.0;
-		}
-		return ComputeFragmentDuration(duration, timeScale);
-	};
-
-	const auto &periods = mpd->GetPeriods();
-	for (auto periodIt = periods.rbegin(); periodIt != periods.rend(); ++periodIt)
-	{
-		IPeriod *period = *periodIt;
-		if (period == nullptr)
-		{
-			continue;
-		}
-		for (IAdaptationSet *adaptationSet : period->GetAdaptationSets())
-		{
-			if (adaptationSet == nullptr)
-			{
-				continue;
-			}
-			// SegmentTemplate timing can be split between the Representation and the AdaptationSet
-			const auto &representations = adaptationSet->GetRepresentation();
-			const ISegmentTemplate *representationTemplate = nullptr;
-			IRepresentation *representation = nullptr;
-			if (!representations.empty())
-			{
-				representation = representations.front();
-				if (representation != nullptr)
-				{
-					representationTemplate = representation->GetSegmentTemplate();
-				}
-			}
-			SegmentTemplates segmentTemplates(representationTemplate, adaptationSet->GetSegmentTemplate());
-			if (!segmentTemplates.HasSegmentTemplate())
-			{
-				// SegmentList timing can be declared at any of these MPD levels.
-				double durationSec = getSegmentListDurationSec(
-					representation != nullptr ? representation->GetSegmentList() : nullptr);
-				if (durationSec == 0.0)
-				{
-					durationSec = getSegmentListDurationSec(adaptationSet->GetSegmentList());
-				}
-				if (durationSec == 0.0)
-				{
-					durationSec = getSegmentListDurationSec(period->GetSegmentList());
-				}
-				if (durationSec > 0.0)
-				{
-					AAMPLOG_INFO("Manifest segment duration %.3fs from SegmentList", durationSec);
-					return durationSec;
-				}
-				continue;
-			}
-			uint32_t duration = segmentTemplates.GetDuration();
-			const ISegmentTimeline *segmentTimeline = segmentTemplates.GetSegmentTimeline();
-			if (segmentTimeline != nullptr && !segmentTimeline->GetTimelines().empty())
-			{
-				// The latest entry with a duration is the live-edge cadence; without one, keep the template's duration
-				const auto &timelines = segmentTimeline->GetTimelines();
-				for (auto timelineIt = timelines.rbegin(); timelineIt != timelines.rend(); ++timelineIt)
-				{
-					if (*timelineIt != nullptr && (*timelineIt)->GetDuration() > 0)
-					{
-						duration = (*timelineIt)->GetDuration();
-						break;
-					}
-				}
-			}
-			const uint32_t timeScale = segmentTemplates.GetTimescale();
-			if (duration > 0 && timeScale > 0)
-			{
-				AAMPLOG_INFO("Manifest segment duration %.3fs from SegmentTemplate", ComputeFragmentDuration(duration, timeScale));
-				return ComputeFragmentDuration(duration, timeScale);
-			}
-		}
-	}
-
-	const std::string maxSegmentDuration = mpd->GetMaxSegmentDuration();
-	if (!maxSegmentDuration.empty())
-	{
-		const double durationSec = ParseISO8601Duration(maxSegmentDuration.c_str()) / 1000.0;
-		AAMPLOG_INFO("Manifest segment duration %.3fs from MPD@maxSegmentDuration", durationSec);
-		AAMPLOG_DEBUG("MPD@maxSegmentDuration=%s", maxSegmentDuration.c_str());
-		return durationSec;
-	}
-	AAMPLOG_INFO("Manifest segment duration ended..! No valid segment duration found in MPD");
-	return 0.0;
-}
-
-/**
-* @fn getManifestStallThresholdMs
-* @brief Stall threshold of 3 x segment duration; 0 when stall detection does not apply
-*/
-uint64_t AampMPDDownloader::getManifestStallThresholdMs() const
-{
-	if (!std::isfinite(mStallSegmentDurationSec) || mStallSegmentDurationSec <= 0.0)
-	{
-		AAMPLOG_DEBUG("Manifest stall threshold unavailable: segment duration=%.3fs", mStallSegmentDurationSec);
-		return 0;
-	}
-	const double thresholdMs = mStallSegmentDurationSec * 3000.0;
-	if (!std::isfinite(thresholdMs) || thresholdMs >= static_cast<double>(std::numeric_limits<long long>::max()))
-	{
-		AAMPLOG_DEBUG("Manifest stall threshold out of range: segment duration=%.3fs", mStallSegmentDurationSec);
-		return 0;
-	}
-	const uint64_t threshold = static_cast<uint64_t>(std::ceil(thresholdMs));
-	AAMPLOG_DEBUG("Manifest stall threshold=%" PRIu64 "ms from segment duration=%.3fs", threshold, mStallSegmentDurationSec);
-	return threshold;
-}
-
-/**
 * @fn resetManifestStallTracking
 * @brief Clear the stall baseline and the reported latch
 */
@@ -1200,7 +1048,7 @@ void AampMPDDownloader::resetManifestStallTracking()
 */
 void AampMPDDownloader::checkManifestUpdateStall()
 {
-	const uint64_t thresholdMs = getManifestStallThresholdMs();
+	const uint64_t thresholdMs = mMPDData->GetMPDParseHelper()->GetManifestStallThresholdMs(mStallSegmentDurationSec);
 	if (thresholdMs == 0 || mManifestStallReported || mStallPublishTimeMs == 0 || mStallPublishSeenAtMs < 0)
 	{
 		AAMPLOG_DEBUG("Skipping manifest stall check: threshold=%" PRIu64 "ms reported=%d publishTime=%" PRIu64 " baseline=%lld",

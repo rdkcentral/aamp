@@ -243,6 +243,16 @@ public :
 	*/
 	uint64_t GetMinUpdateDurationMs() { return mMinUpdateDurationMs;}
 	/**
+	*	@fn GetManifestSegmentDurationSec
+	*	@brief Returns the manifest segment duration in seconds, or 0 if it cannot be determined
+	*/
+	double GetManifestSegmentDurationSec() const;
+	/**
+	*	@fn GetManifestStallThresholdMs
+	*	@brief Returns the stall threshold in milliseconds for a segment duration, or 0 if invalid
+	*/
+	uint64_t GetManifestStallThresholdMs(double segmentDurationSec);
+	/**
 	*   @fn GetAvailabilityStartTime
 	*   @brief  Returns AvailabilityStartTime from the manifest
  	* 	@retval double . AvailabilityStartTime

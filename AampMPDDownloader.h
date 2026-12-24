@@ -488,16 +488,6 @@ private:
 	*/
 	void harvestManifest();
 	/**
-	*	@fn getManifestStallThresholdMs
-	*	@brief Stall threshold (3 x segment duration) for live streams; 0 when not applicable
-	*/
-	uint64_t getManifestStallThresholdMs() const;
-	/**
-	*	@fn getManifestSegmentDurationSec
-	*	@brief Segment duration (seconds) of a live manifest; 0 if it cannot be determined
-	*/
-	double getManifestSegmentDurationSec(const ManifestDownloadResponsePtr& dnldManifest) const;
-	/**
 	*	@fn checkManifestUpdateStall
 	*	@brief Reports (once per stale period) a live manifest whose publishTime has not advanced for the threshold
 	*/
