@@ -1294,6 +1294,8 @@ TEST_F(FunctionalTests, DynamicToStatic_PreservesAvailabilityStartTimeAndStopsRe
 		ctx.cv.notify_all();
 		return { std::string(n == 1 ? kLongRefreshLiveMpd : kStaticNoAstMpd), 200 };
 	});
+	// A low buffer makes the live refresh delay the 500ms minimum instead of the 3s default.
+	mAampMPDDownloader->SetBufferAvailability(1500);
 	DownloaderReleaseGuard guard{mAampMPDDownloader};
 	mAampMPDDownloader->RegisterCallback(CountingNotifyCallback, &ctx);
 	mAampMPDDownloader->Start();
@@ -1332,11 +1334,11 @@ TEST_F(FunctionalTests, DynamicToStatic_PreservesAvailabilityStartTimeAndStopsRe
 	EXPECT_DOUBLE_EQ(cold->GetMPDParseHelper()->GetAvailabilityStartTime(),
 		livePeriodStart + staticFirstSegmentStart - liveFirstSegmentStart);
 
-	// No refresh must follow the static manifest (a live refresh would come after ~3s).
+	// No refresh must follow the static manifest (a live refresh would come after ~500ms).
 	bool refreshedAgain;
 	{
 		std::unique_lock<std::mutex> lock(ctx.mtx);
-		refreshedAgain = ctx.cv.wait_for(lock, std::chrono::seconds(4), [&calls] { return calls->load() > 2; });
+		refreshedAgain = ctx.cv.wait_for(lock, std::chrono::milliseconds(600), [&calls] { return calls->load() > 2; });
 	}
 	EXPECT_FALSE(refreshedAgain);
 	EXPECT_EQ(calls->load(), 2);
