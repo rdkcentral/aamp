@@ -73,6 +73,13 @@ namespace
 			return mPrimaryOverride.value_or(StreamAbstractionAAMP_MPD::GetPrimaryTrackType());
 		}
 
+		/** Re-selects the tracks of the current period, as a period change does */
+		void PublicStreamSelection()
+		{
+			// newTune, so that no injector thread is started for the subtitle track
+			StreamSelection(true);
+		}
+
 		/** @return the tracks the collector selected for the current period */
 		AampTrackSet PublicActiveTracks() const
 		{
@@ -415,6 +422,46 @@ INSTANTIATE_TEST_SUITE_P(TrackMixes, ActiveTracksTests,
 	{
 		return std::string{info.param.name};
 	});
+
+/**
+ * @brief With AAMP TSB, trick play does not drop audio or subtitle from the collector.
+ *
+ * Oracle: the collector feeds the TSB, so it keeps fetching every track at normal rate while the
+ * player rate is that of the trick play reading from the TSB.
+ */
+TEST_F(TrackSelectionTests, StreamSelection_TrickPlayWithAampTsb_KeepsAudioAndSubtitle)
+{
+	const std::string manifest = std::string{MPD_PREFIX} + VIDEO_SET + AUDIO_SET + SUBTITLE_SET + MPD_SUFFIX;
+	EXPECT_CALL(*g_mockMediaStreamContext, CacheFragment(_, _, _, _, _, _, _, _, _))
+		.WillRepeatedly(Return(true));
+	ASSERT_EQ(InitializeMPD(manifest.c_str()), eAAMPSTATUS_OK);
+
+	mPrivateInstanceAAMP->SetLocalAAMPTsb(true);
+	mPrivateInstanceAAMP->rate = 4;
+	mCollector->PublicStreamSelection();
+
+	EXPECT_EQ(mCollector->PublicActiveTracks(),
+		(AampTrackSet{eMEDIATYPE_VIDEO, eMEDIATYPE_AUDIO, eMEDIATYPE_SUBTITLE}));
+}
+
+/**
+ * @brief Without AAMP TSB, track selection follows the player rate.
+ *
+ * Oracle: trick play is video only. The manifest has no iframe adaptation set, so nothing is
+ * selected, even though the collector was created at normal rate.
+ */
+TEST_F(TrackSelectionTests, StreamSelection_TrickPlayWithoutAampTsb_DropsAudioAndSubtitle)
+{
+	const std::string manifest = std::string{MPD_PREFIX} + VIDEO_SET + AUDIO_SET + SUBTITLE_SET + MPD_SUFFIX;
+	EXPECT_CALL(*g_mockMediaStreamContext, CacheFragment(_, _, _, _, _, _, _, _, _))
+		.WillRepeatedly(Return(true));
+	ASSERT_EQ(InitializeMPD(manifest.c_str()), eAAMPSTATUS_OK);
+
+	mPrivateInstanceAAMP->rate = 4;
+	mCollector->PublicStreamSelection();
+
+	EXPECT_EQ(mCollector->PublicActiveTracks(), AampTrackSet{});
+}
 
 /**
  * @brief Encrypted initialization headers are looked up for every selected, protected track.
