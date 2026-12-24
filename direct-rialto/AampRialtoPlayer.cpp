@@ -199,6 +199,18 @@ void AampRialtoPlayer::ProgressTimer::runOnce()
 }
 
 namespace {
+/**
+ * @brief Rialto PlaybackError::OUTPUT_RESTRICTED (value 3).
+ *
+ * Sent once when output protection (HDCP) is lost; protected frames are
+ * dropped until it is restored.  Spelled as a cast so this builds against
+ * Rialto headers older than the enum value; replace with
+ * firebolt::rialto::PlaybackError::OUTPUT_RESTRICTED once
+ * OPTION_RIALTO_REFERENCE includes it.
+ */
+constexpr auto kPlaybackErrorOutputRestricted =
+	static_cast<firebolt::rialto::PlaybackError>(3);
+
 	/// Upper bound for the wait on Rialto's application state transitioning
 	/// to RUNNING.  In practice the transition completes in a few milliseconds;
 	/// the timeout exists only to avoid a permanent hang if the Rialto server
@@ -629,6 +641,7 @@ void AampRialtoPlayer::Configure(
 	// Reset first-frame flag so the new tune session forwards the initial
 	// PLAYING notification correctly.
 	m_firstFrameNotified.store(false, std::memory_order_relaxed);
+	m_outputRestricted.store(false, std::memory_order_relaxed);
 
 	if (!m_client)
 	{
@@ -781,6 +794,10 @@ void AampRialtoPlayer::Configure(
 				m_client->SetPlaybackErrorCallback(
 					[this](int32_t sid, firebolt::rialto::PlaybackError error) {
 						OnPlaybackError(sid, error);
+					});
+				m_client->SetMediaDataCallback(
+					[this](firebolt::rialto::MediaSourceType type, bool hasData) {
+						OnMediaData(type, hasData);
 					});
 
 				// Advance state machine: pipeline is now created and loaded.
@@ -2952,15 +2969,25 @@ void AampRialtoPlayer::OnPlaybackError(
 				/*isRetryEnabled=*/true);
 			break;
 		case firebolt::rialto::PlaybackError::OUTPUT_PROTECTION:
-			// Non-fatal per Rialto's own PlaybackErrorCallback contract.
-			// This fires once, exactly at HDCP recovery. Schedule a retune
-			// to resynchronize A/V and recover cleanly, mirroring
-			// AAMPGstPlayer's HandleBusMessage() HDCPProtectionFailure path -
-			// do not escalate to SendErrorEvent(), which would put AAMP into
-			// eSTATE_ERROR right as playback is recovering.
+			// Sent by older Rialto servers once, exactly at HDCP recovery.
+			// Schedule a retune to resynchronize A/V and recover cleanly,
+			// mirroring AAMPGstPlayer's HandleBusMessage()
+			// HDCPProtectionFailure path - do not escalate to
+			// SendErrorEvent(), which would put AAMP into eSTATE_ERROR right
+			// as playback is recovering.
 			AAMPLOG_WARN("%s - scheduling retune for HDCP recovery",
 				errorDesc.c_str());
+			m_outputRestricted.store(false, std::memory_order_relaxed);
 			m_notifiable->NotifyOutputProtectionRecovered();
+			break;
+		case kPlaybackErrorOutputRestricted:
+			// HDCP lost: Rialto drops protected frames until it is restored
+			// and then calls notifyVideoData/notifyAudioData(true).  Keep the
+			// session and wait, as AAMPGstPlayer does with the Rialto sink;
+			// the retune happens in OnMediaData().
+			AAMPLOG_WARN("%s - HDCP output restricted, waiting for recovery",
+				errorDesc.c_str());
+			m_outputRestricted.store(true, std::memory_order_relaxed);
 			break;
 		case firebolt::rialto::PlaybackError::UNKNOWN:
 		default:
@@ -2968,6 +2995,24 @@ void AampRialtoPlayer::OnPlaybackError(
 				AAMP_TUNE_GST_PIPELINE_ERROR, errorDesc,
 				/*isRetryEnabled=*/true);
 			break;
+	}
+}
+
+void AampRialtoPlayer::OnMediaData(
+	firebolt::rialto::MediaSourceType type, bool hasData)
+{
+	AAMPLOG_INFO("type=%d hasData=%d", static_cast<int>(type), hasData);
+	if (!hasData)
+	{
+		return;
+	}
+	// Retune once per restriction, even if both audio and video report
+	// recovery, and never for data notifications outside a restriction.
+	if (m_outputRestricted.exchange(false, std::memory_order_relaxed))
+	{
+		AAMPLOG_WARN("HDCP output restored on %s - scheduling retune",
+			type == firebolt::rialto::MediaSourceType::VIDEO ? "video" : "audio");
+		m_notifiable->NotifyOutputProtectionRecovered();
 	}
 }
 
