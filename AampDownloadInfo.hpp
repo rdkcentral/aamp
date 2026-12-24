@@ -102,6 +102,7 @@ struct DownloadInfo
 	AampTime ptsOffset;			   /**< Period specific PTS offset used for restamping */
 	URLBitrateMap uriList;		   /**< List of all possible URLs with their respective bitrates */
 	double chunkDurationSec;	   /**< Duration of the chunks processed from the fragment in seconds, used for chunked transfer */
+	std::string periodId;		   /**< ID of the period the fragment belongs to, captured at job submission */
 
 	/**
 	 * @brief Default constructor
@@ -125,7 +126,8 @@ struct DownloadInfo
 		  bandwidth(0),
 		  ptsOffset(0),
 		  uriList(),
-		  chunkDurationSec(0)
+		  chunkDurationSec(0),
+		  periodId("")
 	{
 	}
 
@@ -148,8 +150,9 @@ struct DownloadInfo
 	 * @param bandwidth Bandwidth of the fragment
 	 * @param ptsOffset PTS offset
 	 * @param uriList List of all possible URLs with their respective bitrates
+	 * @param periodId ID of the period the fragment belongs to
 	 */
-	DownloadInfo(AampMediaType mediaType, AampCurlInstance curlInstance, double absolutePosition, double fragmentDurationSec, std::string range, int fragmentIndex, uint64_t fragmentOffset, bool isInitSegment, bool isDiscontinuity, bool isPlayingAd, bool failoverContentSegment, double pts, uint64_t fragmentNumber, uint32_t timeScale, uint32_t bandwidth, AampTime ptsOffset, URLBitrateMap uriList)
+	DownloadInfo(AampMediaType mediaType, AampCurlInstance curlInstance, double absolutePosition, double fragmentDurationSec, std::string range, int fragmentIndex, uint64_t fragmentOffset, bool isInitSegment, bool isDiscontinuity, bool isPlayingAd, bool failoverContentSegment, double pts, uint64_t fragmentNumber, uint32_t timeScale, uint32_t bandwidth, AampTime ptsOffset, URLBitrateMap uriList, std::string periodId = "")
 		: mediaType(mediaType),
 		  curlInstance(curlInstance),
 		  absolutePosition(absolutePosition),
@@ -168,7 +171,8 @@ struct DownloadInfo
 		  ptsOffset(ptsOffset),
 		  uriList(std::move(uriList)),
 		  url(""),
-		  chunkDurationSec(0)
+		  chunkDurationSec(0),
+		  periodId(std::move(periodId))
 	{
 	}
 };

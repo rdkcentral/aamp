@@ -777,46 +777,6 @@ TEST_F(FragmentDownloadTests, DownloadFragment_NotBlocked_CachesExpected)
 }
 
 /**
- * @brief Minimal IPeriod stub for tests that call EnqueueWrite
- *        (which dereferences context->GetPeriod()->GetId()).
- */
-namespace
-{
-class DummyPeriod : public IPeriod
-{
-public:
-	DummyPeriod() = default;
-	virtual ~DummyPeriod() = default;
-
-	const std::string& GetId() const override { return mId; }
-	const std::vector<IAdaptationSet*>& GetAdaptationSets() const override { static std::vector<IAdaptationSet*> v; return v; }
-	const std::string& GetStart() const override { return mStart; }
-	const std::string& GetDuration() const override { return mDuration; }
-	bool GetBitstreamSwitching() const override { return false; }
-	const std::vector<IBaseUrl*>& GetBaseURLs() const override { static std::vector<IBaseUrl*> v; return v; }
-	ISegmentBase* GetSegmentBase() const override { return nullptr; }
-	ISegmentList* GetSegmentList() const override { return nullptr; }
-	ISegmentTemplate* GetSegmentTemplate() const override { return nullptr; }
-	const std::vector<ISubset*>& GetSubsets() const override { static std::vector<ISubset*> v; return v; }
-	const std::vector<IEventStream*>& GetEventStreams() const override { static std::vector<IEventStream*> v; return v; }
-	const std::string& GetXlinkHref() const override { static std::string s; return s; }
-	const std::vector<dash::xml::INode*> GetAdditionalSubNodes() const override { return {}; }
-	const std::string& GetXlinkActuate() const override { static std::string s; return s; }
-	const std::map<std::string, std::string, std::less<std::string>,
-		std::allocator<std::pair<const std::string, std::string>>>
-		GetRawAttributes() const override
-	{
-		return {};
-	}
-
-private:
-	std::string mId{"dummyPeriodId"};
-	std::string mStart{"0.0"};
-	std::string mDuration{"0.0"};
-};
-} // anonymous namespace
-
-/**
  * @brief Verify that when CheckEos() returns true with the pipeline paused
  *        due to underflow (mSinkPaused=true, GetBufUnderFlowStatus()=true),
  *        SetLocalTSBInjection(false) and UpdateLocalAAMPTsbInjection() are
@@ -824,8 +784,6 @@ private:
  */
 TEST_F(FragmentDownloadTests, OnFragmentDownloadSuccess_CheckEos_PausedDueToUnderflow)
 {
-	DummyPeriod dummyPeriod;
-
 	// --- Prepare scenario conditions ---
 	mPrivateInstanceAAMP->rate = AAMP_NORMAL_PLAY_RATE;
 	mPrivateInstanceAAMP->mSinkPaused.store(true);
@@ -874,10 +832,6 @@ TEST_F(FragmentDownloadTests, OnFragmentDownloadSuccess_CheckEos_PausedDueToUnde
 		.WillRepeatedly(Return(mTsbReader));
 	EXPECT_CALL(*g_mockTSBReader, IsEos())
 		.WillRepeatedly(Return(true));
-
-	// EnqueueWrite calls context->GetPeriod()->GetId().
-	EXPECT_CALL(*g_mockStreamAbstractionAAMP_MPD, GetPeriod())
-		.WillOnce(Return(&dummyPeriod));
 
 	// LLDash chunk mode off: the LLD CacheTsbFragment branch inside CheckEos is
 	// skipped; the SLD re-cache path below runs via CacheStagingFragmentForInjection.
@@ -993,7 +947,7 @@ extern std::function<void()> g_notifyVideoFragmentSideEffect;
  * The g_notifyVideoFragmentSideEffect hook simulates steps 2+3 atomically
  * within the notify call so the discard check sees the post-race state.
  *
- * Using an empty cachedFragment avoids the EnqueueWrite/GetPeriod path while
+ * Using an empty cachedFragment avoids the EnqueueWrite path while
  * still exercising the discard check with a non-null tsbSessionManager.
  */
 TEST_F(FragmentDownloadTests, OnFragmentDownloadSuccess_UnderflowRecoveryRace_FragmentInjected)
@@ -1014,13 +968,10 @@ TEST_F(FragmentDownloadTests, OnFragmentDownloadSuccess_UnderflowRecoveryRace_Fr
 	// data to write.
 	// An empty fragment would short-circuit through the "Empty cachedFragment ignored"
 	// warning path, preventing GetFetchBuffer from ever being called.
-	// EnqueueWrite (fake no-op) evaluates context->GetPeriod()->GetId() as an
-	// argument, so GetPeriod() must be stubbed to return a valid period.
 	static constexpr uint8_t kTestData[] = {0xAA, 0xBB, 0xCC, 0xDD};
 	mMediaStreamContext->mStagingFragment.fragment.assign(
 		kTestData, kTestData + sizeof(kTestData));
 
-	DummyPeriod dummyPeriod;
 	// A CachedFragment for CacheStagingFragmentForInjection's GetFetchBuffer call.
 	auto chunkBuffer = std::make_shared<CachedFragment>();
 
@@ -1031,9 +982,6 @@ TEST_F(FragmentDownloadTests, OnFragmentDownloadSuccess_UnderflowRecoveryRace_Fr
 		.WillOnce(Return(mMockTSBSessionMgr.get())); // non-null → discard guard activates
 	EXPECT_CALL(*g_mockPrivateInstanceAAMP, GetLLDashChunkMode())
 		.WillRepeatedly(Return(false));
-	// EnqueueWrite evaluates context->GetPeriod()->GetId() as an argument.
-	EXPECT_CALL(*g_mockStreamAbstractionAAMP_MPD, GetPeriod())
-		.WillOnce(Return(&dummyPeriod));
 
 	// KEY assertion: GetFetchBuffer + UpdateTSAfterFetch are called iff
 	// the fragment is NOT discarded.  Without the !wasUnderFlowActive guard the
