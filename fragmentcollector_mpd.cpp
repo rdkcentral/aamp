@@ -152,6 +152,7 @@ StreamAbstractionAAMP_MPD::StreamAbstractionAAMP_MPD(class PrivateInstanceAAMP *
 	,mCommonKeyDuration(0), mEarlyAvailablePeriodIds(), thumbnailtrack(), indexedTileInfo()
 	,mMaxTracks(0)
 	,mStreamLock()
+	,mManifestUpdateMutex()
 	,mProfileCount(0)
 	,mIterPeriodIndex(0), mNumberOfPeriods(0)
 	,mSubtitleParser()
@@ -11495,6 +11496,7 @@ AAMPStatusType StreamAbstractionAAMP_MPD::UpdateMPD(bool init)
 				{
 					mCdaiObject->WaitForAdFulfilmentIdle();
 				}
+				std::lock_guard<std::mutex> manifestLock(mManifestUpdateMutex);
 				// Exclude ABR profile changes while updating the current period.
 				auto lock = LockAbrMediaStreamContext();
 				mManifestDnldRespPtr = std::move(tmpManifestDnldRespPtr);
@@ -12047,6 +12049,7 @@ void StreamAbstractionAAMP_MPD::GetStreamFormat(StreamOutputFormat &primaryOutpu
 			}
 		}
 	}
+	std::lock_guard<std::mutex> lock(mManifestUpdateMutex);
 	// primaryOutputFormat configures the video sink, so it follows the video slot
 	if(mMediaStreamContext[eMEDIATYPE_VIDEO] && mMediaStreamContext[eMEDIATYPE_VIDEO]->enabled )
 	{
