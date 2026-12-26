@@ -51,7 +51,7 @@ std::vector<AdvertInfo> mAdvertList;
  * Note: This is a test/CLI utility, so global state is acceptable for simplicity.
  * In production code, this would be encapsulated in a class with proper RAII.
  */
-std::shared_ptr<Mp4Demux> gMp4Demux = nullptr;
+std::shared_ptr<mp4demux::Mp4Demux> gMp4Demux = nullptr;
 
 void PlaybackCommand::getRange(const char* cmd, unsigned long& start, unsigned long& end, unsigned long& tail)
 {
@@ -1246,7 +1246,7 @@ void PlaybackCommand::parse( const char *path )
 						// This will be cleaned up in HandleCommandExit() or at program termination
 						if (!gMp4Demux)
 						{
-							gMp4Demux = std::make_shared<Mp4Demux>();
+							gMp4Demux = std::make_shared<mp4demux::Mp4Demux>();
 						}
 						gMp4Demux->Parse(std::move(segment));
 						auto samples = gMp4Demux->GetSamples();
@@ -1262,7 +1262,7 @@ void PlaybackCommand::parse( const char *path )
 								codecDataHex += hexByte;
 							}
 							AAMPCLI_PRINTF("Codec Info: Format=%d, Encrypted:%d, CodecDataSize:%zu, CodecData=%s\n",
-								codecInfo.mCodecFormat,
+								static_cast<int>(codecInfo.mCodecFormat),
 								codecInfo.mIsEncrypted ? 1 : 0,
 								codecInfo.mCodecData.size(),
 								codecDataHex.c_str()
@@ -1300,7 +1300,7 @@ void PlaybackCommand::parse( const char *path )
 									}
 
 									AAMPCLI_PRINTF("  DRM Info: Cipher:%d KID=%s, IV=0x%s, SubSamples=%" PRIu16 ", CryptByteBlock: %d, SkipBytes: %d\n",
-										sample.mDrmMetadata.mCipher,
+										static_cast<int>(sample.mDrmMetadata.mCipher),
 										keyIdHex.c_str(),
 										ivHex.c_str(),
 										sample.mDrmMetadata.mNumSubSamples,

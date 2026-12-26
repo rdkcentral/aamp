@@ -242,11 +242,13 @@ class PrivAampPrivTests : public ::testing::Test
 		g_mockAampJsonObject = std::make_shared<NiceMock<MockAampJsonObject>>();
 		g_mockTSBSessionManager = std::make_shared<NiceMock<MockTSBSessionManager>>(testp_aamp);
 		g_mockTSBStore = std::make_shared<NiceMock<MockTSBStore>>();
+		g_mockAampCurlStore = std::make_shared<NiceMock<MockAampCurlStore>>();
 		g_mockAampLatencyMonitor = std::make_shared<NiceMock<MockAampLatencyMonitor>>();
 	}
 
 	void TearDown() override
 	{
+		g_mockAampCurlStore.reset();
 		g_mockTSBStore.reset();
 
 		g_mockTSBSessionManager.reset();
@@ -693,6 +695,14 @@ TEST_F(PrivAampPrivTests, SetPreferredLanguagesPlayingLiveAampTsbTest)
 	/* TSB Session Manager should be recreated and the TSB store flushed. */
 	EXPECT_CALL(*g_mockTSBSessionManager, Init()).Times(1);
 	EXPECT_CALL(*g_mockTSBStore, Flush()).Times(1);
+	{
+		::testing::InSequence sequence;
+		EXPECT_CALL(*g_mockAampCurlStore,
+			CurlTerm(testp_aamp, eCURLINSTANCE_VIDEO,
+				DEFAULT_CURL_INSTANCE_COUNT, _, _)).Times(1);
+		EXPECT_CALL(*g_mockStreamAbstractionAAMP, Init(eTUNETYPE_SEEKTOLIVE))
+			.WillOnce(Return(eAAMPSTATUS_OK));
+	}
 
 	testp_aamp->SetPreferredLanguages("lang1", NULL, NULL, NULL, NULL);
 
@@ -749,6 +759,14 @@ TEST_F(PrivAampPrivTests, SetPreferredLanguagesPlayingFromAampTsbTest)
 	/* TSB Session Manager should be recreated and the TSB store flushed. */
 	EXPECT_CALL(*g_mockTSBSessionManager, Init()).Times(1);
 	EXPECT_CALL(*g_mockTSBStore, Flush()).Times(1);
+	{
+		::testing::InSequence sequence;
+		EXPECT_CALL(*g_mockAampCurlStore,
+			CurlTerm(testp_aamp, eCURLINSTANCE_VIDEO,
+				DEFAULT_CURL_INSTANCE_COUNT, _, _)).Times(1);
+		EXPECT_CALL(*g_mockStreamAbstractionAAMP, Init(eTUNETYPE_SEEKTOLIVE))
+			.WillOnce(Return(eAAMPSTATUS_OK));
+	}
 
 	testp_aamp->SetPreferredLanguages("lang1", NULL, NULL, NULL, NULL);
 
@@ -756,6 +774,50 @@ TEST_F(PrivAampPrivTests, SetPreferredLanguagesPlayingFromAampTsbTest)
 	EXPECT_STREQ(testp_aamp->preferredLanguagesString.c_str(), "lang1");
 	EXPECT_EQ(testp_aamp->preferredLanguagesList.size(), 1);
 	EXPECT_STREQ(testp_aamp->preferredLanguagesList.at(0).c_str(), "lang1");
+}
+
+TEST_F(PrivAampPrivTests, SetPreferredTextLanguagesLocalTsbReleasesCurlBeforeRetune)
+{
+	std::vector<TextTrackInfo> tracks;
+	tracks.emplace_back("0", "en", false, "subtitle", "English", "", "", 0);
+	tracks.emplace_back("1", "fr", false, "subtitle", "French", "", "", 0);
+	testp_aamp->SetLocalAAMPTsb(true);
+	testp_aamp->SetLocalAAMPTsbInjection(true);
+	testp_aamp->SetLocalAAMPTsbFromConfig(true);
+	testp_aamp->SetTsbSessionManager();
+	testp_aamp->SetTsbStore();
+	testp_aamp->mpStreamAbstractionAAMP = g_mockStreamAbstractionAAMP.get();
+	testp_aamp->SetContentType("LINEAR_TV");
+	testp_aamp->mMediaFormat = eMEDIAFORMAT_DASH;
+	testp_aamp->SetState(eSTATE_PLAYING, true);
+
+	EXPECT_CALL(*g_mockAampJsonObject, isString(_))
+		.WillRepeatedly(Return(false));
+	EXPECT_CALL(*g_mockAampJsonObject, isString("languages"))
+		.WillOnce(Return(true));
+	EXPECT_CALL(*g_mockAampJsonObject, get("languages", An<std::string&>()))
+		.WillOnce(DoAll(SetArgReferee<1>("fr"), Return(true)));
+	EXPECT_CALL(*g_mockAampConfig, IsConfigSet(_)).WillRepeatedly(Return(false));
+	EXPECT_CALL(*g_mockAampConfig, IsConfigSet(eAAMPConfig_EnablePTSReStamp))
+		.WillRepeatedly(Return(true));
+	EXPECT_CALL(*g_mockAampStreamSinkManager, GetStreamSink(_))
+		.WillRepeatedly(Return(g_mockAampGstPlayer.get()));
+	EXPECT_CALL(*g_mockStreamAbstractionAAMP, GetAvailableTextTracks(_))
+		.WillRepeatedly(ReturnRef(tracks));
+	EXPECT_CALL(*g_mockTSBSessionManager, Init()).Times(1);
+	EXPECT_CALL(*g_mockTSBStore, Flush()).Times(1);
+	{
+		::testing::InSequence sequence;
+		EXPECT_CALL(*g_mockAampCurlStore,
+			CurlTerm(testp_aamp, eCURLINSTANCE_VIDEO,
+				DEFAULT_CURL_INSTANCE_COUNT, _, _)).Times(1);
+		EXPECT_CALL(*g_mockStreamAbstractionAAMP, Init(eTUNETYPE_SEEKTOLIVE))
+			.WillOnce(Return(eAAMPSTATUS_OK));
+	}
+
+	testp_aamp->SetPreferredTextLanguages("{\"languages\":\"fr\"}");
+
+	EXPECT_EQ(testp_aamp->preferredTextLanguagesString, "fr");
 }
 
 TEST_F(PrivAampTests,IsAudioLanguageSupportedTest_12)
@@ -1081,6 +1143,48 @@ TEST_F(PrivAampPrivTests, MonitorProgressDefersTuneMetricsUntilProgressEvent)
 	testp_aamp->MonitorProgress(true, false);
 
 	EXPECT_FALSE(testp_aamp->GetTuneMetricDataPending());
+}
+
+/**
+ * Verify progress keeps being reported while paused even though trickStartUTCMS is invalid.
+ *
+ * Pausing from a trick mode clears trickStartUTCMS and nothing re-arms it while paused,
+ * so the paused pipeline must not depend on it to report its frozen position.
+ */
+TEST_F(PrivAampPrivTests, MonitorProgressReportsWhilePausedWithoutTrickStartTime)
+{
+	testp_aamp->mDownloadsEnabled = true;
+	testp_aamp->SetState(eSTATE_PAUSED, true);
+	testp_aamp->mSinkPaused = true;
+	testp_aamp->rate = 0;
+	testp_aamp->trickStartUTCMS = -1;
+
+	EXPECT_CALL(*g_mockAampConfig, IsConfigSet(_)).WillRepeatedly(Return(false));
+	EXPECT_CALL(*g_mockAampEventManager,
+		SendEvent(AnEventOfType(AAMP_EVENT_PROGRESS), _)).Times(1);
+
+	testp_aamp->MonitorProgress(true, false);
+	EXPECT_TRUE(testing::Mock::VerifyAndClearExpectations(g_mockAampEventManager.get()));
+}
+
+/**
+ * Verify progress is still suppressed while playing before trickStartUTCMS is set,
+ * i.e. the paused exception does not open the gate for a running pipeline.
+ */
+TEST_F(PrivAampPrivTests, MonitorProgressSuppressedWhenPlayingWithoutTrickStartTime)
+{
+	testp_aamp->mDownloadsEnabled = true;
+	testp_aamp->SetState(eSTATE_PLAYING, true);
+	testp_aamp->mSinkPaused = false;
+	testp_aamp->SetFirstProgress(true);
+	testp_aamp->trickStartUTCMS = -1;
+
+	EXPECT_CALL(*g_mockAampConfig, IsConfigSet(_)).WillRepeatedly(Return(false));
+	EXPECT_CALL(*g_mockAampEventManager,
+		SendEvent(AnEventOfType(AAMP_EVENT_PROGRESS), _)).Times(0);
+
+	testp_aamp->MonitorProgress(true, false);
+	EXPECT_TRUE(testing::Mock::VerifyAndClearExpectations(g_mockAampEventManager.get()));
 }
 
 /**

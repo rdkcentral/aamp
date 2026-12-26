@@ -54,9 +54,9 @@ PrivateCDAIObjectMPD::~PrivateCDAIObjectMPD()
 {
 }
 
-MPD* PrivateCDAIObjectMPD::GetAdMPD(std::string &url, bool &finalManifest, int &http_error, double &downloadTime, AAMPCDAIError &errorCode, bool tryFog)
+std::shared_ptr<MPD> PrivateCDAIObjectMPD::GetAdMPD(std::string &url, bool &finalManifest, int &http_error, double &downloadTime, AAMPCDAIError &errorCode, bool tryFog)
 {
-	return NULL;
+	return nullptr;
 }
 
 void PrivateCDAIObjectMPD::PlaceAds(AampMPDParseHelperPtr adMPDParseHelper)
@@ -250,4 +250,9 @@ void PrivateCDAIObjectMPD::CheckVodStitchedAdEvents(double positionMs)
 
 void PrivateCDAIObjectMPD::ResetVodAdEventTracker()
 {
+}
+
+bool PrivateCDAIObjectMPD::IsVodStitchedAdPosition(const AampTime &position)
+{
+	return false;
 }

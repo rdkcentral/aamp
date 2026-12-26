@@ -244,7 +244,7 @@ StreamAbstractionAAMP_MPD::StreamAbstractionAAMP_MPD(class PrivateInstanceAAMP *
 		AAMPLOG_INFO("{ %s, %d }", pair.first.c_str(), pair.second);
 	}
 
-	trickplayMode = (mPlayRate != AAMP_NORMAL_PLAY_RATE);
+	trickplayMode = (aamp->rate != AAMP_NORMAL_PLAY_RATE);
 }
 
 /**
@@ -7716,7 +7716,6 @@ void StreamAbstractionAAMP_MPD::StreamSelection( bool newTune, bool forceSpeedsC
 							pMediaStreamContext->profileChanged = true;
 							pMediaStreamContext->adaptationSetIdx = iAdaptationSet;
 							mActiveTracks.Store({eMEDIATYPE_VIDEO});
-							isIframeAdaptationAvailable = true;
 							if(!mMPDParseHelper->GetContentProtection(adaptationSet).empty())
 							{
 								encryptedIframeTrackPresent = true;
@@ -9198,7 +9197,6 @@ void StreamAbstractionAAMP_MPD::UpdateCulledAndDurationFromPeriodInfo(std::vecto
 			}
 		}
 		double firstPeriodStart = mMPDParseHelper->GetPeriodStartTime(firstPeriodIdx,mLastPlaylistDownloadTimeMs);
-		double availStartTime = mMPDParseHelper->GetAvailabilityStartTime();
 		double lastPeriodStart = 0;
 		if (firstPeriodIdx == lastPeriodIdx)
 		{
@@ -9853,6 +9851,8 @@ void StreamAbstractionAAMP_MPD::AdvanceTrack(int trackIdx, bool trickPlay, doubl
 		{
 			if (trickPlay && pMediaStreamContext->mDownloadedFragment.capacity() == 0 && !pMediaStreamContext->freshManifest)
 			{
+				// Single snapshot: aamp->rate can change concurrently during a rate switch
+				const float rate = aamp->rate;
 				double skipTime = 0;
 				skipTime = delta;
 				// When player started in trickplay rate during player switching, make sure that we are showing at least one frame (mainly to avoid cases where trickplay rate is so high that an ad could get skipped completely)
@@ -9863,9 +9863,9 @@ void StreamAbstractionAAMP_MPD::AdvanceTrack(int trackIdx, bool trickPlay, doubl
 					skipTime = 0;
 					aamp->playerStartedWithTrickPlay = false;
 				}
-				else if ((mPlayRate > AAMP_RATE_PAUSE && skipTime <= 0) || (mPlayRate < AAMP_RATE_PAUSE && skipTime >= 0))
+				else if ((rate > AAMP_RATE_PAUSE && skipTime <= 0) || (rate < AAMP_RATE_PAUSE && skipTime >= 0))
 				{
-					skipTime = mPlayRate / vodTrickplayFPS;
+					skipTime = rate / vodTrickplayFPS;
 				}
 				double currFragTime = pMediaStreamContext->fragmentTime;
 				skipTime = SkipFragments(pMediaStreamContext, skipTime);
@@ -13179,6 +13179,7 @@ bool StreamAbstractionAAMP_MPD::onAdEvent(AdEvent evt, double &adOffset)
 	AAMPEventType placementEvt2Send = AAMP_MAX_NUM_EVENTS; //None
 	std::string adId2Send("");
 	uint32_t adPos2Send = 0;
+	uint32_t adBreakDurationMs = 0; // Total duration of the ads in the break, set when the reservation ends
 	bool sendImmediate = false;
 	std::string reservationEndReason("");
 	switch(mCdaiObject->mAdState)
@@ -13504,6 +13505,12 @@ bool StreamAbstractionAAMP_MPD::onAdEvent(AdEvent evt, double &adOffset)
 						mCdaiObject->MarkVodAdBreakCompleted(mCdaiObject->mCurPlayingBreakId);
 					}
 					reservationEvt2Send = AAMP_EVENT_AD_RESERVATION_END;
+					// Up to the last ad that played, as for the placement end. Ads after it were skipped
+					// (e.g. invalidated by a cancelled break) but keep their durations.
+					for (int i = 0; i <= prevAdIdx; i++)
+					{
+						adBreakDurationMs += mCdaiObject->mCurAds->at(i).duration;
+					}
 					reservationEndReason = GetAdReservationEndReason(curAdFailed, curAdCancelled);
 					sendImmediate = curAdFailed;    //Current Ad failed. Hence may not get discontinuity from gstreamer.
 					// For a post-roll on a static manifest (cold CDVR/iVOD), mark playback done
@@ -13530,7 +13537,7 @@ bool StreamAbstractionAAMP_MPD::onAdEvent(AdEvent evt, double &adOffset)
 		if(AdState::IN_ADBREAK_AD_PLAYING == mCdaiObject->mAdState)
 		{
 			AdNode &adNode = mCdaiObject->mCurAds->at(mCdaiObject->mCurAdIdx);
-			if(NULL == adNode.mpd)
+			if(!adNode.mpd)
 			{
 				//Need to ensure that mpd is available, if not available, download it (mostly from FOG)
 				bool finalManifest = false;
@@ -13541,7 +13548,7 @@ bool StreamAbstractionAAMP_MPD::onAdEvent(AdEvent evt, double &adOffset)
 				{
 					AAMPLOG_WARN("[CDAI]: Ad playback failed. Not able to download Ad manifest. Aborted by callback.");
 				}
-				if(NULL == adNode.mpd)
+				if(!adNode.mpd)
 				{
 					AAMPLOG_WARN("[CDAI]: Ad playback failed. Not able to download Ad manifest from FOG.");
 					mCdaiObject->mAdState = AdState::IN_ADBREAK_AD_NOT_PLAYING;
@@ -13608,7 +13615,17 @@ bool StreamAbstractionAAMP_MPD::onAdEvent(AdEvent evt, double &adOffset)
 					resPosMS = ParseISO8601Duration(startStr.c_str() );
 				}
 				resPosMS += (uint64_t)(mBasePeriodOffset * 1000);
-				absReservationEventPosition += mBasePeriodOffset;
+				if (AAMP_EVENT_AD_RESERVATION_END == reservationEvt2Send)
+				{
+					// mBasePeriodOffset is reset to 0 when the source period changes, which can happen as the
+					// ad finishes (e.g. source period culled from the MPD). Derive the end from the ad
+					// durations, as is done for the placement events, so the end is always after the start.
+					absReservationEventPosition += adBreakDurationMs / 1000.0;
+				}
+				else
+				{
+					absReservationEventPosition += mBasePeriodOffset;
+				}
 			}
 
 			if(AAMP_EVENT_AD_RESERVATION_START == reservationEvt2Send)

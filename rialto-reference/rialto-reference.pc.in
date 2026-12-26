@@ -1,0 +1,10 @@
+prefix=@CMAKE_INSTALL_PREFIX@
+libdir=${prefix}/@CMAKE_INSTALL_LIBDIR@
+includedir=${prefix}/@CMAKE_INSTALL_INCLUDEDIR@
+
+Name: rialto-reference
+Description: GStreamer reference implementation of the Rialto IMediaPipeline API (needs the Rialto public headers)
+Version: @PROJECT_VERSION@
+Requires: gstreamer-1.0 >= 1.18 gstreamer-base-1.0 gstreamer-app-1.0
+Libs: -L${libdir} -lrialto-reference
+Cflags: -I${includedir} -I@RIALTO_REFERENCE_PC_RIALTO_INCLUDEDIR@

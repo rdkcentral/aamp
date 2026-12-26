@@ -461,6 +461,7 @@ protected:
 			gpGlobalConfig = new AampConfig();
 		}
 		mPrivateInstanceAAMP = new PrivateInstanceAAMP(gpGlobalConfig);
+		mPrivateInstanceAAMP->rate = AAMP_NORMAL_PLAY_RATE;
 		_instanceStreamAbstractionAAMP_MPD = new StreamAbstractionAAMP_MPD(mPrivateInstanceAAMP, 0, AAMP_NORMAL_PLAY_RATE);
 		g_mockAampConfig = std::make_shared<NiceMock<MockAampConfig>>();
 	}
@@ -925,6 +926,7 @@ protected:
 	{
 		// Set up your objects before each test case
 		mPrivateInstanceAAMP = new PrivateInstanceAAMP();
+		mPrivateInstanceAAMP->rate = AAMP_NORMAL_PLAY_RATE;
 		g_mockPrivateInstanceAAMP = std::make_shared<NiceMock<MockPrivateInstanceAAMP>>();
 		g_mockAampConfig = std::make_shared<NiceMock<MockAampConfig>>();
 		mStreamAbstractionAAMP_MPD = new TestableStreamAbstractionAAMP_MPD(mPrivateInstanceAAMP, 0.0, 1.0);
@@ -5618,6 +5620,43 @@ TEST_F(StreamAbstractionAAMP_MPDTest, MPDUpdateCallbackExec_RefreshFailsNotBuffe
 		.Times(0);
 
 	mStreamAbstractionAAMP_MPD->CallMPDUpdateCallbackExec();
+}
+
+/**
+ * @brief An abort during Stop must not be escalated as a manifest refresh failure.
+ *
+ * Stop disables downloads before requesting cancellation, so the callback should
+ * unblock the fetcher without reporting a download error or rechecking buffering.
+ */
+TEST_F(StreamAbstractionAAMP_MPDTest,
+	MPDUpdateCallbackExec_AbortedByCallbackDuringStop_DoesNotReportFailure)
+{
+	auto *testable =
+		static_cast<TestableStreamAbstractionAAMP_MPD *>(mStreamAbstractionAAMP_MPD);
+	testable->SetupMediaStreamContexts(1);
+	MediaTrack *primaryTrack =
+		mStreamAbstractionAAMP_MPD->GetMediaTrack(eTRACK_VIDEO);
+	ASSERT_NE(primaryTrack, nullptr);
+	const uint32_t manifestUpdateCounter =
+		primaryTrack->GetManifestUpdateCounter();
+
+	ManifestDownloadResponsePtr abortedResponse = MakeSharedManifestDownloadResponsePtr();
+	abortedResponse->mMPDStatus = AAMPStatusType::eAAMPSTATUS_MANIFEST_DOWNLOAD_ERROR;
+	abortedResponse->mMPDDownloadResponse->iHttpRetValue = CURLE_ABORTED_BY_CALLBACK;
+
+	EXPECT_CALL(*g_mockAampMPDDownloader, GetManifest(_, _, _))
+		.WillOnce(Return(abortedResponse));
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, DownloadsAreEnabled())
+		.WillOnce(Return(false));
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, SendDownloadErrorEvent(_, _))
+		.Times(0);
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, HandleManifestRefreshFailureOnBuffering())
+		.Times(0);
+
+	mPrivateInstanceAAMP->SetBufUnderFlowStatus(true);
+	mStreamAbstractionAAMP_MPD->CallMPDUpdateCallbackExec();
+	EXPECT_EQ(manifestUpdateCounter + 1,
+			  primaryTrack->GetManifestUpdateCounter());
 }
 
 /**

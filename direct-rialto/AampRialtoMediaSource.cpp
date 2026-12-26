@@ -36,14 +36,14 @@
 namespace {
 
 /// Map AAMP cipher type to the Rialto CipherMode enum.
-firebolt::rialto::CipherMode cipherTypeToRialto(CipherType cipher)
+firebolt::rialto::CipherMode cipherTypeToRialto(mp4demux::Cipher cipher)
 {
 	switch (cipher)
 	{
-		case CIPHER_TYPE_CENC: return firebolt::rialto::CipherMode::CENC;
-		case CIPHER_TYPE_CBCS: return firebolt::rialto::CipherMode::CBCS;
-		case CIPHER_TYPE_CBC1: return firebolt::rialto::CipherMode::CBC1;
-		case CIPHER_TYPE_CENS: return firebolt::rialto::CipherMode::CENS;
+		case mp4demux::Cipher::Cenc: return firebolt::rialto::CipherMode::CENC;
+		case mp4demux::Cipher::Cbcs: return firebolt::rialto::CipherMode::CBCS;
+		case mp4demux::Cipher::Cbc1: return firebolt::rialto::CipherMode::CBC1;
+		case mp4demux::Cipher::Cens: return firebolt::rialto::CipherMode::CENS;
 		default:               return firebolt::rialto::CipherMode::UNKNOWN;
 	}
 }
@@ -724,7 +724,7 @@ void AampRialtoMediaSource::annotateEncryption(
 		segment.setInitVector(sample.mDrmMetadata.mIV);
 		segment.setCipherMode(
 			cipherTypeToRialto(sample.mDrmMetadata.mCipher));
-		if (sample.mDrmMetadata.mCipher == CIPHER_TYPE_CBCS)
+		if (sample.mDrmMetadata.mCipher == mp4demux::Cipher::Cbcs)
 		{
 			segment.setEncryptionPattern(
 				sample.mDrmMetadata.mCryptByteBlock,
@@ -1088,7 +1088,7 @@ std::optional<MediaCodecInfo> AampRialtoMediaSource::processInitFragment(
 {
 	if (!m_demuxer)
 	{
-		m_demuxer = std::make_unique<Mp4Demux>();
+		m_demuxer = std::make_unique<mp4demux::Mp4Demux>();
 	}
 	if (!m_demuxer->Parse(std::move(buffer)))
 	{
@@ -1098,7 +1098,7 @@ std::optional<MediaCodecInfo> AampRialtoMediaSource::processInitFragment(
 			static_cast<int>(m_demuxer->GetLastError()));
 		return std::nullopt;
 	}
-	return m_demuxer->GetCodecInfo();
+	return ToMediaCodecInfo(m_demuxer->GetCodecInfo());
 }
 
 // ---------------------------------------------------------------------------

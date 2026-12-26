@@ -36,6 +36,11 @@ void CurlStore::CurlInit(PrivateInstanceAAMP *pAamp, AampCurlInstance startIdx, 
 
 void CurlStore::CurlTerm(PrivateInstanceAAMP *pAamp, AampCurlInstance startIdx, unsigned int instanceCount, bool isCloseFd,const std::string &RemoteHost )
 {
+	if (g_mockAampCurlStore != nullptr)
+	{
+		g_mockAampCurlStore->CurlTerm(pAamp, startIdx, instanceCount,
+			isCloseFd, RemoteHost);
+	}
 }
 
 CurlStore& CurlStore::GetCurlStoreInstance ( PrivateInstanceAAMP *pAamp )
