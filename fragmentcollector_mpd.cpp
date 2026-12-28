@@ -905,10 +905,26 @@ bool StreamAbstractionAAMP_MPD::PushNextFragment( class MediaStreamContext *pMed
 				AAMPLOG_INFO("Type[%d] timelineCnt=%zu timeLineIndex:%d FDTime=%f L=%" PRIu64 " [fragmentTime = %f,  mLiveEndPosition=%f]",
 					pMediaStreamContext->type, timelines.size(), pMediaStreamContext->timeLineIndex, pMediaStreamContext->fragmentDescriptor.Time, pMediaStreamContext->lastSegmentTime, pMediaStreamContext->fragmentTime, mLiveEndPosition);
 #endif
+				// On rewind an ad ends at its own start, which is before the period start when the
+				// ad break started in an earlier period (split period). The rewind can also cross back
+				// into the period of the ad break while the ad period, and so mPeriodStartTime, stays
+				// the same; use the break start when known.
+				auto adStartTime = [this]() {
+					double adStart = GetCurrentAdStartTimeSeconds();
+					if (adStart < 0 && mCdaiObject->mCurAdIdx == 0)
+					{
+						auto it = mCdaiObject->mAdBreaks.find(mCdaiObject->mCurPlayingBreakId);
+						if (it != mCdaiObject->mAdBreaks.end() && it->second.mAbsoluteAdBreakStartTime != 0.0)
+						{
+							adStart = it->second.mAbsoluteAdBreakStartTime.inSeconds();
+						}
+					}
+					return (adStart >= 0) ? adStart : mPeriodStartTime;
+				};
 				if ((pMediaStreamContext->timeLineIndex >= timelines.size()) || (pMediaStreamContext->timeLineIndex < 0)
 						||(AdState::IN_ADBREAK_AD_PLAYING == mCdaiObject->mAdState &&
 							((mPlayRate > AAMP_NORMAL_PLAY_RATE && pMediaStreamContext->fragmentTime >= aamp->mAbsoluteEndPosition)
-							 ||(mPlayRate < AAMP_RATE_PAUSE && pMediaStreamContext->fragmentTime <= mPeriodStartTime))))
+							 ||(mPlayRate < AAMP_RATE_PAUSE && pMediaStreamContext->fragmentTime <= adStartTime()))))
 				{
 					AAMPLOG_INFO("Type[%d] EOS. timeLineIndex[%d] size [%zu]",pMediaStreamContext->type, pMediaStreamContext->timeLineIndex, timelines.size());
 					pMediaStreamContext->eos = true;
@@ -10653,9 +10669,18 @@ double StreamAbstractionAAMP_MPD::GetCurrentAdStartTimeSeconds() const
 {
 	if (!mCdaiObject ||
 		mCdaiObject->mAdState != AdState::IN_ADBREAK_AD_PLAYING ||
-		mCdaiObject->mCurAdIdx <= 0 ||
+		mCdaiObject->mCurAdIdx < 0 ||
+		!mCdaiObject->mCurAds ||
 		mCdaiObject->mCurAdIdx >= static_cast<int>(mCdaiObject->mCurAds->size()) ||
 		mCdaiObject->mCurPlayingBreakId.empty())
+	{
+		return -1.0;
+	}
+	// The first ad starts at the start of the current period, unless the ad break started in an
+	// earlier period and the current (split) period carries the rest of it, as after a seek into
+	// the split part.
+	const bool adBreakStartedInEarlierPeriod = (mCdaiObject->mCurPlayingBreakId != mBasePeriodId);
+	if (mCdaiObject->mCurAdIdx == 0 && !adBreakStartedInEarlierPeriod)
 	{
 		return -1.0;
 	}
@@ -10668,6 +10693,11 @@ double StreamAbstractionAAMP_MPD::GetCurrentAdStartTimeSeconds() const
 	}
 
 	double absoluteAdBreakStartTime = it->second.mAbsoluteAdBreakStartTime.inSeconds();
+	if (mCdaiObject->mCurAdIdx == 0 && it->second.mAbsoluteAdBreakStartTime == 0.0)
+	{
+		// Start of the ad break not known yet
+		return -1.0;
+	}
 
 	double cumulativeAdDurationMs = 0;
 	for (int adIdx = 0; adIdx < mCdaiObject->mCurAdIdx; adIdx++)
@@ -13634,7 +13664,19 @@ bool StreamAbstractionAAMP_MPD::onAdEvent(AdEvent evt, double &adOffset)
 				{
 					if (abObj->mAbsoluteAdBreakStartTime == 0.0)
 					{
-						abObj->mAbsoluteAdBreakStartTime = mMPDParseHelper->GetPeriodStartTime(mCurrentPeriodIdx, mLastPlaylistDownloadTimeMs);
+						// The ad break starts in the period it is keyed by, which is an earlier one when
+						// playback lands in the split part of the break
+						int adBreakPeriodIdx = mCurrentPeriodIdx;
+						const auto &periods = mpd->GetPeriods();
+						for (int iPeriod = mCurrentPeriodIdx; iPeriod >= 0; iPeriod--)
+						{
+							if (periods.at(iPeriod)->GetId() == adbreakId2Send)
+							{
+								adBreakPeriodIdx = iPeriod;
+								break;
+							}
+						}
+						abObj->mAbsoluteAdBreakStartTime = mMPDParseHelper->GetPeriodStartTime(adBreakPeriodIdx, mLastPlaylistDownloadTimeMs);
 						AAMPLOG_WARN("[CDAI] Updating AdBreak[%s] absolute start time to %lf", adbreakId2Send.c_str(), abObj->mAbsoluteAdBreakStartTime.inSeconds());
 					}
 					absReservationEventPosition = abObj->mAbsoluteAdBreakStartTime;
