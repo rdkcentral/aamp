@@ -2730,7 +2730,9 @@ void PrivateInstanceAAMP::MonitorProgress(bool sync, bool beginningOfStream)
 			}
 		}
 
-		if (trickStartUTCMS >= 0 && (bProcessEvent || mFirstProgress))
+		// trickStartUTCMS is cleared when pausing from trick mode and never re-armed while paused,
+		// so a paused pipeline must keep reporting its (frozen) position regardless of it.
+		if ((trickStartUTCMS >= 0 || mSinkPaused.load()) && (bProcessEvent || mFirstProgress))
 		{
 			ProgressEventPtr evt = std::make_shared<ProgressEvent>(duration, reportFormattedCurrPos, start, end, speed, videoPTS, videoBufferedDuration, audioBufferedDuration, seiTimecode.c_str(), latency, targetLatencyMs, bps, networkBandwidth, currentRate, GetSessionId());
 
