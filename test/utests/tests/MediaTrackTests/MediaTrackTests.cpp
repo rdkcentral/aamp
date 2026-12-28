@@ -99,7 +99,7 @@ public:
 	// Provide overrides for pure virtuals - this is just to keep the compiler happy
 	void ProcessPlaylist(std::vector<uint8_t>&, int) override {};
 	std::string& GetPlaylistUrl() override { return mFakeStr; };
-	std::string& GetEffectivePlaylistUrl() override { return mFakeStr; };
+	std::string GetEffectivePlaylistUrl() override { return mFakeStr; };
 	void SetEffectivePlaylistUrl(std::string) override {};
 	long long GetLastPlaylistDownloadTime() override { return 0; };
 	long GetMinUpdateDuration() override { return 0; };
@@ -1429,7 +1429,7 @@ TEST_F(MediaTrackTests, MPDCallback_Teardown_RaceConditionTest)
 
 
 
-	// notifierMtx mirrors mMPDNotifierMtx held by downloadNotifierThread.
+	// notifierMtx mirrors mMPDNotifierCbMtx held by downloadNotifierThread.
 	std::mutex notifierMtx;
 	std::atomic<bool> registered{true};
 	std::atomic<int> callbackCount{0};
@@ -1453,7 +1453,7 @@ TEST_F(MediaTrackTests, MPDCallback_Teardown_RaceConditionTest)
 		std::this_thread::sleep_for(std::chrono::microseconds(100));
 	}
 
-	// FIX 1: UnRegisterCallback() - acquires notifierMtx (= mMPDNotifierMtx).
+	// FIX 1: UnRegisterCallback() - acquires notifierMtx (= mMPDNotifierCbMtx).
 	// Guarantees any in-flight callback completes before proceeding.
 	{
 		std::lock_guard<std::mutex> lock(notifierMtx);

@@ -258,6 +258,12 @@ public:
 	void Release();
 
 	/**
+	*	@fn RequestStop
+	*	@brief Signal stop, cancel active work, and preserve the last manifest without waiting.
+	*/
+	void RequestStop();
+
+	/**
 	*	@fn Start
 	*	@brief Function to start the download based on the Initialization set
 	*/
@@ -327,7 +333,7 @@ public:
 	 * @fn IsDownloaderDisabled
 	 * @brief Return the Downloader disabled status
 	 */
-	bool IsDownloaderDisabled() {return mReleaseCalled;}
+	bool IsDownloaderDisabled() {return mReleaseCalled || mStopRequested;}
 	/**
 	 * @fn GetLastDownloadMPDSize
 	 * @brief Function to last downloaded manifest data
@@ -450,8 +456,8 @@ private:
 private:
 
 	std::queue<ManifestDownloadResponsePtr> mMPDBufferQ;
-	uint32_t mMPDBufferSize; // maximum size of buffer
-	std::mutex mMPDBufferMutex; // mutex to protect buffer
+	uint32_t mMPDBufferSize;
+	std::mutex mMPDBufferMutex;
 
 	std::recursive_mutex mMPDDnldMutex;
 	// Download network configuration
@@ -475,16 +481,21 @@ private:
 	std::mutex mRefreshMtx;
 	std::condition_variable mRefreshCondVar;
 
-	std::condition_variable mMPDDnldDataCondVar; // waits on mMPDBufferMutex
+	std::condition_variable mMPDDnldDataCondVar;
 
-	std::mutex mMPDNotifierMtx;
+	std::mutex mMPDNotifierCbMtx;
+	std::mutex mMPDNotifierWaitMtx;
 	std::condition_variable mMPDNotifierCondVar;
 
+	std::mutex mReleaseMtx; // Worker threads must not acquire this mutex.
+	bool mReleaseCompleted{false};
 	std::atomic<bool> mReleaseCalled;
+	std::atomic<bool> mStopRequested{false};
 	bool mCheckedLLDData;
 	std::string mAppName;
 	ManifestUpdateCallbackFunc mManifestUpdateCb;
 	void *mManifestUpdateCbArg;
+	std::atomic<bool> mManifestUpdateCbRegistered{false};
 
 	unsigned int mManifestRefreshCount; 	/**< counter which keeps the count of manifest/Playlist success refresh */
 

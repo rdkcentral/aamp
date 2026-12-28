@@ -1146,6 +1146,48 @@ TEST_F(PrivAampPrivTests, MonitorProgressDefersTuneMetricsUntilProgressEvent)
 }
 
 /**
+ * Verify progress keeps being reported while paused even though trickStartUTCMS is invalid.
+ *
+ * Pausing from a trick mode clears trickStartUTCMS and nothing re-arms it while paused,
+ * so the paused pipeline must not depend on it to report its frozen position.
+ */
+TEST_F(PrivAampPrivTests, MonitorProgressReportsWhilePausedWithoutTrickStartTime)
+{
+	testp_aamp->mDownloadsEnabled = true;
+	testp_aamp->SetState(eSTATE_PAUSED, true);
+	testp_aamp->mSinkPaused = true;
+	testp_aamp->rate = 0;
+	testp_aamp->trickStartUTCMS = -1;
+
+	EXPECT_CALL(*g_mockAampConfig, IsConfigSet(_)).WillRepeatedly(Return(false));
+	EXPECT_CALL(*g_mockAampEventManager,
+		SendEvent(AnEventOfType(AAMP_EVENT_PROGRESS), _)).Times(1);
+
+	testp_aamp->MonitorProgress(true, false);
+	EXPECT_TRUE(testing::Mock::VerifyAndClearExpectations(g_mockAampEventManager.get()));
+}
+
+/**
+ * Verify progress is still suppressed while playing before trickStartUTCMS is set,
+ * i.e. the paused exception does not open the gate for a running pipeline.
+ */
+TEST_F(PrivAampPrivTests, MonitorProgressSuppressedWhenPlayingWithoutTrickStartTime)
+{
+	testp_aamp->mDownloadsEnabled = true;
+	testp_aamp->SetState(eSTATE_PLAYING, true);
+	testp_aamp->mSinkPaused = false;
+	testp_aamp->SetFirstProgress(true);
+	testp_aamp->trickStartUTCMS = -1;
+
+	EXPECT_CALL(*g_mockAampConfig, IsConfigSet(_)).WillRepeatedly(Return(false));
+	EXPECT_CALL(*g_mockAampEventManager,
+		SendEvent(AnEventOfType(AAMP_EVENT_PROGRESS), _)).Times(0);
+
+	testp_aamp->MonitorProgress(true, false);
+	EXPECT_TRUE(testing::Mock::VerifyAndClearExpectations(g_mockAampEventManager.get()));
+}
+
+/**
  * Verify that TuneFail explicitly calls SendTuneMetricsEvent — dispatching
  * AAMP_EVENT_TUNE_TIME_METRICS — when a listener is registered and the
  * manifest URL is not the fake-tune sentinel.
