@@ -2205,6 +2205,105 @@ TEST_F(FetcherLoopTests, FetcherLoopSkipsAdvanceTrackWhenExceedsLiveEdge)
 }
 
 /**
+ * @brief Fixture for rewinding through an ad whose break started in an earlier period.
+ *
+ * mVodManifest is tuned at 40 s, so p1 (start 30 s) is the current period. The ad is
+ * set up as the first ad of break "p0" starting 10 s before p1 (a split period), or of
+ * break "p1" when the base period is the period of the ad break. In the "p1" case the
+ * break start 10 s before mPeriodStartTime models a rewind that crossed back from the
+ * split part of the ad into the period of the break: the ad period does not change, so
+ * mPeriodStartTime still holds the start of the later period.
+ */
+class AdRewindEosTests : public FetcherLoopTests
+{
+protected:
+	MediaStreamContext *mCtx{nullptr};
+	double mPeriodStart{0};
+
+	void SetUpAd(const std::string &breakId, bool breakStartKnown = true)
+	{
+		EXPECT_CALL(*g_mockMediaStreamContext, CacheFragment(_, _, _, _, _, _, _, _, _))
+			.WillRepeatedly(Return(true));
+		ASSERT_EQ(InitializeMPD(mVodManifest, eTUNETYPE_SEEK, 40.0), eAAMPSTATUS_OK);
+		mCtx = static_cast<MediaStreamContext *>(mTestableStreamAbstractionAAMP_MPD->GetMediaTrack(eTRACK_VIDEO));
+		ASSERT_NE(mCtx, nullptr);
+		mPeriodStart = mCtx->periodStartOffset;
+
+		auto *cdai = mTestableStreamAbstractionAAMP_MPD->GetCDAIObject();
+		ASSERT_NE(cdai, nullptr);
+		auto ads = std::make_shared<std::vector<AdNode>>(1);
+		ads->at(0).duration = 15000;
+		AdBreakObject adBreak;
+		adBreak.mAbsoluteAdBreakStartTime = breakStartKnown ? (mPeriodStart - 10.0) : 0.0;
+		cdai->mAdBreaks[breakId] = adBreak;
+		cdai->mCurPlayingBreakId = breakId;
+		cdai->mCurAds = ads;
+		cdai->mCurAdIdx = 0;
+		cdai->mAdState = AdState::IN_ADBREAK_AD_PLAYING;
+		mTestableStreamAbstractionAAMP_MPD->SetBasePeriodId("p1");
+		mTestableStreamAbstractionAAMP_MPD->SetPlayRate(-2.0);
+		mCtx->eos = false;
+	}
+};
+
+/**
+ * @brief Rewinding the part of a split-period ad that lies before the current period
+ *        start must continue: the ad ends at its own start, not at the period start.
+ */
+TEST_F(AdRewindEosTests, SplitPeriodAd_BeforePeriodStart_NotEos)
+{
+	SetUpAd("p0");
+	mCtx->fragmentTime = mPeriodStart - 5.0;
+	PushNextFragment(eTRACK_VIDEO);
+	EXPECT_FALSE(mCtx->eos);
+}
+
+/**
+ * @brief Rewinding a split-period ad ends once it reaches the start of the ad.
+ */
+TEST_F(AdRewindEosTests, SplitPeriodAd_AtAdStart_Eos)
+{
+	SetUpAd("p0");
+	mCtx->fragmentTime = mPeriodStart - 10.0;
+	PushNextFragment(eTRACK_VIDEO);
+	EXPECT_TRUE(mCtx->eos);
+}
+
+/**
+ * @brief After the rewind crosses back into the period of the ad break, the ad must
+ *        continue past the stale period start down to the start of the break.
+ */
+TEST_F(AdRewindEosTests, AdInBreakPeriod_BeforeStalePeriodStart_NotEos)
+{
+	SetUpAd("p1");
+	mCtx->fragmentTime = mPeriodStart - 2.0;
+	PushNextFragment(eTRACK_VIDEO);
+	EXPECT_FALSE(mCtx->eos);
+}
+
+/**
+ * @brief An ad in the period of its ad break ends at the start of the break.
+ */
+TEST_F(AdRewindEosTests, AdInBreakPeriod_AtBreakStart_Eos)
+{
+	SetUpAd("p1");
+	mCtx->fragmentTime = mPeriodStart - 10.0;
+	PushNextFragment(eTRACK_VIDEO);
+	EXPECT_TRUE(mCtx->eos);
+}
+
+/**
+ * @brief When the start of the ad break is not known, the ad ends at the period start.
+ */
+TEST_F(AdRewindEosTests, AdBreakStartUnknown_AtPeriodStart_Eos)
+{
+	SetUpAd("p1", false);
+	mCtx->fragmentTime = mPeriodStart;
+	PushNextFragment(eTRACK_VIDEO);
+	EXPECT_TRUE(mCtx->eos);
+}
+
+/**
  * @brief BasicFetcherLoop tests.
  *
  * The tests verify the basic fetcher loop functionality for a Live multi-period MPD.
@@ -3624,6 +3723,44 @@ TEST_F(FullCacheInitSegmentTests, SegmentBase_TsbPausedByUnderflow_InitSkippedWi
 {
 	SetTsbPaused(true);
 	InitAndExpectInitFetches(kSegmentBaseVodManifest, 0);
+}
+
+/**
+ * @brief With a full cache and no pause, a SegmentBase media fetch is deferred
+ *        rather than run (and waited on) on the fetcher thread, so the other
+ *        tracks are not held up until this one is consumed. The fragment index
+ *        must not advance, so the same fragment is fetched on a later iteration.
+ */
+TEST_F(FullCacheInitSegmentTests, SegmentBase_NotPaused_MediaFetchDeferredWithFullCache)
+{
+	mPrivateInstanceAAMP->SetLocalAAMPTsb(true);
+	InitAndExpectInitFetches(kSegmentBaseVodManifest, 0);
+	MediaStreamContext *ctx = static_cast<MediaStreamContext *>(
+		mTestableStreamAbstractionAAMP_MPD->GetMediaTrack(eTRACK_VIDEO));
+	ASSERT_NE(ctx, nullptr);
+	const int fragmentIndexBefore = ctx->fragmentIndex;
+
+	EXPECT_CALL(*g_mockMediaStreamContext,
+		CacheFragment(kSegBaseVideoUrl, _, _, _, _, false, _, _, _)).Times(0);
+
+	EXPECT_FALSE(PushNextFragment(eTRACK_VIDEO));
+	EXPECT_EQ(ctx->fragmentIndex, fragmentIndexBefore);
+	EXPECT_FALSE(ctx->eos);
+}
+
+/**
+ * @brief While paused with AAMP TSB the SegmentBase media fragment goes to the
+ *        TSB only, so it is fetched even though the cache is full.
+ */
+TEST_F(FullCacheInitSegmentTests, SegmentBase_TsbPaused_MediaFetchedWithFullCache)
+{
+	SetTsbPaused(false);
+	InitAndExpectInitFetches(kSegmentBaseVodManifest, 1);
+
+	EXPECT_CALL(*g_mockMediaStreamContext,
+		CacheFragment(kSegBaseVideoUrl, _, _, _, _, false, _, _, _)).WillOnce(Return(true));
+
+	EXPECT_TRUE(PushNextFragment(eTRACK_VIDEO));
 }
 
 /**
