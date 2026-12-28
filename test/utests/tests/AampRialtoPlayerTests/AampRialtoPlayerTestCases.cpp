@@ -6954,6 +6954,11 @@ TEST_F(AampRialtoPlayerWithDemuxTest,
 		.WillByDefault(Return(false));
 	ASSERT_TRUE(m_player->Discontinuity(eMEDIATYPE_VIDEO));
 
+	m_player->Stop(false);
+
+	EXPECT_EQ(m_player->GetCurrentPlayerState(), PlayerStateId::IDLE);
+}
+
 // ===========================================================================
 // LogFirstBuffer - PROFILE_BUCKET_FIRST_BUFFER notification
 // ===========================================================================
