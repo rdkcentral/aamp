@@ -92,6 +92,9 @@ protected:
 		// the ring-buffer wait resolves immediately in tests that do not override it.
 		EXPECT_CALL(*g_mockMediaTrack, WaitForFreeFragmentAvailable(_))
 			.WillRepeatedly(Return(true));
+		// WaitForCachedFragmentInjected() also delegates to the mock; default to a free slot.
+		EXPECT_CALL(*g_mockMediaTrack, WaitForCachedFragmentInjected(_, _, _))
+			.WillRepeatedly(Return(true));
 		mTsbSessionMgr = std::make_unique<AampTSBSessionManager>(mPrivateInstanceAAMP);
 		mMockTSBSessionMgr = std::make_unique<NiceMock<MockTSBSessionManager>>(mPrivateInstanceAAMP);
 		g_mockTSBSessionManager = std::shared_ptr<MockTSBSessionManager>(mMockTSBSessionMgr.get(), [](MockTSBSessionManager*){});
@@ -657,6 +660,70 @@ TEST_F(FragmentDownloadTests, DownloadFragment_TsbCacheFullPauseDuringWait_Downl
 	}
 
 	EXPECT_TRUE(mMediaStreamContext->DownloadFragment(MakeMediaDownloadInfo()));
+}
+
+/**
+ * @brief AAMP TSB enabled, paused and the chunk cache full: nothing is injected while paused,
+ *        so caching a chunk must give up instead of holding the download until playback resumes.
+ */
+TEST_F(FragmentDownloadTests, CacheFragmentChunk_TsbPausedCacheFull_ReturnsWithoutCaching)
+{
+	const uint8_t chunk[] = {0, 1, 2, 3};
+	mPrivateInstanceAAMP->SetLocalAAMPTsb(true);
+	mPrivateInstanceAAMP->mSinkPaused.store(true);
+
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, DownloadsAreEnabled()).WillRepeatedly(Return(true));
+	// A bounded wait that times out with the cache still full
+	EXPECT_CALL(*g_mockMediaTrack, WaitForCachedFragmentInjected(Gt(0), _, _)).WillOnce(Return(false));
+	EXPECT_CALL(*g_mockMediaTrack, GetFetchBuffer(_)).Times(0);
+
+	EXPECT_FALSE(mMediaStreamContext->CacheFragmentChunk(eMEDIATYPE_VIDEO, chunk, sizeof(chunk), "http://example.com/chunk", 0, 1));
+}
+
+/**
+ * @brief AAMP TSB enabled and the chunk cache full when the pipeline is paused during the wait:
+ *        the wait must end without a free slot.
+ */
+TEST_F(FragmentDownloadTests, CacheFragmentChunk_TsbCacheFullPauseDuringWait_ReturnsWithoutCaching)
+{
+	const uint8_t chunk[] = {0, 1, 2, 3};
+	mPrivateInstanceAAMP->SetLocalAAMPTsb(true);
+	mPrivateInstanceAAMP->mSinkPaused.store(false);
+
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, DownloadsAreEnabled()).WillRepeatedly(Return(true));
+	EXPECT_CALL(*g_mockMediaTrack, WaitForCachedFragmentInjected(Gt(0), _, _))
+		.WillOnce(Invoke([this](int, const std::atomic<bool> *, uint32_t)
+		{
+			mPrivateInstanceAAMP->mSinkPaused.store(true);
+			return false;
+		}));
+	EXPECT_CALL(*g_mockMediaTrack, GetFetchBuffer(_)).Times(0);
+
+	EXPECT_FALSE(mMediaStreamContext->CacheFragmentChunk(eMEDIATYPE_VIDEO, chunk, sizeof(chunk), "http://example.com/chunk", 0, 1));
+}
+
+/**
+ * @brief AAMP TSB enabled and playing with the chunk cache full: chunks are injected, so caching
+ *        must keep waiting until a slot is free.
+ */
+TEST_F(FragmentDownloadTests, CacheFragmentChunk_TsbPlayingCacheFull_WaitsForFreeSlot)
+{
+	const uint8_t chunk[] = {0, 1, 2, 3};
+	mPrivateInstanceAAMP->SetLocalAAMPTsb(true);
+	mPrivateInstanceAAMP->mSinkPaused.store(false);
+
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, DownloadsAreEnabled()).WillRepeatedly(Return(true));
+	{
+		InSequence seq;
+		EXPECT_CALL(*g_mockMediaTrack, WaitForCachedFragmentInjected(Gt(0), _, _))
+			.WillOnce(Return(false))
+			.WillOnce(Return(false))
+			.WillOnce(Return(true));
+		// A null fetch buffer ends the call once the slot is free
+		EXPECT_CALL(*g_mockMediaTrack, GetFetchBuffer(true)).WillOnce(Return(nullptr));
+	}
+
+	EXPECT_FALSE(mMediaStreamContext->CacheFragmentChunk(eMEDIATYPE_VIDEO, chunk, sizeof(chunk), "http://example.com/chunk", 0, 1));
 }
 
 /**

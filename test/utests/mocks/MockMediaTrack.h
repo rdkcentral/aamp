@@ -28,10 +28,11 @@ class MockMediaTrack : public MediaTrack
 {
 public:
 	MockMediaTrack(TrackType type, PrivateInstanceAAMP *aamp, const char *name)
-		: MediaTrack(type, aamp, name) {}
+		: MediaTrack(type, aamp, name) { SetDefaults(); }
 	MockMediaTrack()
-		: MediaTrack(eTRACK_VIDEO, nullptr, "mock") {}
+		: MediaTrack(eTRACK_VIDEO, nullptr, "mock") { SetDefaults(); }
 	MOCK_METHOD(CachedFragment*, GetFetchBuffer, (bool initialize));
+	MOCK_METHOD(bool, WaitForCachedFragmentInjected, (int timeoutMs, const std::atomic<bool> *cancel, uint32_t minFreeFragments));
 	MOCK_METHOD(void, UpdateTSAfterFetch, ());
 	MOCK_METHOD(void, SetLocalTSBInjection, (bool value));
 	MOCK_METHOD(bool, IsLocalTSBInjection, ());
@@ -58,6 +59,14 @@ public:
 	MOCK_METHOD(void, InjectFragmentInternal, (CachedFragment* cachedFragment, bool &fragmentDiscarded,bool isDiscontinuity), (override));
 	MOCK_METHOD(double, GetTotalInjectedDuration, (), (override));
 	MOCK_METHOD(void, ResetTrickModePtsRestamping, (), (override));
+
+private:
+	void SetDefaults()
+	{
+		// A free cache slot, as the fake reports when no mock is installed
+		ON_CALL(*this, WaitForCachedFragmentInjected(::testing::_, ::testing::_, ::testing::_))
+			.WillByDefault(::testing::Return(true));
+	}
 };
 
 extern std::shared_ptr<MockMediaTrack> g_mockMediaTrack;
