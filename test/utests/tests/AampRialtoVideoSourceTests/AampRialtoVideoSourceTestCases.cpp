@@ -796,6 +796,71 @@ TEST_F(AampRialtoVideoSourceTest,
 	EXPECT_FALSE(st.hasPending);
 }
 
+/**
+ * @test AampRialtoVideoSource_InjectOneSample_Accepted_NotifiesBeforeHaveData
+ * @brief Verify an accepted addSegment reports its steady-clock timestamp
+ *        before the batch is completed with haveData().
+ */
+TEST_F(AampRialtoVideoSourceTest,
+	AampRialtoVideoSource_InjectOneSample_Accepted_NotifiesBeforeHaveData)
+{
+	auto codecInfo = MakeH264CodecInfo();
+	m_source.attachOrUpdate(*m_pipelinePtr, codecInfo, nullptr, -1);
+
+	{
+		auto &st = m_source.state();
+		std::lock_guard<std::mutex> lock(st.mu);
+		st.hasPending        = true;
+		st.pendingRequestId  = 71;
+		st.pendingFrameCount = 1;
+	}
+
+	int eventSequence = 0;
+	int callbackSequence = 0;
+	int haveDataSequence = 0;
+	long long acceptedTimestampMs = 0;
+	m_source.setSampleAcceptedCallback(
+		[&](long long steadyTimestampMs)
+		{
+			callbackSequence = ++eventSequence;
+			acceptedTimestampMs = steadyTimestampMs;
+		});
+
+	EXPECT_CALL(*m_pipelinePtr, addSegment(71, _))
+		.WillOnce(Return(firebolt::rialto::AddSegmentStatus::OK));
+	EXPECT_CALL(*m_pipelinePtr,
+		haveData(firebolt::rialto::MediaSourceStatus::OK, 71))
+		.WillOnce(Invoke([&](firebolt::rialto::MediaSourceStatus, uint32_t)
+			{
+				haveDataSequence = ++eventSequence;
+				return true;
+			}));
+
+	AampMediaSample sample;
+	uint8_t data[] = {0x01, 0x02};
+	sample.mData = std::shared_ptr<const uint8_t>(data, [](const uint8_t *){});
+	sample.mDataSize = 2;
+	sample.mPts = 1.0;
+	sample.mDuration = 0.033;
+
+	const auto beforeInjectionMs = std::chrono::duration_cast<
+		std::chrono::milliseconds>(
+		std::chrono::steady_clock::now().time_since_epoch()).count();
+
+	const bool result = m_source.injectOneSample(
+		*m_pipelinePtr, m_source.captureGeneration(), std::move(sample), nullptr);
+
+	const auto afterInjectionMs = std::chrono::duration_cast<
+		std::chrono::milliseconds>(
+		std::chrono::steady_clock::now().time_since_epoch()).count();
+
+	EXPECT_TRUE(result);
+	EXPECT_EQ(callbackSequence, 1);
+	EXPECT_EQ(haveDataSequence, 2);
+	EXPECT_GE(acceptedTimestampMs, beforeInjectionMs);
+	EXPECT_LE(acceptedTimestampMs, afterInjectionMs);
+}
+
 // ---------------------------------------------------------------------------
 // EOS signaling
 // ---------------------------------------------------------------------------
@@ -1190,6 +1255,12 @@ TEST_F(AampRialtoVideoSourceTest,
 
 	std::atomic<bool> injected{true};
 	std::atomic<bool> addSegmentReturned{false};
+	std::atomic<bool> sampleAccepted{false};
+	m_source.setSampleAcceptedCallback(
+		[&](long long)
+		{
+			sampleAccepted.store(true, std::memory_order_release);
+		});
 
 	EXPECT_CALL(*m_pipelinePtr, addSegment(81, _))
 		.WillOnce(Invoke([&](uint32_t,
@@ -1213,12 +1284,57 @@ TEST_F(AampRialtoVideoSourceTest,
 	}
 	ASSERT_TRUE(addSegmentReturned.load(std::memory_order_acquire));
 	EXPECT_EQ(m_source.firstPtsMs(), AampRialtoMediaSource::kFirstPtsNotSet);
+	EXPECT_FALSE(sampleAccepted.load(std::memory_order_acquire));
 
 	m_source.unblockInjection(m_pipelinePtr);
 
 	injector.join();
 
 	EXPECT_FALSE(injected.load());
+	EXPECT_FALSE(sampleAccepted.load(std::memory_order_acquire));
+}
+
+/**
+ * @test AampRialtoVideoSource_InjectOneSample_Error_DoesNotNotifyAcceptance
+ * @brief Verify an addSegment rejection does not publish an accepted-sample
+ *        notification.
+ */
+TEST_F(AampRialtoVideoSourceTest,
+	AampRialtoVideoSource_InjectOneSample_Error_DoesNotNotifyAcceptance)
+{
+	auto codecInfo = MakeH264CodecInfo();
+	m_source.attachOrUpdate(*m_pipelinePtr, codecInfo, nullptr, -1);
+
+	{
+		auto &st = m_source.state();
+		std::lock_guard<std::mutex> lock(st.mu);
+		st.hasPending        = true;
+		st.pendingRequestId  = 82;
+		st.pendingFrameCount = 1;
+	}
+
+	bool sampleAccepted = false;
+	m_source.setSampleAcceptedCallback(
+		[&](long long)
+		{
+			sampleAccepted = true;
+		});
+
+	EXPECT_CALL(*m_pipelinePtr, addSegment(82, _))
+		.WillOnce(Return(firebolt::rialto::AddSegmentStatus::ERROR));
+	EXPECT_CALL(*m_pipelinePtr, haveData(_, 82)).WillOnce(Return(true));
+
+	AampMediaSample sample;
+	uint8_t data[] = {0x10, 0x11};
+	sample.mData = std::shared_ptr<const uint8_t>(data, [](const uint8_t *){});
+	sample.mDataSize = 2;
+	sample.mPts = 4.0;
+	sample.mDuration = 0.033;
+
+	m_source.injectOneSample(
+		*m_pipelinePtr, m_source.captureGeneration(), std::move(sample), nullptr);
+
+	EXPECT_FALSE(sampleAccepted);
 }
 
 /**

@@ -1288,6 +1288,10 @@ void PrivateInstanceAAMP::NotifyFirstVideoFrameDisplayed()
 {
 }
 
+void PrivateInstanceAAMP::LogFirstBuffer(void)
+{
+}
+
 void PrivateInstanceAAMP::LogFirstFrame(void)
 {
 }
