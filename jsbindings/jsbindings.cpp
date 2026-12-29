@@ -1093,6 +1093,51 @@ public:
 };
 
 /**
+ * @class AAMP_JSListener_MediaWarning
+ * @brief AAMP_JSListener_MediaWarning to receive non-fatal playback warnings
+ */
+class AAMP_JSListener_MediaWarning : public AAMP_JSListener
+{
+public:
+	/**
+	 * @brief AAMP_JSListener_MediaWarning Constructor
+	 * @param aamp  Aamp_JS
+	 * @param type AampEvent type
+	 * @param jsCallback callback to be registered as listener
+	 */
+	AAMP_JSListener_MediaWarning(AAMP_JS* aamp, AAMPEventType type, JSObjectRef jsCallback) : AAMP_JSListener(aamp, type, jsCallback)
+	{
+	}
+
+	/**
+	 * @brief Set JS event properties
+	 * @param e Aamp Event pointer
+	 * @param context JS execution context
+	 * @param eventObj JS object reference
+	 * @retval void
+	 */
+	void setEventProperties(const AAMPEventPtr& e, JSContextRef context, JSObjectRef eventObj)
+	{
+		MediaWarningEventPtr evt = std::dynamic_pointer_cast<MediaWarningEvent>(e);
+		int code = evt->getCode();
+		int subCode = evt->getSubCode();
+		const char* description = evt->getDescription().c_str();
+
+		JSStringRef name = JSStringCreateWithUTF8CString("code");
+		JSObjectSetProperty(context, eventObj, name, JSValueMakeNumber(context, code), kJSPropertyAttributeReadOnly, NULL);
+		JSStringRelease(name);
+
+		name = JSStringCreateWithUTF8CString("subCode");
+		JSObjectSetProperty(context, eventObj, name, JSValueMakeNumber(context, subCode), kJSPropertyAttributeReadOnly, NULL);
+		JSStringRelease(name);
+
+		name = JSStringCreateWithUTF8CString("description");
+		JSObjectSetProperty(context, eventObj, name, aamp_CStringToJSValue(context, description), kJSPropertyAttributeReadOnly, NULL);
+		JSStringRelease(name);
+	}
+};
+
+/**
  * @class AAMP_JSListener_MetricsData 
  * @brief AAMP_JSListener_MetricsData to receive aamp metrics
  */
@@ -2277,6 +2322,10 @@ void AAMP_JSListener::AddEventListener(AAMP_JS* aamp, AAMPEventType type, JSObje
 	else if (type == AAMP_EVENT_MONITORAV_STATUS)
 	{
 		pListener = std::make_shared<AAMP_JSListener_MonitorAVStatus>(aamp, type, jsCallback);
+	}
+	else if (type == AAMP_EVENT_WARNING)
+	{
+		pListener = std::make_shared<AAMP_JSListener_MediaWarning>(aamp, type, jsCallback);
 	}
 	else
 	{
