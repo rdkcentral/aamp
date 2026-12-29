@@ -803,7 +803,7 @@ TEST_F(AampRialtoPlayerTest, SendSample_FirstAcceptedSample_LogsFirstBufferOnce)
 			audioSource->fireSampleAccepted(1234);
 			return true;
 		});
-	EXPECT_CALL(m_mockNotifiable, LogFirstBuffer(1234)).Times(1);
+	EXPECT_CALL(m_mockNotifiable, LogFirstBuffer()).Times(1);
 
 	EXPECT_TRUE(m_player->SendSample(eMEDIATYPE_VIDEO, MakeSample()));
 	EXPECT_TRUE(m_player->SendSample(eMEDIATYPE_VIDEO, MakeSample()));
@@ -6977,7 +6977,7 @@ TEST_F(AampRialtoPlayerTest,
 	EXPECT_CALL(*m_mockSources[eMEDIATYPE_AUDIO],
 		processDataFragment(_, _, _, _, _, _))
 		.WillOnce(Return(true));
-	EXPECT_CALL(m_mockNotifiable, LogFirstBuffer(_)).Times(0);
+	EXPECT_CALL(m_mockNotifiable, LogFirstBuffer()).Times(0);
 
 	std::vector<uint8_t> fragment = {0x01, 0x02, 0x03, 0x04};
 	ASSERT_TRUE(m_player->SendCopy(eMEDIATYPE_AUDIO, std::move(fragment),
@@ -7000,7 +7000,7 @@ TEST_F(AampRialtoPlayerTest,
 			m_mockSources[eMEDIATYPE_AUDIO]->fireSampleAccepted(777);
 			return true;
 		});
-	EXPECT_CALL(m_mockNotifiable, LogFirstBuffer(777)).Times(1);
+	EXPECT_CALL(m_mockNotifiable, LogFirstBuffer()).Times(1);
 
 	for (int i = 0; i < 3; ++i)
 	{

@@ -47,10 +47,6 @@ void ProfileEventAAMP::ProfilePerformed(ProfilerBucketType type)
 {
 }
 
-void ProfileEventAAMP::ProfilePerformed(ProfilerBucketType type, long long)
-{
-}
-
 void ProfileEventAAMP::ProfileReset(ProfilerBucketType)
 {
 }
