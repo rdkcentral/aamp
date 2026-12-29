@@ -148,6 +148,15 @@ void PrivateInstanceAAMPNotifiable::NotifyFirstVideoFrameDisplayed()
 	}, m_aamp, "NotifyFirstVideoFrameDisplayed");
 }
 
+void PrivateInstanceAAMPNotifiable::LogFirstBuffer()
+{
+	AAMPLOG_TRACE("LogFirstBuffer");
+	m_aamp->ScheduleAsyncTask([](void *p) -> int {
+		static_cast<PrivateInstanceAAMP *>(p)->LogFirstBuffer();
+		return 0;
+	}, m_aamp, "LogFirstBuffer");
+}
+
 void PrivateInstanceAAMPNotifiable::LogFirstFrame()
 {
 	AAMPLOG_TRACE("LogFirstFrame");
@@ -157,25 +166,7 @@ void PrivateInstanceAAMPNotifiable::LogFirstFrame()
 	}, m_aamp, "LogFirstFrame");
 }
 
-void PrivateInstanceAAMPNotifiable::LogFirstBuffer(long long steadyTsMs)
-{
-	AAMPLOG_TRACE("LogFirstBuffer");
-	// The timestamp travels with the task so profiling keeps the time the
-	// sample was accepted rather than the time the task runs.
-	struct FirstBufferTask
-	{
-		PrivateInstanceAAMP *aamp;
-		long long steadyTsMs;
-	};
-	auto data = std::make_shared<FirstBufferTask>(
-		FirstBufferTask{m_aamp, steadyTsMs});
-	m_aamp->ScheduleAsyncTask([](void *p) -> int {
-		auto *t = static_cast<FirstBufferTask *>(p);
-		t->aamp->profiler.ProfilePerformed(
-			PROFILE_BUCKET_FIRST_BUFFER, t->steadyTsMs);
-		return 0;
-	}, data.get(), "LogFirstBuffer", data);
-}
+
 
 void PrivateInstanceAAMPNotifiable::LogTuneComplete()
 {

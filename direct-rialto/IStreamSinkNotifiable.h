@@ -94,7 +94,7 @@ public:
 	 * @param[in] steadyTsMs Steady-clock time (ms) at which the first
 	 *        sample was accepted.
 	 */
-	virtual void LogFirstBuffer(long long steadyTsMs) = 0;
+	virtual void LogFirstBuffer() = 0;
 
 	/**
 	 * @brief Record tune-completion metrics and log the tune-end event.

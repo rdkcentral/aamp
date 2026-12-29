@@ -1144,7 +1144,7 @@ std::unique_ptr<AampRialtoMediaSource> AampRialtoPlayer::CreateSource(
 			if (m_notifiable &&
 			    !m_firstBufferPushed.exchange(true, std::memory_order_acq_rel))
 			{
-				m_notifiable->LogFirstBuffer(tsMs);
+				m_notifiable->LogFirstBuffer();
 			}
 		});
 	}
