@@ -2339,6 +2339,13 @@ public:
     	void TuneFail(bool fail);
 
 	/**
+	 *   @fn LogFirstBuffer
+	 *
+	 *   @return void
+	 */
+	void LogFirstBuffer(void);
+
+	/**
 	 *   @fn LogFirstFrame
 	 *
 	 *   @return void

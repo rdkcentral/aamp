@@ -1776,6 +1776,10 @@ void PrivateInstanceAAMP::NotifyFirstVideoFrameDisplayed()
 	SetState(eSTATE_PLAYING);
 }
 
+void PrivateInstanceAAMP::LogFirstBuffer(void)
+{
+}
+
 void PrivateInstanceAAMP::LogFirstFrame(void)
 {
 }

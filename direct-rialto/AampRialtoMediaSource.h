@@ -39,6 +39,7 @@
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -476,6 +477,19 @@ public:
 	virtual int64_t firstPtsMs() const;
 
 	/**
+	 * @brief Register a callback invoked on every successful addSegment(),
+	 *        before the batch's haveData() is sent.
+	 *
+	 * The callback receives the steady-clock time (ms) captured right after
+	 * addSegment() returned OK.  It runs on the injecting thread, so it must
+	 * be cheap and must be set before injection starts.
+	 */
+	void setSampleAcceptedCallback(std::function<void(long long)> cb)
+	{
+		m_sampleAcceptedCb = std::move(cb);
+	}
+
+	/**
 	 * @brief Signal end-of-stream for this source.
 	 */
 	void signalEos(firebolt::rialto::IMediaPipeline *pipeline);
@@ -580,6 +594,9 @@ protected:
 	/// compare-exchange after addSegment(OK) in injectOneSample().
 	/// kFirstPtsNotSet = not set.
 	std::atomic<int64_t> m_firstPtsMs{kFirstPtsNotSet};
+
+	/// Invoked with a steady-clock ms timestamp when addSegment() returns OK.
+	std::function<void(long long)> m_sampleAcceptedCb;
 
 private:
 	// -----------------------------------------------------------------

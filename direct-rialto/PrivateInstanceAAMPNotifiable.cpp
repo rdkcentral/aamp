@@ -148,6 +148,15 @@ void PrivateInstanceAAMPNotifiable::NotifyFirstVideoFrameDisplayed()
 	}, m_aamp, "NotifyFirstVideoFrameDisplayed");
 }
 
+void PrivateInstanceAAMPNotifiable::LogFirstBuffer()
+{
+	AAMPLOG_TRACE("LogFirstBuffer");
+	m_aamp->ScheduleAsyncTask([](void *p) -> int {
+		static_cast<PrivateInstanceAAMP *>(p)->LogFirstBuffer();
+		return 0;
+	}, m_aamp, "LogFirstBuffer");
+}
+
 void PrivateInstanceAAMPNotifiable::LogFirstFrame()
 {
 	AAMPLOG_TRACE("LogFirstFrame");
@@ -156,6 +165,8 @@ void PrivateInstanceAAMPNotifiable::LogFirstFrame()
 		return 0;
 	}, m_aamp, "LogFirstFrame");
 }
+
+
 
 void PrivateInstanceAAMPNotifiable::LogTuneComplete()
 {

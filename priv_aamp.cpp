@@ -4402,6 +4402,14 @@ void PrivateInstanceAAMP::LogTuneComplete(void)
 }
 
 /**
+ *  @brief Notifies profiler that first buffer is received
+ */
+void PrivateInstanceAAMP::LogFirstBuffer(void)
+{
+	profiler.ProfilePerformed(PROFILE_BUCKET_FIRST_BUFFER);
+}
+
+/**
  *  @brief Notifies profiler that first frame is presented
  */
 void PrivateInstanceAAMP::LogFirstFrame(void)

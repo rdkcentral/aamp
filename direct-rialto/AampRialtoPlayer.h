@@ -346,6 +346,10 @@ private:
 	/// re-tunes correctly forward the first-frame notification again.
 	std::atomic<bool> m_firstFrameNotified{false};
 
+	/// Set to true once the first media fragment is accepted by the pipeline.
+	/// Reset on each Configure() call so each tune reports PROFILE_BUCKET_FIRST_BUFFER.
+	std::atomic<bool> m_firstBufferPushed{false};
+
 	/// Last known stream duration in milliseconds, updated via
 	/// notifyDuration callbacks from the Rialto server.
 	std::atomic<int64_t> m_durationMs{0};
@@ -575,6 +579,11 @@ private:
 	/// first from the track elected to supply the new period's PTS.  No-op
 	/// unless m_positionPending is true.
 	void MaybeFlushForPendingPosition(AampMediaType mediaType, double position);
+
+	/// Create a source via m_sourceCreator and hook its accepted-sample
+	/// callback so LogFirstBuffer() fires once per tune, with the timestamp
+	/// of the first successful addSegment(), before haveData() is sent.
+	std::unique_ptr<AampRialtoMediaSource> CreateSource(AampMediaType mediaType);
 
 	/// Cached subtitle mute state.  Set by SetSubtitleMute() and re-applied
 	/// via m_pipeline->setMute() whenever the subtitle source first attaches.

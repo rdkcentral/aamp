@@ -27,6 +27,7 @@
 #include "AampLogManager.h"
 #include "mp4demux/MP4Demux.h"
 #include <algorithm>
+#include <chrono>
 #include <cinttypes>
 
 // ---------------------------------------------------------------------------
@@ -835,6 +836,12 @@ void AampRialtoMediaSource::handleAddSegmentCompletion(
 {
 	if (addStatus == firebolt::rialto::AddSegmentStatus::OK)
 	{
+		if (m_sampleAcceptedCb)
+		{
+			m_sampleAcceptedCb(std::chrono::duration_cast<
+				std::chrono::milliseconds>(
+				std::chrono::steady_clock::now().time_since_epoch()).count());
+		}
 		const int64_t ptsMs = static_cast<int64_t>(samplePts * 1000.0);
 		int64_t expected = kFirstPtsNotSet;
 		if (m_firstPtsMs.compare_exchange_strong(

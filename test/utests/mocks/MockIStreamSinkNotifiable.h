@@ -34,6 +34,8 @@ public:
 
 	MOCK_METHOD(void, NotifyFirstVideoFrameDisplayed, (), (override));
 
+	MOCK_METHOD(void, LogFirstBuffer, (), (override));
+
 	MOCK_METHOD(void, LogFirstFrame, (), (override));
 
 	MOCK_METHOD(void, LogTuneComplete, (), (override));
