@@ -1461,7 +1461,17 @@ public:
 		if (UseGstBackend())
 		{
 			RIALTO_SIM_LOG("createMediaPipeline: backend=gst");
-			return rialto_reference::createGstMediaPipeline(client, videoRequirements);
+			// Like the "sim" backend, playback rate changes are off unless
+			// RIALTO_SIM_ENABLE_PLAYBACK_RATE=1. The reference pipeline's
+			// instant-rate seek can block against a concurrent pause, and L2
+			// tests assume the rate stays 1.0.
+			rialto_reference::PipelineOptions options;
+			const char *envRate = std::getenv("RIALTO_SIM_ENABLE_PLAYBACK_RATE");
+			if (!envRate || std::string(envRate) != "1")
+			{
+				options.rateChange = "none";
+			}
+			return rialto_reference::createGstMediaPipeline(client, videoRequirements, options);
 		}
 #else
 		(void)UseGstBackend();
