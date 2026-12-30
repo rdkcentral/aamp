@@ -640,6 +640,14 @@ protected:
 	void AdjustPtsOffsetAfterAdCancellation(void);
 
 	/**
+	 * @fn AlignPtsOffsetToTerminatedAd
+	 *
+	 * @brief When the current ad was terminated at the end of its ad break, base the PTS
+	 *        offset of what follows on where the ad stopped instead of the end of the ad period.
+	 */
+	void AlignPtsOffsetToTerminatedAd(void);
+
+	/**
 	 * @fn printSelectedTrack
 	 * @param[in] trackIndex - selected track index
 	 * @param[in] media - Media type
@@ -1505,6 +1513,7 @@ protected:
 	double mFragmentTimeOffset;     /**< denotes the offset added to fragment time when absolute timeline is disabled, holds currentPeriodOffset*/
 	bool mShortAdOffsetCalc;
 	AampTime mNextPts;					/*For PTS restamping*/
+	bool mAdTerminatedEarly;			/**< Current ad was cut at the end of its ad break */
 	bool mIsFinalFirstPTS; /**< Flag to indicate if the first PTS is final or not */
 	bool mVODSynthesisIframeActive; /**< True only when the synthesis trickplay branch
 	                                     activated in StreamSelection (no real iframe
