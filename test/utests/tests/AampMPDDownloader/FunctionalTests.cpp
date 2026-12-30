@@ -1748,16 +1748,18 @@ TEST_F(FunctionalTests, AampMPDDownloader_NoStallReportedWhenNonLowLatencyPublis
 	mAampMPDDownloader->Start();
 	ASSERT_NE(mAampMPDDownloader->GetManifest(true, 2000), nullptr);
 
-	bool gotTwoRefreshes = false;
+	bool gotThreeRefreshes = false;
 	{
+		// refreshCount counts entries into preprocessing. The third entry proves the second refresh completed
+		// and was evaluated for a stall, so Release() cannot discard it at the downloader's stop check.
 		std::unique_lock<std::mutex> lock(refreshMutex);
-		gotTwoRefreshes = refreshCondition.wait_for(
-			lock, std::chrono::seconds(3), [&refreshCount] { return refreshCount.load() >= 2; });
+		gotThreeRefreshes = refreshCondition.wait_for(
+			lock, std::chrono::seconds(3), [&refreshCount] { return refreshCount.load() >= 3; });
 	}
 	mAampMPDDownloader->Release();
 
-	ASSERT_TRUE(gotTwoRefreshes);
-	EXPECT_GE(refreshCount.load(), 2);
+	ASSERT_TRUE(gotThreeRefreshes);
+	EXPECT_GE(refreshCount.load(), 3);
 	EXPECT_EQ(stallCount.load(), 0);
 }
 	
@@ -1984,7 +1986,7 @@ TEST_F(FunctionalTests, AampMPDDownloader_ManifestStallTrackingClearedWhenPublis
 
 	const std::string publishTime = "2024-11-08T12:53:09.725Z";
 	const std::string publishTimeAttribute = " publishTime=\"2024-11-08T12:53:09.725Z\"";
-	std::string mpdWithoutPublishTime = MakeManifestStallMpd(true, publishTime.c_str());
+	std::string mpdWithoutPublishTime = MakeManifestStallMpd(true, publishTime.c_str(), "dynamic", "PT0.1S");
 	const size_t publishTimePosition = mpdWithoutPublishTime.find(publishTimeAttribute);
 	ASSERT_NE(publishTimePosition, std::string::npos);
 	mpdWithoutPublishTime.erase(publishTimePosition, publishTimeAttribute.size());
@@ -2002,7 +2004,7 @@ TEST_F(FunctionalTests, AampMPDDownloader_ManifestStallTrackingClearedWhenPublis
 		refreshCondition.notify_all();
 		if (refreshIndex == 0)
 		{
-			return {MakeManifestStallMpd(true, publishTime.c_str()), 200};
+			return {MakeManifestStallMpd(true, publishTime.c_str(), "dynamic", "PT0.1S"), 200};
 		}
 
 		std::string mpd = mpdWithoutPublishTime;
@@ -2021,9 +2023,13 @@ TEST_F(FunctionalTests, AampMPDDownloader_ManifestStallTrackingClearedWhenPublis
 	ASSERT_TRUE(manifest->mIsLiveManifest);
 
 	{
-		// The initial manifest has publishTime; then two advancing refreshes omit it.
+		// The initial manifest has publishTime and a 300ms MUP-based threshold, shorter than the 500ms minimum
+		// refresh interval, so the first refresh without publishTime is already past it: a retained baseline
+		// would be reported by that refresh. refreshCount counts entries into preprocessing, so the third
+		// download proves the second refresh completed and was evaluated.
 		std::unique_lock<std::mutex> lock(refreshMutex);
-		refreshCondition.wait_for(lock, std::chrono::seconds(5), [&refreshCount] { return refreshCount.load() >= 3; });
+		refreshCondition.wait_for(lock, std::chrono::seconds(5),
+			[&refreshCount] { return refreshCount.load() >= 3; });
 	}
 	mAampMPDDownloader->Release();
 
@@ -2090,7 +2096,8 @@ TEST_F(FunctionalTests, AampMPDDownloader_UnRegisterEventCallbackStopsStallEvent
 	mAampMPDDownloader->RegisterEventCallback([&](const ManifestEvent &) { stallCount++; });
 	mAampMPDDownloader->UnRegisterEventCallback();
 
-	// publishTime never advances, so a registered callback would be called by the third download
+	// publishTime never advances and the 100ms MUP gives a 300ms threshold, shorter than the 500ms refresh,
+	// so a registered callback would report a stall on the second refresh
 	auto preProcessCallback = [&]() -> std::pair<std::string,int>
 	{
 		{
@@ -2098,7 +2105,7 @@ TEST_F(FunctionalTests, AampMPDDownloader_UnRegisterEventCallbackStopsStallEvent
 			refreshCount++;
 		}
 		refreshCondition.notify_all();
-		return { MakeManifestStallMpd(true, "2024-11-08T12:53:09.725Z"), 200 };
+		return { MakeManifestStallMpd(true, "2024-11-08T12:53:09.725Z", "dynamic", "PT0.1S"), 200 };
 	};
 
 	mAampMPDDownloader->Initialize(inpData, appName, preProcessCallback);
@@ -2106,7 +2113,8 @@ TEST_F(FunctionalTests, AampMPDDownloader_UnRegisterEventCallbackStopsStallEvent
 	ASSERT_NE(mAampMPDDownloader->GetManifest(true, 2000), nullptr);
 
 	{
-		// Three downloads span 1s at the 500ms LL refresh, longer than the 600ms stall threshold.
+		// refreshCount counts entries into preprocessing, so the third download proves the second refresh
+		// completed and was checked beyond the threshold, where a registered callback would have been called.
 		std::unique_lock<std::mutex> lock(refreshMutex);
 		refreshCondition.wait_for(lock, std::chrono::seconds(5), [&refreshCount] { return refreshCount.load() >= 3; });
 	}
