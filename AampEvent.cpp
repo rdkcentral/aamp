@@ -1173,6 +1173,45 @@ const std::string &AnomalyReportEvent::getMessage() const
 }
 
 /**
+ * @brief MediaWarningEvent Constructor
+ */
+MediaWarningEvent::MediaWarningEvent(int code, int subCode, const std::string &desc, std::string sid):
+		AAMPEventObject(AAMP_EVENT_WARNING, std::move(sid)), mCode(code), mSubCode(subCode), mDescription(desc)
+{
+
+}
+
+/**
+ * @brief Get the major warning code associated with this event.
+ *
+ * @return Major warning code value, see AAMPMediaWarningCode
+ */
+int MediaWarningEvent::getCode() const
+{
+	return mCode;
+}
+
+/**
+ * @brief Get the warning sub code associated with this event.
+ *
+ * @return Warning sub code value, scoped to getCode()
+ */
+int MediaWarningEvent::getSubCode() const
+{
+	return mSubCode;
+}
+
+/**
+ * @brief Get Description
+ *
+ * @return Warning description
+ */
+const std::string &MediaWarningEvent::getDescription() const
+{
+	return mDescription;
+}
+
+/**
  * @brief WebVttCueEvent Constructor
  */
 WebVttCueEvent::WebVttCueEvent(VTTCue* cueData, std::string sid):

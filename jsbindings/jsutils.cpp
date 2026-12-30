@@ -133,6 +133,7 @@ static EventTypeMap aamp_eventTypes[] =
 	{ AAMP_EVENT_TUNE_TIME_METRICS, "tuneMetricsData" },
 	{ AAMP_EVENT_NEED_MANIFEST_DATA, "needManifest" },
 	{ AAMP_EVENT_MONITORAV_STATUS, "monitorAVStatus"},
+	{ AAMP_EVENT_WARNING, "warning"},
 	{ (AAMPEventType)0, "" }
 };
 
@@ -191,6 +192,7 @@ static EventTypeMap aampPlayer_eventTypes[] =
 	{ AAMP_EVENT_TUNE_TIME_METRICS, "tuneMetricsData" },
 	{ AAMP_EVENT_NEED_MANIFEST_DATA, "needManifest" },
 	{ AAMP_EVENT_MONITORAV_STATUS, "monitorAVStatus" },
+	{ AAMP_EVENT_WARNING, "playbackWarning"},
 	{ (AAMPEventType)0, "" }
 };
 

@@ -3198,6 +3198,25 @@ void PrivateInstanceAAMP::SendAnomalyEvent(AAMPAnomalyMessageType type, const ch
 	}
 }
 
+/**
+ * @brief Sends a non-fatal MediaWarningEvent (internal retune, failed
+ * manifest/fragment download, manifest refresh stall)
+ */
+void PrivateInstanceAAMP::SendMediaWarningEvent(AAMPMediaWarningCode code,
+												int subCode,
+												const std::string &description)
+{
+	if(mEventManager->IsEventListenerAvailable(AAMP_EVENT_WARNING))
+	{
+		MediaWarningEventPtr e = std::make_shared<MediaWarningEvent>(
+			static_cast<int>(code), subCode, description, GetSessionId());
+
+		AAMPLOG_WARN("Media warning evt code:%d subCode:%d msg:%s",
+					 static_cast<int>(code), subCode, description.c_str());
+		SendEvent(e, AAMP_EVENT_ASYNC_MODE);
+	}
+}
+
 
 /**
  *   @brief  Update playlist refresh interval
