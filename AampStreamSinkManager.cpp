@@ -153,6 +153,9 @@ StreamSink* AampStreamSinkManager::CreateSinkInstance(PrivateInstanceAAMP *aamp,
 			AAMPLOG_MIL("Setting RIALTO_SIM_BACKEND=%s", simBackend.c_str());
 			setenv("RIALTO_SIM_BACKEND", simBackend.c_str(), 1);
 		}
+		// useTCPServerSink is how headless runs (L2 tests) keep the GStreamer
+		// player off the display; the simulator's gst backend follows suit.
+		setenv("RIALTO_SIM_HEADLESS", ISCONFIGSET(eAAMPConfig_useTCPServerSink) ? "1" : "0", 1);
 		AAMPLOG_MIL("Creating AampRialtoPlayer");
 		sink = new AampRialtoPlayer(aamp, std::move(id3HandlerCallback), std::move(exportFrames));
 	}

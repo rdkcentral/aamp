@@ -234,7 +234,7 @@ static const ConfigLookupEntryString mConfigLookupTableString[AAMPCONFIG_STRING_
 	{"","tsbType", eAAMPConfig_TsbType, false},
 	{DEFAULT_TSB_LOCATION,"tsbLocation",eAAMPConfig_TsbLocation, true},
 	{"","networkPersonaFile", eAAMPConfig_NetworkPersonaFile, false},
-	{"","rialtoSimBackend", eAAMPConfig_RialtoSimBackend, false},
+	{"gst","rialtoSimBackend", eAAMPConfig_RialtoSimBackend, false},
 };
 
 /**
@@ -364,7 +364,7 @@ static const ConfigLookupEntryBool mConfigLookupTableBool[AAMPCONFIG_BOOL_COUNT]
 	{false, "earlyProcessing", eAAMPConfig_EarlyID3Processing, false},
 	{false, "seamlessAudioSwitch", eAAMPConfig_SeamlessAudioSwitch, true},
 	{false, "useRialtoSink", eAAMPConfig_useRialtoSink, false},
-	{false, "useDirectRialto", eAAMPConfig_useDirectRialto, false},
+	{true, "useDirectRialto", eAAMPConfig_useDirectRialto, false},
 	{false, "localTSBEnabled", eAAMPConfig_LocalTSBEnabled, true},
 	{false, "enableIFrameTrackExtract", eAAMPConfig_EnableIFrameTrackExtract, true},
 	{false, "forceMultiPeriodDiscontinuity", eAAMPConfig_ForceMultiPeriodDiscontinuity, false},
