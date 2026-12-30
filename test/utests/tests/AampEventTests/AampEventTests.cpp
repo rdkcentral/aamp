@@ -708,6 +708,23 @@ TEST(AnomalyReportEventTest, AnomalyReportEventMethodsTest) {
     EXPECT_EQ(anomalyReportEvent.getMessage(), "anomaly message");
 }
 
+/**
+ * @brief MediaWarningEvent retains the warning payload and session ID.
+ */
+TEST(MediaWarningEventTest, ConstructorAndGettersPreserveWarning)
+{
+    const AAMPMediaWarningCode code = AAMP_WARN_MANIFEST_DOWNLOAD_FAILED;
+    const int subCode = 404;
+    const std::string description = "Manifest request failed";
+    MediaWarningEvent event(code, subCode, description, session_id);
+
+    EXPECT_EQ(event.getType(), AAMP_EVENT_WARNING);
+    EXPECT_EQ(event.getCode(), static_cast<int>(code));
+    EXPECT_EQ(event.getSubCode(), subCode);
+    EXPECT_EQ(event.getDescription(), description);
+    EXPECT_EQ(event.GetSessionId(), session_id);
+}
+
 // Test functions of WebVttCueEvent
 class WebVttCueEventTest : public testing::Test {
 protected:

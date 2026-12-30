@@ -36,6 +36,8 @@ public:
 
     MOCK_METHOD(void, DisableScheduleTask, ());
 
+    MOCK_METHOD(void, SuspendScheduler, ());
+
 };
 
 extern std::shared_ptr<MockAampScheduler> g_mockAampScheduler;

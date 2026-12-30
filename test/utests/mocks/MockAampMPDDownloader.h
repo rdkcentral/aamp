@@ -31,6 +31,7 @@ public:
 	MOCK_METHOD(bool, IsMPDLowLatency, (AampLLDashServiceData &LLDashData));
 	MOCK_METHOD(ManifestRefreshStatus, GetManifestRefreshStatus, (), (const));
 	MOCK_METHOD(void, Release, ());
+	MOCK_METHOD(void, RequestStop, ());
 	MOCK_METHOD(void, Start, ());
 	MOCK_METHOD(void, Initialize, (std::shared_ptr<ManifestDownloadConfig> mpdDnldCfg, std::string appName));
 };

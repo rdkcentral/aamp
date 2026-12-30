@@ -337,6 +337,36 @@ TEST_F(GstReferencePipelineTest, SeekReportsSeekingThenSeekDoneAndRequestsDataAg
 	})) << "rendered=" << rendered;
 }
 
+TEST_F(GstReferencePipelineTest, SeekAfterEndOfStreamDoesNotReportEndOfStreamAgain)
+{
+	const int32_t sourceId = attachSubtitle();
+	startPlaying();
+	feed(sourceId, 0, 1);
+	uint32_t requestId = 0;
+	ASSERT_TRUE(m_client->takeNeedData(sourceId, requestId));
+	ASSERT_TRUE(m_pipeline->haveData(MediaSourceStatus::EOS, requestId));
+	ASSERT_TRUE(m_client->waitForState(PlaybackState::END_OF_STREAM));
+
+	auto endOfStreamCount = [&] {
+		std::vector<PlaybackState> states = m_client->states();
+		return std::count(states.begin(), states.end(), PlaybackState::END_OF_STREAM);
+	};
+	ASSERT_EQ(endOfStreamCount(), 1);
+
+	// As with the server's flushing seek, the source is no longer at its end.
+	ASSERT_TRUE(m_pipeline->setPosition(100 * kFrameNs));
+	ASSERT_TRUE(m_client->waitForState(PlaybackState::SEEK_DONE));
+	std::this_thread::sleep_for(std::chrono::milliseconds(300));
+	EXPECT_EQ(endOfStreamCount(), 1);
+
+	feed(sourceId, 100 * kFrameNs, 1);
+	int64_t rendered = -1;
+	EXPECT_TRUE(eventually([&] {
+		return introspection()->getRenderedTimestamp(sourceId, rendered) && rendered == 100 * kFrameNs;
+	})) << "rendered=" << rendered;
+	EXPECT_EQ(endOfStreamCount(), 1);
+}
+
 TEST_F(GstReferencePipelineTest, SubtitleOnlySeekPositionAdvancesAfterSubtitleBuffer)
 {
 	const int32_t sourceId = attachSubtitle();

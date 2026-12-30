@@ -1,0 +1,56 @@
+name: Validate Pull Request
+on:
+  pull_request:
+    branches:
+      - develop
+      - dev_sprint_25_2
+      - 'support/**'
+    types: [ opened, reopened, edited, synchronize ]
+
+permissions:
+  contents: read
+
+jobs:
+  validate-pull-request:
+    name: pull-request-title-and-description-validation
+    runs-on: ubuntu-latest
+    steps:
+      - name: Validate pull request title and description
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+        shell: bash
+        run: |
+          if [[ "$PR_TITLE" == Revert* ]]; then
+            echo "Validation skipped because the PR title starts with 'Revert'."
+            exit 0
+          fi
+
+          validation_failed=0
+
+          if [[ "$PR_TITLE" =~ ^VPAAMP-[0-9]+([^[:alnum:]_]|$) ]]; then
+            echo "PR title validation passed."
+          else
+            echo "::error::PR title must start with a VPAAMP ticket key " \
+              "(for example, VPAAMP-1234)."
+            validation_failed=1
+          fi
+
+          if ! awk '
+            tolower($0) ~ /^[[:blank:]]*(reason for change|test procedure)[[:blank:]]*:/ {
+              field = (tolower($0) ~ /^[[:blank:]]*reason/) ? "reason" : "test"
+              sub(/^[^:]*:/, "")
+            }
+            field && /[^[:space:]]/ { filled[field] = 1 }
+            END {
+              if (!filled["reason"])
+                print "::error::Missing or empty PR field: Reason for change."
+              if (!filled["test"])
+                print "::error::Missing or empty PR field: Test Procedure."
+              exit (!filled["reason"] || !filled["test"])
+            }
+          ' <<< "$PR_BODY"; then
+            validation_failed=1
+          fi
+
+          exit "$validation_failed"

@@ -372,18 +372,19 @@ void PlayerInstanceAAMP::Stop(bool sendStateChangeEvent, bool forceCleanup)
 		// 1. Terminate any manifest fetch in progress
 		if (aamp && aamp->initialManifestFetchInProgress)
 		{
-				AampMPDDownloader *dnldInstance = aamp->GetMPDDownloader();
-				if (dnldInstance)
-				{
-						AAMPLOG_INFO("An interruptable manifest download is in progress so signal it to abort");
-						auto manifestAbortStartTime = NOW_STEADY_TS_MS;
-						dnldInstance->Release();
-						AAMPLOG_MIL("Manifest abort took %u ms", (unsigned)(NOW_STEADY_TS_MS - manifestAbortStartTime));
-				}
-				else
-				{
-						AAMPLOG_WARN("Could not get a handle to dnldInstance to force a manifest abort");
-				}
+			AampMPDDownloader *dnldInstance = aamp->GetMPDDownloader();
+			if (dnldInstance)
+			{
+				AAMPLOG_INFO("An interruptible manifest download is in progress; requesting abort");
+				auto manifestAbortStartTime = NOW_STEADY_TS_MS;
+				dnldInstance->RequestStop();
+				AAMPLOG_MIL("Manifest abort request took %u ms",
+					(unsigned)(NOW_STEADY_TS_MS - manifestAbortStartTime));
+			}
+			else
+			{
+				AAMPLOG_WARN("Could not get a handle to dnldInstance to request a manifest abort");
+			}
 		}
 
 		// now suspend the scheduler; this will block until any existing tune task exits

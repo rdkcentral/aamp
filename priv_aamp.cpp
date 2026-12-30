@@ -2730,7 +2730,9 @@ void PrivateInstanceAAMP::MonitorProgress(bool sync, bool beginningOfStream)
 			}
 		}
 
-		if (trickStartUTCMS >= 0 && (bProcessEvent || mFirstProgress))
+		// trickStartUTCMS is cleared when pausing from trick mode and never re-armed while paused,
+		// so a paused pipeline must keep reporting its (frozen) position regardless of it.
+		if ((trickStartUTCMS >= 0 || mSinkPaused.load()) && (bProcessEvent || mFirstProgress))
 		{
 			ProgressEventPtr evt = std::make_shared<ProgressEvent>(duration, reportFormattedCurrPos, start, end, speed, videoPTS, videoBufferedDuration, audioBufferedDuration, seiTimecode.c_str(), latency, targetLatencyMs, bps, networkBandwidth, currentRate, GetSessionId());
 
@@ -3193,6 +3195,25 @@ void PrivateInstanceAAMP::SendAnomalyEvent(AAMPAnomalyMessageType type, const ch
 		AAMPLOG_INFO("Anomaly evt:%d msg:%s", e->getSeverity(), msgData);
 		SendEvent(e,AAMP_EVENT_ASYNC_MODE);
 		va_end(args);  //CID:82734 - VARAGAS
+	}
+}
+
+/**
+ * @brief Sends a non-fatal MediaWarningEvent (internal retune, failed
+ * manifest/fragment download, manifest refresh stall)
+ */
+void PrivateInstanceAAMP::SendMediaWarningEvent(AAMPMediaWarningCode code,
+												int subCode,
+												const std::string &description)
+{
+	if(mEventManager->IsEventListenerAvailable(AAMP_EVENT_WARNING))
+	{
+		MediaWarningEventPtr e = std::make_shared<MediaWarningEvent>(
+			static_cast<int>(code), subCode, description, GetSessionId());
+
+		AAMPLOG_WARN("Media warning evt code:%d subCode:%d msg:%s",
+					 static_cast<int>(code), subCode, description.c_str());
+		SendEvent(e, AAMP_EVENT_ASYNC_MODE);
 	}
 }
 
@@ -7937,12 +7958,13 @@ void PrivateInstanceAAMP::detach()
 		{
 			mAampTrackWorkerManager->StopWorkers();
 		}
-		mpStreamAbstractionAAMP->SeekPosUpdate(seek_pos_seconds );
-		mpStreamAbstractionAAMP->StopInjection();
 		if(mMPDDownloaderInstance != nullptr)
 		{
+			// Call Release() here to ensure the MPD downloader is properly cleaned up.
 			mMPDDownloaderInstance->Release();
 		}
+		mpStreamAbstractionAAMP->SeekPosUpdate(seek_pos_seconds );
+		mpStreamAbstractionAAMP->StopInjection();
 		// Stop CC when pipeline is stopped
 		if (ISCONFIGSET_PRIV(eAAMPConfig_NativeCCRendering))
 		{
@@ -8905,6 +8927,12 @@ void PrivateInstanceAAMP::Stop( bool sendStateChangeEvent )
 		mAutoResumeTaskPending = false;
 	}
 	DisableDownloads();
+
+	if(mMPDDownloaderInstance != nullptr)
+	{
+		mMPDDownloaderInstance->RequestStop();
+	}
+
 	mDeferredSpeedChange.Cancel();
 	{
 		std::string abandoned = mTrickplayTransitionProfiler.Stop();

@@ -152,6 +152,7 @@ public:
 		g_mockAampMPDDownloader = std::make_shared<StrictMock<MockAampMPDDownloader>>();
 
 		mCdaiObj = new CDAIObjectMPD(mPrivateInstanceAAMP);
+		mPrivateInstanceAAMP->rate = AAMP_NORMAL_PLAY_RATE;
 		mStreamAbstractionAAMP_MPD = new TestStreamAbstractionAAMP_MPD(mPrivateInstanceAAMP, 0.0, AAMP_NORMAL_PLAY_RATE);
 		mStreamAbstractionAAMP_MPD->SetCDAIObject(mCdaiObj);
 		mPrivateInstanceAAMP->SetManifestUrl(TEST_MANIFEST_URL);
