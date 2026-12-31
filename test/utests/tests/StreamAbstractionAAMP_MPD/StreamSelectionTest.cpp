@@ -329,6 +329,8 @@ protected:
 		{
 			AdjustPtsOffsetAfterAdCancellation();
 		}
+		void SetAdTerminatedEarlyForTest(bool terminated) { mAdTerminatedEarly = terminated; }
+		void CallAlignPtsOffsetToTerminatedAd() { AlignPtsOffsetToTerminatedAd(); }
 
 		class MediaStreamContext *GetMediaStreamContext(AampMediaType type)
 		{
@@ -772,4 +774,107 @@ R"(<?xml version="1.0" encoding="utf-8"?>
 	// Then after RestorePtsOffsetCalculation, it must be set to 0
 	// After that the offset is calculated as 2 seconds based on the basePeriodOffset of 1000ms set above for the ad, and added to mNextPTS, so the final expected value is 2 seconds.
 	EXPECT_EQ(updatedPtsSeconds, 2);
+}
+/**
+ * @brief Fixture for an ad that ends at the end of its ad break (PTS restamping).
+ *
+ * A 120 s period is the ad period and the base period "0" is the period of the ad break,
+ * which starts at 1 s. The ad starts 1 s into the break and two 2 s fragments of each
+ * track have been fetched, so the ad stopped 2 s into the ad period. mNextPts starts at
+ * the end of the ad period (120 s).
+ */
+class TerminatedAdPtsTests : public StreamSelectionTests
+{
+protected:
+	void SetUpAd(bool cancelled)
+	{
+		static const char *manifest =
+R"(<?xml version="1.0" encoding="utf-8"?>
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" profiles="urn:mpeg:dash:profile:isoff-live:2011" type="static" mediaPresentationDuration="PT2M0.0S" minBufferTime="PT4.0S">
+	<Period id="0" start="PT0.0S">
+		<AdaptationSet id="0" contentType="video">
+			<Representation id="0" mimeType="video/mp4" codecs="avc1.640028" bandwidth="800000" width="640" height="360" frameRate="25">
+				<SegmentTemplate timescale="12800" initialization="h264/video_init.mp4" media="h264/video_$Number$.m4s" startNumber="1">
+					<SegmentTimeline>
+						<S t="0" d="25600" r="59" />
+					</SegmentTimeline>
+				</SegmentTemplate>
+			</Representation>
+		</AdaptationSet>
+		<AdaptationSet id="1" contentType="audio">
+			<Representation id="0" mimeType="audio/mp4" codecs="mp4a.40.2" bandwidth="64000" audioSamplingRate="48000">
+				<SegmentTemplate timescale="48000" initialization="aac/audio_init.mp4" media="aac/audio_$Number$.mp3" startNumber="1">
+					<SegmentTimeline>
+						<S t="0" d="96000" r="59" />
+					</SegmentTimeline>
+				</SegmentTemplate>
+			</Representation>
+		</AdaptationSet>
+	</Period>
+</MPD>
+)";
+		EXPECT_CALL(*g_mockMediaStreamContext, CacheFragment(_, _, _, _, _, _, _, _, _))
+			.WillRepeatedly(Return(true));
+		ASSERT_EQ(InitializeMPD(manifest), eAAMPSTATUS_OK);
+		for (int i = 0; i < 2; i++)
+		{
+			EXPECT_TRUE(PushNextFragment(eTRACK_VIDEO));
+			EXPECT_TRUE(PushNextFragment(eTRACK_AUDIO));
+		}
+
+		auto cdaiObj = mStreamAbstractionAAMP_MPD->GetCDAIObject();
+		ASSERT_NE(cdaiObj, nullptr);
+		const std::string periodId = "0";
+		AdBreakObject adBreakObj;
+		adBreakObj.mAbsoluteAdBreakStartTime = AampTime(1.0);
+		cdaiObj->mAdBreaks[periodId] = adBreakObj;
+		cdaiObj->mCurPlayingBreakId = periodId;
+		AdNodeVectorPtr ads = std::make_shared<std::vector<AdNode>>();
+		AdNode adNode;
+		adNode.basePeriodId = periodId;
+		adNode.basePeriodOffset = 1000;
+		adNode.cancelled = cancelled;
+		ads->push_back(adNode);
+		cdaiObj->mCurAds = ads;
+		cdaiObj->mCurAdIdx = 0;
+		cdaiObj->mAdState = AdState::IN_ADBREAK_AD_PLAYING;
+		cdaiObj->mAdBreaks[periodId].ads = ads;
+		mInitialNextPts = mStreamAbstractionAAMP_MPD->GetNextPtsForTest();
+	}
+
+	double mInitialNextPts{0};
+};
+
+/**
+ * @brief An ad terminated at the end of its ad break continues the PTS timeline from where
+ *        the ad stopped (2 s into the ad period), not from the end of the ad period.
+ */
+TEST_F(TerminatedAdPtsTests, TerminatedAd_NextPtsFromWhereAdStopped)
+{
+	SetUpAd(false);
+	ASSERT_NE(mInitialNextPts, 2);
+	mStreamAbstractionAAMP_MPD->SetAdTerminatedEarlyForTest(true);
+	mStreamAbstractionAAMP_MPD->CallAlignPtsOffsetToTerminatedAd();
+	EXPECT_EQ(mStreamAbstractionAAMP_MPD->GetNextPtsForTest(), 2);
+}
+
+/**
+ * @brief An ad played to its end keeps the end of the ad period as the next PTS.
+ */
+TEST_F(TerminatedAdPtsTests, AdNotTerminated_NextPtsUnchanged)
+{
+	SetUpAd(false);
+	mStreamAbstractionAAMP_MPD->CallAlignPtsOffsetToTerminatedAd();
+	EXPECT_EQ(mStreamAbstractionAAMP_MPD->GetNextPtsForTest(), mInitialNextPts);
+}
+
+/**
+ * @brief A cancelled ad is left to the cancellation path, so it is not adjusted twice.
+ */
+TEST_F(TerminatedAdPtsTests, CancelledAd_NextPtsUnchanged)
+{
+	SetUpAd(true);
+	mStreamAbstractionAAMP_MPD->SetAdTerminatedEarlyForTest(true);
+	mStreamAbstractionAAMP_MPD->CallAlignPtsOffsetToTerminatedAd();
+	EXPECT_EQ(mStreamAbstractionAAMP_MPD->GetNextPtsForTest(), mInitialNextPts);
 }

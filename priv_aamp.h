@@ -1693,6 +1693,19 @@ public:
 	void SendAnomalyEvent(AAMPAnomalyMessageType type, const char* format, ...);
 
 	/**
+	 * @fn SendMediaWarningEvent
+	 *
+	 * @param[in] code        - major warning code, see AAMPMediaWarningCode
+	 * @param[in] subCode     - warning sub-code; download failures use HTTP
+	 *                          status or CURLcode
+	 * @param[in] description - warning description
+	 * @return void
+	 */
+	void SendMediaWarningEvent(AAMPMediaWarningCode code,
+							   int subCode,
+							   const std::string &description);
+
+	/**
 	 * @fn SendBufferChangeEvent
 	 *
 	 * @param[in] bufferingStarted True if buffering started, false if buffering ended.

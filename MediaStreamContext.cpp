@@ -248,7 +248,21 @@ bool MediaStreamContext::CacheFragmentChunk(AampMediaType actualType, const uint
 		return false;
 	}
 	bool ret = true;
-	if (WaitForCachedFragmentInjected())
+	// Wait in bounded steps, like the fragment path in DownloadFragment: nothing is injected while
+	// paused with AAMP TSB, so a full chunk cache would otherwise hold this download, and the TSB
+	// write that follows it, until playback resumes. Stop caching instead; the fragment goes to the
+	// TSB only.
+	bool slotFree = false;
+	while (!(slotFree = WaitForCachedFragmentInjected(MAX_WAIT_TIMEOUT_MS)) && !abort &&
+		   aamp->DownloadsAreEnabled() && !aamp->IsLocalAAMPTsbPausedWithoutUnderflow())
+	{
+		AAMPLOG_TRACE("[%s] Waiting for a free chunk cache slot", name);
+	}
+	if (!slotFree && !abort && aamp->IsLocalAAMPTsbPausedWithoutUnderflow())
+	{
+		AAMPLOG_INFO("[%s] Chunk cache full while paused with AAMP TSB, chunk not cached", name);
+	}
+	if (slotFree)
 	{
 		CachedFragment *cachedFragment = NULL;
 		cachedFragment = GetFetchBuffer(true);
