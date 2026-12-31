@@ -2299,6 +2299,15 @@ public:
 	void StopTrackDownloads(AampMediaType type);
 
 	/**
+	 *   @fn NotifySinkBufferFull
+	 *   @brief Tell the video track the sink buffer is full (ends initial
+	 *          fragment caching once AAMP's cache is full too).
+	 *
+	 *   @return void
+	 */
+	void NotifySinkBufferFull(AampMediaType type);
+
+	/**
  	 * @fn ResumeTrackDownloads
 	 *
 	 * @param[in] type Media type
@@ -4526,12 +4535,6 @@ protected:
 	 */
 	std::string GetContentTypString();
 
-	/**
-	 *   @fn NotifySinkBufferFull
-	 *
-	 *   @return void
- 	 */
-	void NotifySinkBufferFull(AampMediaType type);
 	/**
 	 * @fn ExtractDrmInitData
 	 */
