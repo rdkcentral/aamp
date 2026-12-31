@@ -406,23 +406,21 @@ void AampUnderflowMonitor::Run()
         // timer for the remaining drain time and wait rather than pausing the pipeline.
         // GetPositionMs() is safe to call under mMutex (same pattern used in
         // NotifyVideoFragment); mCurrentEndPosition is guarded by the same mutex.
+        const double posNow  = mAamp->GetPositionMs() / 1000.0;
+        const double bufLeft = mCurrentEndPosition - posNow;
+        if (bufLeft > kFalseAlarmGuardSec)
         {
-            const double posNow  = mAamp->GetPositionMs() / 1000.0;
-            const double bufLeft = mCurrentEndPosition - posNow;
-            if (bufLeft > kFalseAlarmGuardSec)
-            {
-                AAMPLOG_INFO("[video] deadline expired but %.3fs still buffered; "
-                             "rearming (period gap / live-edge stall, not underflow)",
-                             bufLeft);
-                RearmDeadline(bufLeft, rate);
-                continue;
-            }
-
+            AAMPLOG_INFO("[video] deadline expired but %.3fs still buffered; "
+                         "rearming (period gap / live-edge stall, not underflow)",
+                         bufLeft);
+            RearmDeadline(bufLeft, rate);
+            continue;
         }
 
         if (!mAamp->GetBufUnderFlowStatus())
         {
-            AAMPLOG_INFO("[video] underflow detected (deadline expired, rate=%.2f)", rate);
+            AAMPLOG_INFO("[video] underflow detected (deadline expired, rate=%.2f endPos=%.3f position=%.3f buffered=%.3f)",
+                         rate, mCurrentEndPosition, posNow, bufLeft);
             mDeadlineArmed = false;  // Disarm — resume path will rearm.
             // Record the start of the underflow episode.
             mUnderflowStartTime = Clock::now();

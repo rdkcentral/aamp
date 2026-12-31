@@ -34,6 +34,7 @@
 #include "MockAampConfig.h"
 #include "MockAampGstPlayer.h"
 #include "MockAampScheduler.h"
+#include "MockMediaProcessor.h"
 
 using ::testing::_;
 using ::testing::An;
@@ -847,6 +848,56 @@ TEST_F(TrackStateTests, GetNextFragmentPeriodInfo_WhenIndexIsEmpty)
 TEST_F(StreamAbstractionAAMP_HLSTest, StartInjectiontest)
 {
 	mStreamAbstractionAAMP_HLS->StartInjection();
+}
+
+/**
+ * @brief StartInjection resets the demuxer of every enabled track before it starts any
+ *        fragment injector.
+ *
+ * A running video injector hands its base PTS to the audio demuxer. If the audio demuxer
+ * were reset after the video injector had started, that base PTS would be discarded and
+ * audio would wait for it indefinitely. So when any demuxer is reset, no injector may be
+ * running yet, and every enabled injector must be running once StartInjection returns.
+ */
+TEST_F(StreamAbstractionAAMP_HLSTest, StartInjection_ResetsEveryDemuxerBeforeAnyInjectorStarts)
+{
+	const std::array<TrackType, 2> types{eTRACK_VIDEO, eTRACK_AUDIO};
+	const std::array<const char *, 2> names{"video", "audio"};
+	std::array<TrackState *, 2> tracks{};
+	std::array<std::shared_ptr<testing::NiceMock<MockMediaProcessor>>, 2> demuxers;
+
+	for (size_t i = 0; i < types.size(); i++)
+	{
+		TrackState *&track = mStreamAbstractionAAMP_HLS->trackState[types[i]];
+		if (track == nullptr)
+		{
+			track = new TrackState(types[i], mStreamAbstractionAAMP_HLS, mPrivateInstanceAAMP, names[i]);
+		}
+		track->enabled = true;
+		demuxers[i] = std::make_shared<testing::NiceMock<MockMediaProcessor>>();
+		track->playContext = demuxers[i];
+		tracks[i] = track;
+	}
+
+	for (auto &demuxer : demuxers)
+	{
+		EXPECT_CALL(*demuxer, reset()).WillOnce(Invoke([&tracks]() {
+			for (TrackState *track : tracks)
+			{
+				EXPECT_FALSE(track->isFragmentInjectorThreadStarted())
+					<< "demuxer reset after the " << track->name << " injector started";
+			}
+		}));
+	}
+
+	mStreamAbstractionAAMP_HLS->StartInjection();
+
+	for (TrackState *track : tracks)
+	{
+		EXPECT_TRUE(track->isFragmentInjectorThreadStarted()) << track->name;
+	}
+
+	mStreamAbstractionAAMP_HLS->StopInjection();
 }
 
 // Define a test case for the GetPlaylistURI function for eTRACK_VIDEO

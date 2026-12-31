@@ -1911,6 +1911,37 @@ event-specific properties; properties that are conditional are identified.
 - Supported UVE version 0.7 and above.
 - Fired when a tune or playback error occurs.
 
+### playbackWarning
+
+**Event Payload:**
+- sessionId: string Refer to [load](#load-uri_autoplay_tuneparams) API for details
+- code: number (major warning code)
+- subCode: number (warning sub-code scoped to `code`; download warnings use the
+  HTTP status or CURLcode)
+- description: string
+
+**Warning Codes:**
+
+| `code` | Warning | `subCode` | Condition |
+| ------ | ------- | --------- | --------- |
+| 10 | `AAMP_WARN_RETUNE` | 1 | HDCP compliance recovery |
+| 10 | `AAMP_WARN_RETUNE` | 2 | Underflow spike |
+| 10 | `AAMP_WARN_RETUNE` | 3 | PTS error |
+| 20 | `AAMP_WARN_MANIFEST_DOWNLOAD_FAILED` | HTTP status or CURLcode | Manifest download failure |
+| 30 | `AAMP_WARN_FRAGMENT_DOWNLOAD_FAILED` | HTTP status or CURLcode | Fragment download failure |
+| 40 | `AAMP_WARN_MANIFEST_STALL` | 1 | Manifest refresh stalled or stopped progressing |
+
+For download warnings, `subCode` contains the HTTP response status when an HTTP
+response was received; otherwise, it contains the numeric libcurl `CURLcode`.
+For example, HTTP 404 is reported as `404`, while
+`CURLE_OPERATION_TIMEDOUT` is reported as `28`.
+
+**Description:**
+- Reports a non-fatal, recoverable playback condition. Use `code` and
+  `subCode` to identify the warning category and failure reason;
+  `description` provides further detail. This event is distinct from
+  `playbackFailed`, which reports a tune or playback error.
+
 ---
 
 ### playbackSpeedChanged
