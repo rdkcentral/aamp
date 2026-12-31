@@ -994,6 +994,8 @@ void PlayerInstanceAAMP::SetRateInternal(float rate,int overshootcorrection)
 					if(aamp->IsLocalAAMPTsb() && !aamp->IsLocalAAMPTsbInjection())
 					{
 						retValue = false; // Skip common notification to prevent premature state change
+						aamp->SaveAdProgressContext();
+						aamp->mPauseResumeSeekInProgress.store(true);
 						aamp->SetState(eSTATE_SEEKING);
 						aamp->seek_pos_seconds = aamp->GetPositionSeconds();
 						aamp->ArmDeferredSpeedChangedEvent(false);
@@ -1003,6 +1005,10 @@ void PlayerInstanceAAMP::SetRateInternal(float rate,int overshootcorrection)
 							PrivateInstanceAAMP::SetRateProtect setRateLock(aamp);
 							aamp->TuneHelper(eTUNETYPE_SEEK, false);
 						}
+						const long long resumePositionMs =
+							aamp->GetPositionMilliseconds();
+						aamp->RestoreAdProgressContext(resumePositionMs);
+						aamp->mPauseResumeSeekInProgress.store(false);
 						// Notify speed change without state transition (keeps eSTATE_SEEKING)
 						// State will naturally transition to PLAYING when NotifyFirstBufferProcessed() is called after fragments arrive
 						aamp->NotifySpeedChanged(aamp->rate, false);

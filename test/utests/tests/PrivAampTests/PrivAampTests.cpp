@@ -2154,6 +2154,64 @@ TEST_F(PrivAampTests,MonitorProgressTest6)
 	p_aamp->MonitorProgress(sync,beginningOfStream);
 }
 
+TEST_F(PrivAampTests, ReportAdProgressSkipsPausedPipeline)
+{
+	p_aamp->mDownloadsEnabled = true;
+	p_aamp->mAdProgressId = "ad-1";
+	p_aamp->mAdAbsoluteStartTime = 1000;
+	p_aamp->mAdDuration = 10000;
+	p_aamp->mSinkPaused = true;
+
+	EXPECT_CALL(*g_mockAampEventManager,
+		SendEvent(AnEventOfType(AAMP_EVENT_AD_PLACEMENT_PROGRESS), _))
+		.Times(0);
+
+	p_aamp->ReportAdProgress(6000);
+}
+
+TEST_F(PrivAampTests, TeardownStreamPreservesAdStateForPauseResume)
+{
+	p_aamp->mAdProgressId = "ad-1";
+	p_aamp->mAdCurOffset = 10;
+	p_aamp->mAdDuration = 20000;
+	p_aamp->mAdAbsoluteStartTime = 100000;
+	p_aamp->mPauseResumeSeekInProgress = true;
+
+	p_aamp->TeardownStream(false);
+
+	EXPECT_EQ(p_aamp->mAdProgressId, "ad-1");
+	EXPECT_EQ(p_aamp->mAdCurOffset, 10U);
+	EXPECT_EQ(p_aamp->mAdDuration, 20000U);
+	EXPECT_EQ(p_aamp->mAdAbsoluteStartTime, 100000U);
+
+	p_aamp->mPauseResumeSeekInProgress = false;
+	p_aamp->TeardownStream(false);
+
+	EXPECT_TRUE(p_aamp->mAdProgressId.empty());
+}
+
+TEST_F(PrivAampTests, RestoreAdProgressContextValidatesPosition)
+{
+	p_aamp->mAdProgressId = "ad-1";
+	p_aamp->mAdCurOffset = 10;
+	p_aamp->mAdDuration = 20000;
+	p_aamp->mAdAbsoluteStartTime = 100000;
+
+	p_aamp->SaveAdProgressContext();
+	p_aamp->mAdProgressId.clear();
+	p_aamp->RestoreAdProgressContext(105000);
+
+	EXPECT_EQ(p_aamp->mAdProgressId, "ad-1");
+	EXPECT_EQ(p_aamp->mAdDuration, 20000U);
+	EXPECT_EQ(p_aamp->mAdAbsoluteStartTime, 100000U);
+
+	p_aamp->SaveAdProgressContext();
+	p_aamp->RestoreAdProgressContext(130000);
+
+	EXPECT_TRUE(p_aamp->mAdProgressId.empty());
+	EXPECT_EQ(p_aamp->mAdDuration, 0U);
+}
+
 /**
  * @brief Test MonitorProgress when rewinding reaches the beginning of the TSB.
  * Verifies that PlayFromTsbStart() is called and rate is reset to normal play.

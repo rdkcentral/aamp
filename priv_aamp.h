@@ -1230,6 +1230,16 @@ public:
 	uint32_t mAdDuration;
 	uint64_t mAdAbsoluteStartTime;			/**< Start time of Ad */
 	std::string mAdProgressId;
+	struct AdProgressContext
+	{
+		std::string adId;			///< Placement identifier
+		uint64_t absoluteStartTime{0};		///< Absolute ad start position in ms
+		uint32_t duration{0};			///< Placement duration in ms
+		uint32_t offset{0};			///< Placement start offset in percent
+		bool valid{false};			///< true when the context can be restored
+	};
+	AdProgressContext mPauseResumeAdProgressContext;
+	std::atomic<bool> mPauseResumeSeekInProgress{false};	/**< true while rebuilding the pipeline for pause-resume */
 	bool discardEnteringLiveEvt;
 	bool mIsRetuneInProgress;
 	std::condition_variable_any mCondDiscontinuity;
@@ -2026,6 +2036,19 @@ public:
 	 *   @return void
 	 */
 	void ReportAdProgress(double positionMs = -1);
+
+	/**
+	 * @brief Save the active ad placement across a pause-resume seek.
+	 */
+	void SaveAdProgressContext();
+
+	/**
+	 * @brief Restore the saved ad placement when the position is still inside it.
+	 *
+	 * @param[in] positionMs Position after the TSB pipeline has been rebuilt;
+	 *                       negative means that the position is unavailable
+	 */
+	void RestoreAdProgressContext(int64_t positionMs);
 
 	/**
 	 *   @fn GetDurationMs
