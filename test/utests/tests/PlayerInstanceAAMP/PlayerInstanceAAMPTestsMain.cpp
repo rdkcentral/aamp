@@ -31,6 +31,7 @@
 #include "MockAampStreamSinkManager.h"
 #include "MockAampMPDDownloader.h"
 #include "main_aamp.h"
+#include "PlayerInstanceAAMPTestPeer.h"
 
 using ::testing::_;
 using ::testing::Return;
@@ -56,9 +57,8 @@ protected:
 			gpGlobalConfig =  new AampConfig();
 		}
 
-		mPrivateInstanceAAMP = new PrivateInstanceAAMP(gpGlobalConfig);
 		mPlayerInstance = new PlayerInstanceAAMP();
-		mPlayerInstance->aamp = mPrivateInstanceAAMP;
+		mPrivateInstanceAAMP = &PlayerInstanceAAMPTestPeer::Engine(*mPlayerInstance);
 		g_mockAampConfig = std::make_shared<NiceMock<MockAampConfig>>();
 		g_mockAampScheduler = std::make_shared<MockAampScheduler>();
 		g_mockPrivateInstanceAAMP = std::make_shared<MockPrivateInstanceAAMP>();
@@ -88,7 +88,8 @@ protected:
 		g_mockStreamAbstractionAAMP.reset();
 		g_mockStreamAbstractionAAMP =nullptr;
 
-		delete mPrivateInstanceAAMP;
+		delete mPlayerInstance;
+		mPlayerInstance = nullptr;
 		mPrivateInstanceAAMP = nullptr;
 
 		g_mockAampGstPlayer.reset();

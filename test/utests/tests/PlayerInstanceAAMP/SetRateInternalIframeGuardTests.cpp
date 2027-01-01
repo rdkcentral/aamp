@@ -69,7 +69,7 @@ protected:
             SetRateInternal(rate, overshootcorrection);
         }
 
-        PrivateInstanceAAMP *GetPrivAamp() { return aamp; }
+        ::PrivateInstanceAAMP *GetPrivAamp() { return aamp; }
     };
 
     TestablePIA         *mPlayer{};

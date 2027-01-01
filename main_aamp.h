@@ -59,6 +59,7 @@
 #include "VideoZoomMode.h"
 #include "StreamSink.h"
 #include "TimedMetadata.h"
+#include "priv_aamp.h"
 
 /*! \mainpage
  *
@@ -85,17 +86,13 @@ void doFakeTune();
  * @class PlayerInstanceAAMP
  * @brief Player interface class for the JS plugin.
  */
-class PlayerInstanceAAMP
+class PlayerInstanceAAMP : private PrivateInstanceAAMP
 {
+	friend class PlayerInstanceAAMPTestPeer;
+
 public: // FIXME: this should be private, but some tests access it
 	class PrivateInstanceAAMP *aamp;  		  /**< AAMP player's private instance */
 	const std::vector<TimedMetadata> & GetTimedMetadata( void ) const;
-
-private:
-	std::shared_ptr<PrivateInstanceAAMP> sp_aamp; 	  /**< shared pointer for aamp resource */
-
-public:
-	AampConfig mConfig;
 
 	/**
 	 *   @fn PlayerInstanceAAMP

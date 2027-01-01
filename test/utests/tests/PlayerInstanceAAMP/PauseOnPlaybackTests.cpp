@@ -78,7 +78,7 @@ public:
     {
     }
 
-    PrivateInstanceAAMP* GetPrivAamp()
+    ::PrivateInstanceAAMP* GetPrivAamp()
     {
 	    return aamp;
     }
