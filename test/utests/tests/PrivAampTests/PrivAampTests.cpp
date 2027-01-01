@@ -2533,6 +2533,52 @@ TEST_F(PrivAampTests,SendAnomalyEventTest)
 	p_aamp->SendAnomalyEvent(ANOMALY_TRACE,"error event");
 }
 
+/**
+ * @brief Sends warning events asynchronously with their payload and session ID.
+ */
+TEST_F(PrivAampTests, SendMediaWarningEvent_WithListener_SendsWarning)
+{
+	const AAMPMediaWarningCode code = AAMP_WARN_FRAGMENT_DOWNLOAD_FAILED;
+	const int subCode = 404;
+	const std::string description = "Fragment request failed";
+	p_aamp->SetSessionId(session_id);
+
+	AAMPEventPtr sentEvent;
+	EXPECT_CALL(*g_mockAampEventManager,
+				IsEventListenerAvailable(AAMP_EVENT_WARNING))
+		.WillOnce(Return(true));
+	EXPECT_CALL(*g_mockAampEventManager,
+				SendEvent(_, AAMP_EVENT_ASYNC_MODE))
+		.WillOnce(::testing::SaveArg<0>(&sentEvent));
+
+	p_aamp->SendMediaWarningEvent(code, subCode, description);
+
+	ASSERT_NE(sentEvent, nullptr);
+	EXPECT_EQ(sentEvent->getType(), AAMP_EVENT_WARNING);
+	const auto warningEvent =
+		std::dynamic_pointer_cast<MediaWarningEvent>(sentEvent);
+	ASSERT_NE(warningEvent, nullptr);
+	EXPECT_EQ(warningEvent->getCode(), static_cast<int>(code));
+	EXPECT_EQ(warningEvent->getSubCode(), subCode);
+	EXPECT_EQ(warningEvent->getDescription(), description);
+	EXPECT_EQ(warningEvent->GetSessionId(), session_id);
+}
+
+/**
+ * @brief Does not send a warning when no warning listener is registered.
+ */
+TEST_F(PrivAampTests, SendMediaWarningEvent_WithoutListener_DoesNotSend)
+{
+	EXPECT_CALL(*g_mockAampEventManager,
+				IsEventListenerAvailable(AAMP_EVENT_WARNING))
+		.WillOnce(Return(false));
+	EXPECT_CALL(*g_mockAampEventManager, SendEvent(_, _)).Times(0);
+
+	p_aamp->SendMediaWarningEvent(AAMP_WARN_RETUNE,
+								  AAMP_WARN_RETUNE_PTS_ERROR,
+								  "Retune requested");
+}
+
 TEST_F(PrivAampTests,UpdateRefreshPlaylistIntervalTest)
 {
 	p_aamp->UpdateRefreshPlaylistInterval(12.43265);

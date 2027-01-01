@@ -565,6 +565,16 @@ private:
 	/// it.  Reset whenever m_positionPending is (re)armed.
 	std::atomic<bool> m_pendingPositionFlushClaimed{false};
 
+	std::atomic<bool> m_anchorAtFirstSample{false};
+
+	void AnchorSourcesAtFirstSample(double position);
+
+	std::atomic<bool> m_seekDoneWithNoDataSince{false};
+
+	bool CanRepositionWithoutSeek(int rate) const;
+
+	void RepositionSegmentWithoutSeek(int64_t posNs, int rate);
+
 	/// Arms the deferred-flush window: resets the claim so the next elected
 	/// sample may drive MaybeFlushForPendingPosition(), then sets
 	/// m_positionPending.  Shared by every call site that needs to mark a
@@ -688,6 +698,20 @@ private:
 	 * Caller must hold m_attachMutex and verify m_pipeline is non-null.
 	 */
 	void AttachSource(AampRialtoMediaSource &source, MediaCodecInfo &codecInfo);
+
+	/**
+	 * @brief Attach every unattached source using only the codec format.
+	 *
+	 * Used for HLS-TS elementary-stream input, where there is no init
+	 * fragment to derive caps from.  All sources are attached together to
+	 * avoid a deadlock, as muxed HLS-TS uses a single injection thread.
+	 */
+	void AttachAllSourcesForEs();
+
+	/// Forward an ID3 packet to the ID3 metadata handler, as AAMPGstPlayer does.
+	void NotifyId3IfPresent(AampMediaType mediaType,
+		const std::vector<uint8_t> &buffer,
+		double fpts, double fdts, double fDuration);
 
 	/**
 	 * @brief Apply m_audioVolume to the current pipeline.

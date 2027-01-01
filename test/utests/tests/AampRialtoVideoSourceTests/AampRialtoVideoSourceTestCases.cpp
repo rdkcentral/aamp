@@ -797,6 +797,95 @@ TEST_F(AampRialtoVideoSourceTest,
 }
 
 // ---------------------------------------------------------------------------
+// Sink-full (enough-data) notification
+// ---------------------------------------------------------------------------
+
+/**
+ * @test AampRialtoVideoSource_InjectOneSample_NoRequestAfterData_ReportsSinkFull
+ * @brief The sink-full callback fires when the injector has to wait for a
+ *        needData after the pipeline has taken data, but not before any
+ *        data has flowed (start-up, where the pipeline has not asked yet).
+ */
+TEST_F(AampRialtoVideoSourceTest,
+	AampRialtoVideoSource_InjectOneSample_NoRequestAfterData_ReportsSinkFull)
+{
+	auto codecInfo = MakeH264CodecInfo();
+	m_source.attachOrUpdate(*m_pipelinePtr, codecInfo, nullptr, -1);
+
+	std::atomic<int> sinkFullCount{0};
+	m_source.setSinkFullCallback([&] { ++sinkFullCount; });
+
+	ON_CALL(*m_pipelinePtr, addSegment(_, _))
+		.WillByDefault(Return(firebolt::rialto::AddSegmentStatus::OK));
+	ON_CALL(*m_pipelinePtr, haveData(_, _)).WillByDefault(Return(true));
+
+	uint8_t data[] = {0x01, 0x02};
+	auto makeSample = [&](double pts) {
+		AampMediaSample sample;
+		sample.mData = std::shared_ptr<const uint8_t>(data, [](const uint8_t *){});
+		sample.mDataSize = sizeof(data);
+		sample.mPts = pts;
+		sample.mDuration = 0.033;
+		return sample;
+	};
+	auto waitForInjectorActive = [&] {
+		auto &st = m_source.state();
+		const auto deadline = std::chrono::steady_clock::now() +
+			std::chrono::milliseconds(200);
+		while (std::chrono::steady_clock::now() < deadline)
+		{
+			{
+				std::lock_guard<std::mutex> lock(st.mu);
+				if (st.injectorActive)
+				{
+					return true;
+				}
+			}
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		}
+		return false;
+	};
+	auto stagePendingRequest = [&](uint32_t requestId) {
+		auto &st = m_source.state();
+		std::lock_guard<std::mutex> lock(st.mu);
+		st.hasPending        = true;
+		st.pendingRequestId  = requestId;
+		st.pendingFrameCount = 1;
+	};
+
+	// No data has flowed yet: waiting for the first needData is not "full".
+	{
+		uint64_t gen = m_source.captureGeneration();
+		std::thread injector([&] {
+			m_source.injectOneSample(*m_pipelinePtr, gen, makeSample(1.0), nullptr);
+		});
+		ASSERT_TRUE(waitForInjectorActive());
+		stagePendingRequest(7);
+		m_source.state().cv.notify_all();
+		injector.join();
+	}
+	EXPECT_EQ(sinkFullCount.load(), 0);
+
+	// Data has flowed and the pipeline stopped asking: report sink full.
+	{
+		uint64_t gen = m_source.captureGeneration();
+		std::thread injector([&] {
+			m_source.injectOneSample(*m_pipelinePtr, gen, makeSample(1.033), nullptr);
+		});
+		ASSERT_TRUE(waitForInjectorActive());
+		const auto deadline = std::chrono::steady_clock::now() +
+			std::chrono::milliseconds(200);
+		while (sinkFullCount.load() == 0 && std::chrono::steady_clock::now() < deadline)
+		{
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		}
+		m_source.unblockInjection(m_pipelinePtr, "test");
+		injector.join();
+	}
+	EXPECT_GE(sinkFullCount.load(), 1);
+}
+
+// ---------------------------------------------------------------------------
 // EOS signaling
 // ---------------------------------------------------------------------------
 

@@ -117,6 +117,9 @@ protected:
         FRIEND_TEST(MpdTests, GetCurrentAdStartTimeSeconds_SecondAd);
         FRIEND_TEST(MpdTests, GetCurrentAdStartTimeSeconds_NoBreakId);
         FRIEND_TEST(MpdTests, GetCurrentAdStartTimeSeconds_BreakAtStreamStart);
+        FRIEND_TEST(MpdTests, GetCurrentAdStartTimeSeconds_FirstAdInSplitPeriod);
+        FRIEND_TEST(MpdTests, GetCurrentAdStartTimeSeconds_FirstAdInBreakPeriod);
+        FRIEND_TEST(MpdTests, GetCurrentAdStartTimeSeconds_FirstAdInSplitPeriodStartUnknown);
 
         /**
          * @brief Creates and injects a real CDAIObjectMPD so that
@@ -596,4 +599,81 @@ TEST_F(MpdTests, GetCurrentAdStartTimeSeconds_BreakAtStreamStart)
 
         // Expected: 0.0 + 10000/1000 = 10.0 — must NOT return -1.0
         EXPECT_DOUBLE_EQ(stub.GetCurrentAdStartTimeSeconds(), 10.0);
+}
+
+/**
+ * @brief First ad of a break that started in an earlier period, playing in the split period
+ *        that carries the rest of it (as after a seek into the split part): the ad starts at
+ *        the start of the break, not at the start of the split period.
+ *
+ * Break "2" starts at 50 s; the current base period is "3".
+ */
+TEST_F(MpdTests, GetCurrentAdStartTimeSeconds_FirstAdInSplitPeriod)
+{
+        EXPECT_CALL(*g_mockPrivateInstanceAAMP, DownloadsAreEnabled()).WillRepeatedly(Return(false));
+        TestableStreamAbstractionAAMP_MPD stub(mPrivateInstanceAAMP);
+        stub.CreateCDAIObject(mPrivateInstanceAAMP);
+        ASSERT_NE(stub.mCdaiObject, nullptr);
+
+        AdNode ad0;
+        ad0.duration = 15000;
+        auto ads = std::make_shared<std::vector<AdNode>>();
+        ads->push_back(ad0);
+
+        AdBreakObject abObj;
+        abObj.mAbsoluteAdBreakStartTime = 50.0;
+        stub.mCdaiObject->mAdBreaks["2"] = abObj;
+        stub.mCdaiObject->mCurPlayingBreakId = "2";
+        stub.mCdaiObject->mCurAds = ads;
+        stub.mCdaiObject->mCurAdIdx = 0;
+        stub.mCdaiObject->mAdState = AdState::IN_ADBREAK_AD_PLAYING;
+        stub.mBasePeriodId = "3";
+
+        EXPECT_DOUBLE_EQ(stub.GetCurrentAdStartTimeSeconds(), 50.0);
+}
+
+/**
+ * @brief First ad of a break that starts in the current period: the ad starts at the period
+ *        start, so no seed is returned.
+ */
+TEST_F(MpdTests, GetCurrentAdStartTimeSeconds_FirstAdInBreakPeriod)
+{
+        EXPECT_CALL(*g_mockPrivateInstanceAAMP, DownloadsAreEnabled()).WillRepeatedly(Return(false));
+        TestableStreamAbstractionAAMP_MPD stub(mPrivateInstanceAAMP);
+        stub.CreateCDAIObject(mPrivateInstanceAAMP);
+        ASSERT_NE(stub.mCdaiObject, nullptr);
+
+        auto ads = std::make_shared<std::vector<AdNode>>(1);
+        AdBreakObject abObj;
+        abObj.mAbsoluteAdBreakStartTime = 50.0;
+        stub.mCdaiObject->mAdBreaks["2"] = abObj;
+        stub.mCdaiObject->mCurPlayingBreakId = "2";
+        stub.mCdaiObject->mCurAds = ads;
+        stub.mCdaiObject->mCurAdIdx = 0;
+        stub.mCdaiObject->mAdState = AdState::IN_ADBREAK_AD_PLAYING;
+        stub.mBasePeriodId = "2";
+
+        EXPECT_DOUBLE_EQ(stub.GetCurrentAdStartTimeSeconds(), -1.0);
+}
+
+/**
+ * @brief First ad of a break that started in an earlier period whose start is not known yet:
+ *        no seed is returned.
+ */
+TEST_F(MpdTests, GetCurrentAdStartTimeSeconds_FirstAdInSplitPeriodStartUnknown)
+{
+        EXPECT_CALL(*g_mockPrivateInstanceAAMP, DownloadsAreEnabled()).WillRepeatedly(Return(false));
+        TestableStreamAbstractionAAMP_MPD stub(mPrivateInstanceAAMP);
+        stub.CreateCDAIObject(mPrivateInstanceAAMP);
+        ASSERT_NE(stub.mCdaiObject, nullptr);
+
+        auto ads = std::make_shared<std::vector<AdNode>>(1);
+        stub.mCdaiObject->mAdBreaks["2"] = AdBreakObject{};
+        stub.mCdaiObject->mCurPlayingBreakId = "2";
+        stub.mCdaiObject->mCurAds = ads;
+        stub.mCdaiObject->mCurAdIdx = 0;
+        stub.mCdaiObject->mAdState = AdState::IN_ADBREAK_AD_PLAYING;
+        stub.mBasePeriodId = "3";
+
+        EXPECT_DOUBLE_EQ(stub.GetCurrentAdStartTimeSeconds(), -1.0);
 }

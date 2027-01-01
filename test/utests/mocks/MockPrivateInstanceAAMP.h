@@ -127,11 +127,13 @@ public:
 	MOCK_METHOD(void, EnableLatencyMonitor, (bool enabled));
 	MOCK_METHOD(bool, IsLatencyMonitorEnabled, (), (const));
 	MOCK_METHOD(void, UpdateVideoEndMetrics, (double adjustedRate));
+	MOCK_METHOD(void, UpdateVideoEndMetrics, (AampMediaType mediaType, BitsPerSecond bitrate, int curlOrHTTPCode, const std::string& strUrl, double duration, double curlDownloadTime));
 	MOCK_METHOD(void, NotifyReservationComplete, (const std::string& reservationId));
 	MOCK_METHOD(void, LoadIDX, (ProfilerBucketType bucketType, std::string fragmentUrl, std::string& effectiveUrl, std::vector<uint8_t>& fragment, unsigned int curlInstance, const char *range, int& http_code, double *downloadTime, AampMediaType mediaType, int *fogError));
 	MOCK_METHOD(void, UpdateUseSinglePipeline, ());
 	MOCK_METHOD(void, ResumeTrackDownloads, (AampMediaType type));
 	MOCK_METHOD(void, StopTrackDownloads, (AampMediaType type));
+	MOCK_METHOD(void, NotifySinkBufferFull, (AampMediaType type));
 	MOCK_METHOD(bool, HandleManifestRefreshFailureOnBuffering, ());
 };
 
