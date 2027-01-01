@@ -92,7 +92,7 @@ class PlayerInstanceAAMP : private PrivateInstanceAAMP
 
 public: // FIXME: this should be private, but some tests access it
 	class PrivateInstanceAAMP *aamp;  		  /**< AAMP player's private instance */
-	const std::vector<TimedMetadata> & GetTimedMetadata( void ) const;
+	using PrivateInstanceAAMP::GetTimedMetadata;
 
 	/**
 	 *   @fn PlayerInstanceAAMP
@@ -186,14 +186,14 @@ public: // FIXME: this should be private, but some tests access it
 	 * @brief Notify AAMP that ad reservation is complete for a given reservationId
 	 * @param[in] reservationId The reservation identifier
 	 */
-	void NotifyReservationComplete(const std::string& reservationId);
+	using PrivateInstanceAAMP::NotifyReservationComplete;
 
 	/**
 	 * @brief Cancel ad reservation
 	 *   @param[in]  cancelAtReservationId - Reservation Id at which the cancellation has to be done.
 	 *   @return void
 	 */
-	void CancelReservation(const std::string& cancelAtReservationId);
+	using PrivateInstanceAAMP::CancelReservation;
 
 	/**
 	 * @brief Register a VOD ad-break insertion point.
@@ -202,14 +202,13 @@ public: // FIXME: this should be private, but some tests access it
 	 * @param[in] breakDurationSec  Advisory break duration in seconds
 	 * @param[in] breakType         "preroll", "midroll", or "postroll"
 	 */
-	void RegisterVodAdBreak(const std::string &breakId, double insertionPointSec,
-	                        double breakDurationSec, const std::string &breakType);
+	using PrivateInstanceAAMP::RegisterVodAdBreak;
 
 	/**
 	 * @brief Cancel a registered VOD ad-break that has not yet started.
 	 * @param[in] breakId Break identifier previously passed to RegisterVodAdBreak()
 	 */
-	void CancelVodAdBreak(const std::string &breakId);
+	using PrivateInstanceAAMP::CancelVodAdBreak;
 
 	/**
 	 *   @fn SetUserAgent
@@ -291,7 +290,7 @@ public: // FIXME: this should be private, but some tests access it
 	 *   @param[in]  listener - pointer to implementation of EventListener to receive events.
 	 *   @return void
 	 */
-	void RegisterEvent(AAMPEventType type, EventListener* listener);
+	using PrivateInstanceAAMP::RegisterEvent;
 
 	/**
 	 *   @fn RegisterEvents
@@ -308,7 +307,7 @@ public: // FIXME: this should be private, but some tests access it
 	 *   @param[in]  eventListener - pointer to implementation of EventListener to receive events.
 	 *   @return void
 	 */
-	void UnRegisterEvents(EventListener* eventListener);
+	using PrivateInstanceAAMP::UnRegisterEvents;
 
 	/**
 	 *   @fn SetVideoRectangle
@@ -501,7 +500,7 @@ public: // FIXME: this should be private, but some tests access it
 	 *
 	 *   @return Preferred DRM type
 	 */
-	DRMSystems GetPreferredDRM();
+	using PrivateInstanceAAMP::GetPreferredDRM;
 
 	/**
 	 *   @fn  SetStereoOnlyPlayback
@@ -874,7 +873,7 @@ public: // FIXME: this should be private, but some tests access it
 	 *   @param[in] url Ad URL
 	 *   @return void
 	 */
-	void SetAlternateContents(const std::string &adBreakId, const std::string &adId, const std::string &url);
+	using PrivateInstanceAAMP::SetAlternateContents;
 
 	/**
 	 *   @fn ManageAsyncTuneConfig
@@ -996,7 +995,7 @@ public: // FIXME: this should be private, but some tests access it
 	 *
 	 *   @return void
 	 */
-	void SetVideoTracks(std::vector<BitsPerSecond> bitrates);
+	using PrivateInstanceAAMP::SetVideoTracks;
 
 	/**
 	 *   @fn GetAvailableAudioTracks
@@ -1028,11 +1027,11 @@ public: // FIXME: this should be private, but some tests access it
 	 *
 	 *   @return void
 	 */
-	void SetAppName(std::string name);
+	using PrivateInstanceAAMP::SetAppName;
 	/**
 	 * @brief Return the associated application name
 	 */
-	std::string GetAppName();
+	using PrivateInstanceAAMP::GetAppName;
 
 	/**
 	 *   @fn SetPreferredLanguages
@@ -1058,7 +1057,7 @@ public: // FIXME: this should be private, but some tests access it
 	 *   @param[in] languageList - string with comma-delimited language list in ISO-639
 	 *   @return void
 	 */
-	void SetPreferredTextLanguages(const char* param);
+	using PrivateInstanceAAMP::SetPreferredTextLanguages;
 
 	/**
 	 *   @fn SetAudioTrack
@@ -1156,7 +1155,7 @@ public: // FIXME: this should be private, but some tests access it
 	 * @return Minimum bitrate value
 	 *
 	 */
-	BitsPerSecond GetMinimumBitrate(void);
+	using PrivateInstanceAAMP::GetMinimumBitrate;
 
 	/**
 	 * @fn SetMaximumBitrate
@@ -1269,7 +1268,7 @@ public: // FIXME: this should be private, but some tests access it
 	 *
 	 *   @return json string
 	 */
-	std::string GetPreferredAudioProperties();
+	using PrivateInstanceAAMP::GetPreferredAudioProperties;
 
 	/**
 	 *   @fn GetPreferredTextProperties
@@ -1277,7 +1276,7 @@ public: // FIXME: this should be private, but some tests access it
 	 *
 	 *   @return text preferred properties in json format
 	 */
-	std::string GetPreferredTextProperties();
+	using PrivateInstanceAAMP::GetPreferredTextProperties;
 
 	/**
 	 *   @fn SetTextTrack
@@ -1310,7 +1309,7 @@ public: // FIXME: this should be private, but some tests access it
 	 *
 	 *   @return bool true (enabled) else false(disabled)
 	 */
-	bool GetCCStatus(void);
+	using PrivateInstanceAAMP::GetCCStatus;
 
 	/**
 	 *   @fn SetTextStyle
@@ -1319,7 +1318,7 @@ public: // FIXME: this should be private, but some tests access it
 	 *   @param[in] options - JSON formatted style options
 	 *   @return void
 	 */
-	void SetTextStyle(const std::string &options);
+	using PrivateInstanceAAMP::SetTextStyle;
 
 	/**
 	 *   @fn GetTextStyle
@@ -1396,7 +1395,7 @@ public: // FIXME: this should be private, but some tests access it
 	 *   @brief Enable Content Restrictions - lock
 	 *   @return void
 	 */
-	void EnableContentRestrictions();
+	using PrivateInstanceAAMP::EnableContentRestrictions;
 
 	/**
 	 *   @fn AsyncStartStop
@@ -1564,7 +1563,7 @@ public: // FIXME: this should be private, but some tests access it
 	*
 	* @param Processed manifest data  from app
 	*/
-	void updateManifest(const char *manifestData);
+	using PrivateInstanceAAMP::updateManifest;
 
 protected:
 		/**

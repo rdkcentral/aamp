@@ -21,7 +21,8 @@
 #include <gmock/gmock.h>
 #include <iostream>
 #include <fstream>
-#include "MockPlayerInstanceAAMP.h"
+#include "main_aamp.h"
+#include "MockPrivateInstanceAAMP.h"
 #include "AampcliSet.h"
 
 using ::testing::_;
@@ -32,19 +33,24 @@ class ExecuteTests : public ::testing::Test
 {
 protected:
     Set *mSet = nullptr;
+    PlayerInstanceAAMP *mPlayer = nullptr;
 
     void SetUp() override 
     {
         mSet = new Set();
 
-        g_mockPlayerInstanceAAMP = std::make_shared<MockPlayerInstanceAAMP>();
+        g_mockPrivateInstanceAAMP = std::make_shared<MockPrivateInstanceAAMP>();
+        mPlayer = new PlayerInstanceAAMP();
 
         mSet->registerSetCommands();
     }
     
     void TearDown() override 
     {
-        g_mockPlayerInstanceAAMP.reset();
+        delete mPlayer;
+        mPlayer = nullptr;
+
+        g_mockPrivateInstanceAAMP.reset();
 
         delete mSet;
         mSet =nullptr;
@@ -58,14 +64,14 @@ TEST_F(ExecuteTests, Set_CCStyle_NumberedOptions)
     char cmd2[] = "set ccStyle 2";
     char cmd3[] = "set ccStyle 3";
     
-    EXPECT_CALL(*g_mockPlayerInstanceAAMP, SetTextStyle(CC_OPTION_1)).Times(1);
-    mSet->execute(cmd1, g_mockPlayerInstanceAAMP.get());
+    EXPECT_CALL(*g_mockPrivateInstanceAAMP, SetTextStyle(CC_OPTION_1)).Times(1);
+    mSet->execute(cmd1, mPlayer);
 
-    EXPECT_CALL(*g_mockPlayerInstanceAAMP, SetTextStyle(CC_OPTION_2)).Times(1);
-    mSet->execute(cmd2, g_mockPlayerInstanceAAMP.get());
+    EXPECT_CALL(*g_mockPrivateInstanceAAMP, SetTextStyle(CC_OPTION_2)).Times(1);
+    mSet->execute(cmd2, mPlayer);
 
-    EXPECT_CALL(*g_mockPlayerInstanceAAMP, SetTextStyle(CC_OPTION_3)).Times(1);
-    mSet->execute(cmd3, g_mockPlayerInstanceAAMP.get());
+    EXPECT_CALL(*g_mockPrivateInstanceAAMP, SetTextStyle(CC_OPTION_3)).Times(1);
+    mSet->execute(cmd3, mPlayer);
 }
 
 // Test calling "set 45" (ccStyle) with an valid default option
@@ -73,8 +79,8 @@ TEST_F(ExecuteTests, Set_45_NumberedOptions)
 {
     char cmd1[] = "set 45 1";
     
-    EXPECT_CALL(*g_mockPlayerInstanceAAMP, SetTextStyle(CC_OPTION_1)).Times(1);
-    mSet->execute(cmd1, g_mockPlayerInstanceAAMP.get());
+    EXPECT_CALL(*g_mockPrivateInstanceAAMP, SetTextStyle(CC_OPTION_1)).Times(1);
+    mSet->execute(cmd1, mPlayer);
 }
 
 // Test calling "set ssStyle" with no parameter
@@ -82,8 +88,8 @@ TEST_F(ExecuteTests, Set_CCStyle_NoParameter)
 {
     char cmd[] = "set ccStyle ";
 
-    EXPECT_CALL(*g_mockPlayerInstanceAAMP, SetTextStyle(_)).Times(0);
-    mSet->execute(cmd, g_mockPlayerInstanceAAMP.get());
+    EXPECT_CALL(*g_mockPrivateInstanceAAMP, SetTextStyle(_)).Times(0);
+    mSet->execute(cmd, mPlayer);
 }
 
 // Test calling "set ssStyle" with an invalid default option
@@ -92,11 +98,11 @@ TEST_F(ExecuteTests, Set_CCStyle_InvalidNumberedOption)
     char cmd0[] = "set ccStyle 0";
     char cmd4[] = "set ccStyle 4";
 
-    EXPECT_CALL(*g_mockPlayerInstanceAAMP, SetTextStyle(_)).Times(0);
-    mSet->execute(cmd0, g_mockPlayerInstanceAAMP.get());
+    EXPECT_CALL(*g_mockPrivateInstanceAAMP, SetTextStyle(_)).Times(0);
+    mSet->execute(cmd0, mPlayer);
 
-    EXPECT_CALL(*g_mockPlayerInstanceAAMP, SetTextStyle(_)).Times(0);
-    mSet->execute(cmd4, g_mockPlayerInstanceAAMP.get());
+    EXPECT_CALL(*g_mockPrivateInstanceAAMP, SetTextStyle(_)).Times(0);
+    mSet->execute(cmd4, mPlayer);
 }
 
 // Test calling "set ssStyle" with a valid json file
@@ -118,8 +124,8 @@ TEST_F(ExecuteTests, Set_CCStyle_File)
     of.flush();
     of.close();
 
-    EXPECT_CALL(*g_mockPlayerInstanceAAMP, SetTextStyle(json)).Times(1);
-    mSet->execute(cmd, g_mockPlayerInstanceAAMP.get());
+    EXPECT_CALL(*g_mockPrivateInstanceAAMP, SetTextStyle(json)).Times(1);
+    mSet->execute(cmd, mPlayer);
 
     // Remove json file
     ASSERT_FALSE(std::remove(json_file));
@@ -145,8 +151,8 @@ TEST_F(ExecuteTests, Set_CCStyle_FileStartingWithNumber)
     of.flush();
     of.close();
 
-    EXPECT_CALL(*g_mockPlayerInstanceAAMP, SetTextStyle(json)).Times(1);
-    mSet->execute(cmd, g_mockPlayerInstanceAAMP.get());
+    EXPECT_CALL(*g_mockPrivateInstanceAAMP, SetTextStyle(json)).Times(1);
+    mSet->execute(cmd, mPlayer);
 
     // Remove json file
     ASSERT_FALSE(std::remove(json_file));
@@ -157,8 +163,8 @@ TEST_F(ExecuteTests, Set_CCStyle_MissingFile)
 {
     char cmd[] = "set ccStyle MissingFile";
 
-    EXPECT_CALL(*g_mockPlayerInstanceAAMP, SetTextStyle(_)).Times(0);
-    mSet->execute(cmd, g_mockPlayerInstanceAAMP.get());
+    EXPECT_CALL(*g_mockPrivateInstanceAAMP, SetTextStyle(_)).Times(0);
+    mSet->execute(cmd, mPlayer);
 }
 
 // Test calling "set ssStyle" with a file that exceeds the file path buffer
@@ -174,7 +180,7 @@ TEST_F(ExecuteTests, Set_CCStyle_FilenameExceedsMaxLength)
     }
     cmd[i] = 0;
 
-    EXPECT_CALL(*g_mockPlayerInstanceAAMP, SetTextStyle(_)).Times(0);
-    mSet->execute(cmd, g_mockPlayerInstanceAAMP.get());
+    EXPECT_CALL(*g_mockPrivateInstanceAAMP, SetTextStyle(_)).Times(0);
+    mSet->execute(cmd, mPlayer);
 }
 

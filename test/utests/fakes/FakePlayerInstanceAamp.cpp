@@ -18,15 +18,6 @@
 */
 
 #include "main_aamp.h"
-#include "MockPlayerInstanceAAMP.h"
-
-std::shared_ptr<MockPlayerInstanceAAMP> g_mockPlayerInstanceAAMP{};
-
-const std::vector<TimedMetadata> & PlayerInstanceAAMP::GetTimedMetadata( void ) const
-{
-	static std::vector<TimedMetadata> rc;
-	return rc;
-}
 
 
 	PlayerInstanceAAMP::PlayerInstanceAAMP(StreamSink* streamSink, std::function< void(const unsigned char *, int, int, int) > exportFrames, bool powerEvt) {  }
@@ -61,7 +52,6 @@ const std::vector<TimedMetadata> & PlayerInstanceAAMP::GetTimedMetadata( void ) 
 	void PlayerInstanceAAMP::SetSlowMotionPlayRate (float rate ) {  }
 	void PlayerInstanceAAMP::detach() {  }
 	void PlayerInstanceAAMP::RegisterEvents(EventListener* eventListener) {  }
-	void PlayerInstanceAAMP::UnRegisterEvents(EventListener* eventListener) {  }
 	void PlayerInstanceAAMP::SetVideoRectangle(int x, int y, int w, int h) {  }
 	void PlayerInstanceAAMP::SetVideoZoom(VideoZoomMode zoom) {  }
 	void PlayerInstanceAAMP::SetVideoMute(bool muted) {  }
@@ -107,7 +97,6 @@ const std::vector<TimedMetadata> & PlayerInstanceAAMP::GetTimedMetadata( void ) 
 	void PlayerInstanceAAMP::SetDownloadStartTimeout(int startTimeout) {  }
 	void PlayerInstanceAAMP::SetDownloadLowBWTimeout(int lowBWTimeout) {  }
 	void PlayerInstanceAAMP::SetPreferredSubtitleLanguage(const char*  language) {  }
-	void PlayerInstanceAAMP::SetAlternateContents(const std::string &adBreakId, const std::string &adId, const std::string &url) {  }
     void PlayerInstanceAAMP::ManageAsyncTuneConfig(const char*  url) {  }
 	void PlayerInstanceAAMP::SetAsyncTuneConfig(bool bValue) {  }
 	void PlayerInstanceAAMP::SetWesterosSinkConfig(bool bValue) {  }
@@ -119,10 +108,7 @@ const std::vector<TimedMetadata> & PlayerInstanceAAMP::GetTimedMetadata( void ) 
 	void PlayerInstanceAAMP::SetSslVerifyPeerConfig(bool bValue) {  }
 	void PlayerInstanceAAMP::SetNewABRConfig(bool bValue) {  }
 	void PlayerInstanceAAMP::SetNewAdBreakerConfig(bool bValue) {  }
-	void PlayerInstanceAAMP::SetVideoTracks(std::vector<BitsPerSecond> bitrates) {  }
-	void PlayerInstanceAAMP::SetAppName(std::string name) {  }
 	void PlayerInstanceAAMP::SetPreferredLanguages(const char*  languageList, const char *preferredRendition, const char *preferredType, const char*  codecList, const char*  labelList, const Accessibility *accessibilityItem, const char* preferredName) {  }
-	void PlayerInstanceAAMP::SetPreferredTextLanguages(const char*  param) {  }
 	void PlayerInstanceAAMP::SetAudioTrack(std::string language, std::string rendition, std::string type, std::string codec, unsigned int channel, std::string label) {  }
 	void PlayerInstanceAAMP::SetPreferredCodec(const char *codecList) {  }
 	void PlayerInstanceAAMP::SetPreferredLabels(const char *labelList) {  }
@@ -140,13 +126,6 @@ const std::vector<TimedMetadata> & PlayerInstanceAAMP::GetTimedMetadata( void ) 
 	void PlayerInstanceAAMP::SetAudioTrack(int trackId) {  }
 	void PlayerInstanceAAMP::SetTextTrack(int trackId, char *ccData) {  }
 	void PlayerInstanceAAMP::SetCCStatus(bool enabled) {  }
-	void PlayerInstanceAAMP::SetTextStyle(const std::string &options)
-    {
-    	if (g_mockPlayerInstanceAAMP != nullptr)
-    	{
-	    	g_mockPlayerInstanceAAMP->SetTextStyle(options);
-	    }
-    }
 	void PlayerInstanceAAMP::SetLanguageFormat(LangCodePreference preferredFormat, bool useRole) {  }
 	void PlayerInstanceAAMP::SetSessionToken(std::string sessionToken) {  }
 	void PlayerInstanceAAMP::SetMaxPlaylistCacheSize(int cacheSize) {  }
@@ -154,7 +133,6 @@ const std::vector<TimedMetadata> & PlayerInstanceAAMP::GetTimedMetadata( void ) 
 	void PlayerInstanceAAMP::SetReportVideoPTS(bool enabled) {  }
 	void PlayerInstanceAAMP::SetDisable4K(bool value) {  }
 	void PlayerInstanceAAMP::DisableContentRestrictions(long grace, long time, bool eventChange) {  }
-	void PlayerInstanceAAMP::EnableContentRestrictions() {  }
 	void PlayerInstanceAAMP::AsyncStartStop() {  }
 	void PlayerInstanceAAMP::PersistBitRateOverSeek(bool value) {  }
 	void PlayerInstanceAAMP::SetPausedBehavior(int behavior) {  }
@@ -165,13 +143,8 @@ const std::vector<TimedMetadata> & PlayerInstanceAAMP::GetTimedMetadata( void ) 
 	void PlayerInstanceAAMP::SetContentProtectionDataUpdateTimeout(int timeout) {  }
 	void PlayerInstanceAAMP::ProcessContentProtectionDataConfig(const char *jsonbuffer) {  }
 	void PlayerInstanceAAMP::SetRuntimeDRMConfigSupport(bool DynamicDRMSupported) {  }
-	void PlayerInstanceAAMP::NotifyReservationComplete(const std::string& reservationId) {  }
-	void PlayerInstanceAAMP::CancelReservation(const std::string& cancelAtReservationId) { }
-	void PlayerInstanceAAMP::RegisterVodAdBreak(const std::string &breakId, double insertionPointSec, double breakDurationSec, const std::string &breakType) { }
-	void PlayerInstanceAAMP::CancelVodAdBreak(const std::string &breakId) { }
 	bool PlayerInstanceAAMP::IsLive() { return false; }
 	bool PlayerInstanceAAMP::GetVideoMute(void) { return false; }
-	bool PlayerInstanceAAMP::GetCCStatus(void) { return false; }
 	bool PlayerInstanceAAMP::SetThumbnailTrack(int thumbIndex) { return false; }
 	bool PlayerInstanceAAMP::InitAAMPConfig(const char *jsonStr) { return false; }
 	int PlayerInstanceAAMP::GetVideoZoom(void) { return 0; }
@@ -185,14 +158,12 @@ const std::vector<TimedMetadata> & PlayerInstanceAAMP::GetTimedMetadata( void ) 
 	long PlayerInstanceAAMP::GetAudioBitrate(void) { return 0; }
 	long PlayerInstanceAAMP::GetInitialBitrate(void) { return 0; }
 	long PlayerInstanceAAMP::GetInitialBitrate4k(void) { return 0; }
-	long PlayerInstanceAAMP::GetMinimumBitrate(void) { return 0; }
 	long PlayerInstanceAAMP::GetMaximumBitrate(void) { return 0; }
 	double PlayerInstanceAAMP::GetPlaybackPosition(void) { return 0; }
 	double PlayerInstanceAAMP::GetPlaybackDuration(void) { return 0; }
 	std::string PlayerInstanceAAMP::GetAudioLanguage() { return ""; }
 	std::string PlayerInstanceAAMP::GetDRM() { return ""; }
 	std::string PlayerInstanceAAMP::GetPreferredLanguages() { return ""; }
-	DRMSystems PlayerInstanceAAMP::GetPreferredDRM() { return eDRM_NONE; }
 	std::vector<BitsPerSecond> PlayerInstanceAAMP::GetVideoBitrates(void) { static std::vector<BitsPerSecond> temp; return temp; }
 	std::vector<BitsPerSecond> PlayerInstanceAAMP::GetAudioBitrates(void) { static std::vector<BitsPerSecond> temp; return temp; }
 	std::string PlayerInstanceAAMP::GetManifest(void) { return {}; }
@@ -202,8 +173,6 @@ const std::vector<TimedMetadata> & PlayerInstanceAAMP::GetTimedMetadata( void ) 
 	std::string PlayerInstanceAAMP::GetVideoRectangle() { return {}; }
 	std::string PlayerInstanceAAMP::GetAudioTrackInfo() { return {}; }
 	std::string PlayerInstanceAAMP::GetTextTrackInfo() { return {}; }
-	std::string PlayerInstanceAAMP::GetPreferredAudioProperties() { return {}; }
-	std::string PlayerInstanceAAMP::GetPreferredTextProperties() { return {}; }
 	std::string PlayerInstanceAAMP::GetTextStyle() { return {}; }
 	std::string PlayerInstanceAAMP::GetAvailableThumbnailTracks(void) { return {}; }
 	std::string PlayerInstanceAAMP::GetThumbnails(double tStart, double tEnd) { return {}; }
@@ -211,7 +180,6 @@ const std::vector<TimedMetadata> & PlayerInstanceAAMP::GetTimedMetadata( void ) 
 	std::string PlayerInstanceAAMP::GetPlaybackStats() { return {}; }
 	std::string PlayerInstanceAAMP::GetVideoPlaybackQuality(void) { return {}; }
 	bool PlayerInstanceAAMP::SetUserAgent(std::string &userAgent){ return false; }
-	void PlayerInstanceAAMP::updateManifest(const char *manifestData){}
 	bool PlayerInstanceAAMP::IsJsInfoLoggingEnabled(void){ return false; }
 	bool PlayerInstanceAAMP::IsOOBCCRenderingSupported(void){ return false; }
 	int PlayerInstanceAAMP::GetId(void){ return 0; }

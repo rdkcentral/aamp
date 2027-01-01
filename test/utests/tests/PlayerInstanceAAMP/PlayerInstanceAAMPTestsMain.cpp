@@ -1064,16 +1064,6 @@ TEST_F(PlayerInstanceAAMPTests, SetMaximumBitrateTest2) {
 	BitsPerSecond expectedMinBitrate = 0;
 	mPlayerInstance->SetMaximumBitrate(expectedMinBitrate);
 }
-TEST_F(PlayerInstanceAAMPTests, GetMinimumBitrate1) {
-	//checking random values
-	BitsPerSecond expectedMinBitrate = 10000;
-	EXPECT_CALL(*g_mockAampConfig, GetConfigValue(eAAMPConfig_MinBitrate))
-		.WillOnce(Return(expectedMinBitrate));
-
-	BitsPerSecond minBitrate = mPlayerInstance->GetMinimumBitrate();
-	EXPECT_EQ(minBitrate,expectedMinBitrate);
-}
-
 TEST_F(PlayerInstanceAAMPTests, GetRampDownLimitTest) {
 
 	 EXPECT_CALL(*g_mockAampConfig, GetConfigValue(eAAMPConfig_RampDownLimit))

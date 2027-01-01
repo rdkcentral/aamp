@@ -755,6 +755,10 @@ bool PrivateInstanceAAMP::GetCCStatus(void)
 
 void PrivateInstanceAAMP::SetTextStyle(const std::string &options)
 {
+	if (g_mockPrivateInstanceAAMP != nullptr)
+	{
+		g_mockPrivateInstanceAAMP->SetTextStyle(options);
+	}
 }
 
 std::string PrivateInstanceAAMP::GetTextStyle()

@@ -59,6 +59,23 @@ PrivateInstanceAAMP::~PrivateInstanceAAMP()
 {
 }
 
+void PrivateInstanceAAMP::NotifyReservationComplete(const std::string& reservationId)
+{
+}
+
+void PrivateInstanceAAMP::CancelReservation(const std::string& cancelAtReservationId)
+{
+}
+
+void PrivateInstanceAAMP::RegisterVodAdBreak(const std::string &breakId, double insertionPointSec,
+											 double breakDurationSec, const std::string &breakType)
+{
+}
+
+void PrivateInstanceAAMP::CancelVodAdBreak(const std::string &breakId)
+{
+}
+
 void PrivateInstanceAAMP::GetCustomLicenseHeaders(
 	std::unordered_map<std::string, std::vector<std::string>> &customHeaders)
 {
