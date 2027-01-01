@@ -543,3 +543,82 @@ TEST_F(JsBindingTests, WatermarkSessionUpdateSetsSessionHandleAsJsString)
 		listener.reset();
 	}
 }
+
+/**
+ * @brief Dispatches playback warnings with their UVE name and payload.
+ */
+TEST_F(JsBindingTests, MediaWarningDispatchUsesPlaybackWarningTypeAndProperties)
+{
+	JSGlobalContextRef ctx = reinterpret_cast<JSGlobalContextRef>(0x1234);
+	JSObjectRef jsCallback = reinterpret_cast<JSObjectRef>(0x5678);
+	std::map<JSValueRef, RecordedJsValue> values;
+	std::map<std::string, JSValueRef> properties;
+	uintptr_t nextValue = 0x10000;
+	const AAMPMediaWarningCode code = AAMP_WARN_FRAGMENT_DOWNLOAD_FAILED;
+	const int subCode = 404;
+	const std::string description = "Fragment request failed";
+	const std::string sessionId = "warning-session";
+
+	EXPECT_STREQ(aampPlayer_getNameFromEventType(AAMP_EVENT_WARNING),
+				 "playbackWarning");
+
+	EXPECT_CALL(*g_mockJavaScriptCore, JSValueProtect(_, _))
+		.Times(testing::AnyNumber());
+	EXPECT_CALL(*g_mockJavaScriptCore, JSValueUnprotect(_, _))
+		.Times(testing::AnyNumber());
+	EXPECT_CALL(*g_mockJavaScriptCore, JSStringRelease(_))
+		.Times(testing::AnyNumber());
+	EXPECT_CALL(*g_mockJavaScriptCore, JSValueMakeString(_, _))
+		.WillRepeatedly(testing::Invoke([&](JSContextRef, JSStringRef string) {
+			JSValueRef value = reinterpret_cast<JSValueRef>(nextValue += 0x10);
+			values[value] = { true, FakeJSStringGetValue(string), 0 };
+			return value;
+		}));
+	EXPECT_CALL(*g_mockJavaScriptCore, JSValueMakeNumber(_, _))
+		.WillRepeatedly(testing::Invoke([&](JSContextRef, double number) {
+			JSValueRef value = reinterpret_cast<JSValueRef>(nextValue += 0x10);
+			values[value] = { false, "", number };
+			return value;
+		}));
+	EXPECT_CALL(*g_mockJavaScriptCore, JSObjectSetProperty(_, _, _, _, _, _))
+		.WillRepeatedly(testing::Invoke([&](JSContextRef, JSObjectRef,
+											 JSStringRef name, JSValueRef value,
+											 JSPropertyAttributes, JSValueRef *) {
+			properties[FakeJSStringGetValue(name)] = value;
+		}));
+	EXPECT_CALL(*g_mockJavaScriptCore,
+				JSObjectCallAsFunction(ctx, jsCallback, _, _, _, _))
+		.Times(1);
+
+	PrivAAMPStruct_JS obj;
+	obj._aamp = playerInstanceAAMP;
+	obj._ctx = ctx;
+	AAMP_JSEventListener::AddEventListener(&obj, AAMP_EVENT_WARNING, jsCallback);
+	ASSERT_EQ(obj._listeners.size(), 1u);
+	auto listener = std::static_pointer_cast<AAMP_JSEventListener>(
+		obj._listeners.begin()->second);
+	listener->Event(std::make_shared<MediaWarningEvent>(
+		code, subCode, description, sessionId));
+
+	ASSERT_EQ(properties.count("code"), 1u);
+	const RecordedJsValue &codeValue = values[properties["code"]];
+	EXPECT_FALSE(codeValue.isString);
+	EXPECT_DOUBLE_EQ(codeValue.number, static_cast<int>(code));
+
+	ASSERT_EQ(properties.count("subCode"), 1u);
+	const RecordedJsValue &subCodeValue = values[properties["subCode"]];
+	EXPECT_FALSE(subCodeValue.isString);
+	EXPECT_DOUBLE_EQ(subCodeValue.number, subCode);
+
+	ASSERT_EQ(properties.count("description"), 1u);
+	const RecordedJsValue &descriptionValue = values[properties["description"]];
+	EXPECT_TRUE(descriptionValue.isString);
+	EXPECT_EQ(descriptionValue.text, description);
+
+	ASSERT_EQ(properties.count("sessionId"), 1u);
+	const RecordedJsValue &sessionIdValue = values[properties["sessionId"]];
+	EXPECT_TRUE(sessionIdValue.isString);
+	EXPECT_EQ(sessionIdValue.text, sessionId);
+
+	AAMP_JSEventListener::RemoveAllEventListener(&obj);
+}

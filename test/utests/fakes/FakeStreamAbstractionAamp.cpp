@@ -358,8 +358,10 @@ uint32_t MediaTrack::GetManifestUpdateCounter()
 
 bool MediaTrack::WaitForCachedFragmentInjected(int timeoutMs, const std::atomic<bool> *cancel, uint32_t minFreeFragments)
 {
-	(void)cancel;
-	(void)minFreeFragments;
+	if (g_mockMediaTrack != nullptr)
+	{
+		return g_mockMediaTrack->WaitForCachedFragmentInjected(timeoutMs, cancel, minFreeFragments);
+	}
 	return true;
 }
 bool MediaTrack::CheckForDiscontinuity(CachedFragment* cachedFragment, bool& fragmentDiscarded, bool& isDiscontinuity, bool &ret)

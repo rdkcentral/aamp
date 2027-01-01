@@ -178,6 +178,8 @@ int runPlatformMain(int argc, char **argv, int (*body)(int, char **, void *),
  *
  * Initialises GStreamer if the host process has not already done so.
  * RIALTO_REF_VERBOSE=1 in the environment adds per-request logging.
+ *  - RIALTO_REF_STRICT_POSITION=1: do not anchor sources that never got a
+ *    position at the first PTS; their segment starts at 0, as on the server.
  *
  * @retval the pipeline, or nullptr if GStreamer could not be initialised.
  */

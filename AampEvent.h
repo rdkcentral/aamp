@@ -96,6 +96,7 @@ typedef enum
 	AAMP_EVENT_NEED_MANIFEST_DATA, /**< 45, DASH need preprocessed manifest notification */
 	AAMP_EVENT_MONITORAV_STATUS,	/**< 46, MonitorAV status notification */
 	AAMP_EVENT_VOD_ADBREAK_OPPORTUNITY,	/**< 47, VOD ad-break opportunity approaching; JS should trigger ad-decision request */
+	AAMP_EVENT_WARNING,			/**< 48, Non-fatal playback warning (see AAMPMediaWarningCode) */
 	AAMP_MAX_NUM_EVENTS
 } AAMPEventType;
 
@@ -1823,8 +1824,41 @@ public:
 
 
 /**
+ * @enum AAMPMediaWarningCode
+ * @brief Major warning codes for MediaWarningEvent. Each major code groups a
+ * family of non-fatal, recoverable conditions; the event's sub-code further
+ * qualifies the specific reason within that major code. For download failures,
+ * the sub-code is the HTTP status or CURLcode.
+ */
+typedef enum
+{
+	AAMP_WARN_RETUNE = 10, ///< Internal retune triggered
+	AAMP_WARN_MANIFEST_DOWNLOAD_FAILED = 20, ///< Manifest download failed
+	AAMP_WARN_FRAGMENT_DOWNLOAD_FAILED = 30, ///< Fragment download failed
+	AAMP_WARN_MANIFEST_STALL = 40 ///< Manifest refresh stalled or not progressing
+} AAMPMediaWarningCode;
+
+/**
+ * @enum AAMPMediaWarningSubCode
+ * @brief Named warning sub-codes for warning families with fixed reasons. Use
+ * only with the matching major warning code; numeric values are intentionally
+ * reused across warning families. Download failure sub-codes carry an HTTP
+ * status or CURLcode instead.
+ */
+typedef enum
+{
+	AAMP_WARN_RETUNE_HDCP_COMPLIANCE_RECOVERY = 1, ///< HDCP compliance recovery
+	AAMP_WARN_RETUNE_UNDERFLOW_SPIKE = 2, ///< Underflow spike
+	AAMP_WARN_RETUNE_PTS_ERROR = 3, ///< PTS error
+	AAMP_WARN_MANIFEST_STALL_GENERAL = 1 ///< Manifest refresh stalled
+} AAMPMediaWarningSubCode;
+
+/**
  * @class AnomalyReportEvent
  * @brief Class for the Anomaly Report Event.
+ * @deprecated Use MediaWarningEvent (AAMP_EVENT_WARNING) for non-fatal,
+ * recoverable playback conditions. This event will be removed once its
+ * remaining (non-warning) use cases are migrated to dedicated events.
  */
 class AnomalyReportEvent: public AAMPEventObject
 {
@@ -1858,6 +1892,57 @@ public:
 	 * @fn getMessage
 	 */
 	const std::string &getMessage() const;
+};
+
+/**
+ * @class MediaWarningEvent
+ * @brief Class for the Media Warning Event. Reports non-fatal, recoverable
+ * playback conditions such as internal retunes (HDCP recovery, underflow or
+ * PTS error spikes), failed manifest/fragment downloads, and manifest
+ * refresh stalls. See AAMPMediaWarningCode for the major code grouping.
+ */
+class MediaWarningEvent: public AAMPEventObject
+{
+	int mCode;			/**< Major warning code, see AAMPMediaWarningCode */
+	int mSubCode;		/**< Warning sub code, scoped to mCode */
+	std::string mDescription;	/**< Warning description */
+
+public:
+	MediaWarningEvent() = delete;
+	MediaWarningEvent(const MediaWarningEvent&) = delete;
+	MediaWarningEvent& operator=(const MediaWarningEvent&) = delete;
+
+	/**
+	 * @fn MediaWarningEvent
+	 *
+	 * @param[in]  code     - Major warning code, see AAMPMediaWarningCode
+	 * @param[in]  subCode  - Warning sub-code; download failures use HTTP status
+	 *                         or CURLcode, see AAMPMediaWarningSubCode for
+	 *                         fixed sub-codes
+	 * @param[in]  desc     - Warning description
+	 * @param[in]  sid      - Session identifier associated with the warning
+	 */
+	MediaWarningEvent(int code, int subCode, const std::string &desc, std::string sid);
+
+	/**
+	 * @brief MediaWarningEvent Destructor
+	 */
+	virtual ~MediaWarningEvent() { }
+
+	/**
+	 * @fn getCode
+	 */
+	int getCode() const;
+
+	/**
+	 * @fn getSubCode
+	 */
+	int getSubCode() const;
+
+	/**
+	 * @fn getDescription
+	 */
+	const std::string &getDescription() const;
 };
 
 /**
@@ -2596,6 +2681,7 @@ using TuneProfilingEventPtr = std::shared_ptr<TuneProfilingEvent>;
 using BufferingChangedEventPtr = std::shared_ptr<BufferingChangedEvent>;
 using DrmMetaDataEventPtr = std::shared_ptr<DrmMetaDataEvent>;
 using AnomalyReportEventPtr = std::shared_ptr<AnomalyReportEvent>;
+using MediaWarningEventPtr = std::shared_ptr<MediaWarningEvent>;
 using WebVttCueEventPtr = std::shared_ptr<WebVttCueEvent>;
 using AdResolvedEventPtr = std::shared_ptr<AdResolvedEvent>;
 using AdReservationEventPtr = std::shared_ptr<AdReservationEvent>;

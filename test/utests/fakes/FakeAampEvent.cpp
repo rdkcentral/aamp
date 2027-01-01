@@ -267,6 +267,31 @@ int AnomalyReportEvent::getSeverity() const
 	return 0;
 }
 
+MediaWarningEvent::MediaWarningEvent(int code, int subCode,
+									 const std::string &description,
+									 std::string sid):
+		AAMPEventObject(AAMP_EVENT_WARNING, std::move(sid)),
+		mCode(code),
+		mSubCode(subCode),
+		mDescription(description)
+{
+}
+
+int MediaWarningEvent::getCode() const
+{
+	return mCode;
+}
+
+int MediaWarningEvent::getSubCode() const
+{
+	return mSubCode;
+}
+
+const std::string &MediaWarningEvent::getDescription() const
+{
+	return mDescription;
+}
+
 BufferingChangedEvent::BufferingChangedEvent(bool buffering, std::string sid):
 		AAMPEventObject(AAMP_EVENT_BUFFERING_CHANGED, std::move(sid))
 {

@@ -302,6 +302,49 @@ public:
 	}
 };
 
+/**
+ * @class AAMP_Listener_MediaWarning
+ * @brief Event listener impl for AAMP_EVENT_WARNING event.
+ */
+class AAMP_Listener_MediaWarning : public AAMP_JSEventListener
+{
+public:
+	/**
+	 * @brief AAMP_Listener_MediaWarning Constructor
+	 * @param[in] obj aamp instance of PrivAAMPStruct_JS
+	 * @param[in] type event type
+	 * @param[in] jsCallback callback to be registered as listener
+	 */
+	AAMP_Listener_MediaWarning(PrivAAMPStruct_JS *obj, AAMPEventType type, JSObjectRef jsCallback)
+		: AAMP_JSEventListener(obj, type, jsCallback)
+	{
+	}
+
+	/**
+	 * @brief Set properties to JS event object
+	 * @param[in] ev AAMP event object
+	 * @param[out] jsEventObj JS event object
+	 */
+	void SetEventProperties(const AAMPEventPtr& ev, JSObjectRef jsEventObj)
+	{
+		MediaWarningEventPtr evt = std::dynamic_pointer_cast<MediaWarningEvent>(ev);
+
+		JSStringRef prop;
+
+		prop = JSStringCreateWithUTF8CString("code");
+		JSObjectSetProperty(mContext, jsEventObj, prop, JSValueMakeNumber(mContext, evt->getCode()), kJSPropertyAttributeReadOnly, NULL);
+		JSStringRelease(prop);
+
+		prop = JSStringCreateWithUTF8CString("subCode");
+		JSObjectSetProperty(mContext, jsEventObj, prop, JSValueMakeNumber(mContext, evt->getSubCode()), kJSPropertyAttributeReadOnly, NULL);
+		JSStringRelease(prop);
+
+		prop = JSStringCreateWithUTF8CString("description");
+		JSObjectSetProperty(mContext, jsEventObj, prop, aamp_CStringToJSValue(mContext, evt->getDescription().c_str()), kJSPropertyAttributeReadOnly, NULL);
+		JSStringRelease(prop);
+	}
+};
+
 
 /**
  * @class AAMP_Listener_MediaMetadata
@@ -2040,6 +2083,9 @@ void AAMP_JSEventListener::AddEventListener(PrivAAMPStruct_JS* obj, AAMPEventTyp
 			break;
 		case AAMP_EVENT_VOD_ADBREAK_OPPORTUNITY:
 			pListener = std::make_shared<AAMP_Listener_VodAdBreakOpportunity>(obj, type, jsCallback);
+			break;
+		case AAMP_EVENT_WARNING:
+			pListener = std::make_shared<AAMP_Listener_MediaWarning>(obj, type, jsCallback);
 			break;
 		// Following events are not having payload and hence falls under default case
 		// AAMP_EVENT_EOS, AAMP_EVENT_TUNED, AAMP_EVENT_ENTERING_LIVE,
