@@ -50,6 +50,11 @@ PrivateInstanceAAMP::PrivateInstanceAAMP(AampConfig *config) : mConfig(config), 
 {
 }
 
+PrivateInstanceAAMP::PrivateInstanceAAMP(std::unique_ptr<AampConfig> ownedConfig) : PrivateInstanceAAMP(ownedConfig.get())
+{
+	mOwnedConfig = std::move(ownedConfig);
+}
+
 PrivateInstanceAAMP::~PrivateInstanceAAMP()
 {
 }

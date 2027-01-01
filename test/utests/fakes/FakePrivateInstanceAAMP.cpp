@@ -149,6 +149,11 @@ PrivateInstanceAAMP::PrivateInstanceAAMP(AampConfig *config) :
 	mFirstVideoFrameDisplayedEnabled = false;
 }
 
+PrivateInstanceAAMP::PrivateInstanceAAMP(std::unique_ptr<AampConfig> ownedConfig) : PrivateInstanceAAMP(ownedConfig.get())
+{
+	mOwnedConfig = std::move(ownedConfig);
+}
+
 PrivateInstanceAAMP::~PrivateInstanceAAMP()
 {
 }

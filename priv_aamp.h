@@ -526,8 +526,13 @@ class SegmentInfo_t;
 /**
  * @brief Class representing the AAMP player's private instance, which is not exposed to outside world.
  */
-class PrivateInstanceAAMP : public DrmCallbacks, public std::enable_shared_from_this<PrivateInstanceAAMP>
+class PrivateInstanceAAMP : public DrmCallbacks
 {
+	friend class PrivateInstanceAAMPTestPeer;
+
+	// Declared first so that it is destroyed last, after every member that may still read mConfig
+	std::unique_ptr<AampConfig> mOwnedConfig; /**< Session configuration owned by this instance; null when the config is supplied by the caller */
+
 	enum AAMP2ReceiverMsgType
 	{
 	    E_AAMP2Receiver_TUNETIME,   /**< Tune time Message */
@@ -1492,14 +1497,14 @@ public:
 	 * @param[in] userData - DrmSession data
 	 * @return void
 	 */
-	void LicenseRenewal(DrmHelperPtr drmHelper,void* userData) override;
+	void LicenseRenewal(DrmHelperPtr drmHelper,void* userData) final;
 	/**
 	 * @brief Handle an unusable DRM session reported by middleware.
 	 *
 	 * @param[in] session Session that reported the error.
 	 * @param[in] message Error details supplied by middleware.
 	 */
-	void DrmSessionError(DrmSession* session, const std::string& message) override;
+	void DrmSessionError(DrmSession* session, const std::string& message) final;
 	/**
 	 * @fn CurlTerm
 	 * @brief Terminate curl contexts
@@ -3685,7 +3690,7 @@ public:
 	 *   @param[in] payload - individualization payload
 	 *   @return void
 	 */
-	void Individualization(const std::string& payload) override;
+	void Individualization(const std::string& payload) final;
 
 	/* End DrmCallbacks implementation */
 
@@ -4771,6 +4776,14 @@ public:
 
 
 protected:
+	/**
+	 * @brief Construct an instance that owns its session configuration.
+	 *
+	 * For PlayerInstanceAAMP, which has to prepare the configuration before its engine base exists.
+	 *
+	 * @param[in] ownedConfig Session configuration, not null; this instance takes ownership
+	 */
+	explicit PrivateInstanceAAMP(std::unique_ptr<AampConfig> ownedConfig);
 
 	/**
 	 * @brief Check if chunk download should be aborted early based on transfer rate

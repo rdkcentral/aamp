@@ -1923,6 +1923,11 @@ PrivateInstanceAAMP::PrivateInstanceAAMP(AampConfig *config) : mReportProgressPo
 	mAampTrackWorkerManager = std::make_shared<aamp::AampTrackWorkerManager>();
 }
 
+PrivateInstanceAAMP::PrivateInstanceAAMP(std::unique_ptr<AampConfig> ownedConfig) : PrivateInstanceAAMP(ownedConfig.get())
+{
+	mOwnedConfig = std::move(ownedConfig);
+}
+
 /**
  * @brief PrivateInstanceAAMP Destructor
  */
