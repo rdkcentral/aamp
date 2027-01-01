@@ -24,12 +24,6 @@
 
 #include "gstdrmearlycaps.h"
 
-bool gst_drm_early_caps_enabled()
-{
-	const gchar *value = g_getenv(PLAYER_RIALTO_EARLY_CAPS_ENV);
-	return !value || g_strcmp0(value, "1") == 0 || g_ascii_strcasecmp(value, "true") == 0;
-}
-
 bool gst_drm_push_pending_caps(GstPad *srcpad)
 {
 	if (srcpad == NULL || !gst_pad_is_linked(srcpad))

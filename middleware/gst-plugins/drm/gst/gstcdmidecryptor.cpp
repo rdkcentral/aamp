@@ -1017,7 +1017,7 @@ static gboolean gst_cdmidecryptor_sink_event(GstBaseTransform * trans,
 			}
 		}
 
-		if (SocInterface::mIsRialtoMode && gst_drm_early_caps_enabled())
+		if (SocInterface::mIsRialtoMode)
 		{
 			gboolean pushed = gst_drm_push_pending_caps(GST_BASE_TRANSFORM_SRC_PAD(trans));
 			MW_LOG_MIL("%s: early caps before DRM session %s", GST_ELEMENT_NAME(cdmidecryptor),

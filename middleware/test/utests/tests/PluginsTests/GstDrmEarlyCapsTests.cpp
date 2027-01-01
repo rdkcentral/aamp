@@ -68,7 +68,6 @@ protected:
 
 	void SetUp() override
 	{
-		g_unsetenv(PLAYER_RIALTO_EARLY_CAPS_ENV);
 		g_receivedEvents.clear();
 		gst_caps_replace(&g_receivedCaps, nullptr);
 		mSrcPad = gst_pad_new("src", GST_PAD_SRC);
@@ -81,7 +80,6 @@ protected:
 
 	void TearDown() override
 	{
-		g_unsetenv(PLAYER_RIALTO_EARLY_CAPS_ENV);
 		gst_pad_set_active(mSrcPad, FALSE);
 		gst_pad_set_active(mSinkPad, FALSE);
 		gst_object_unref(mSrcPad);
@@ -96,29 +94,6 @@ protected:
 		gst_pad_push_event(mSrcPad, gst_event_new_caps(mCaps));
 	}
 };
-
-TEST_F(GstDrmEarlyCapsTests, EnabledWhenUnset)
-{
-	EXPECT_TRUE(gst_drm_early_caps_enabled());
-}
-
-TEST_F(GstDrmEarlyCapsTests, EnabledForOneAndTrue)
-{
-	for (const char *value : {"1", "true", "TRUE", "True"})
-	{
-		g_setenv(PLAYER_RIALTO_EARLY_CAPS_ENV, value, TRUE);
-		EXPECT_TRUE(gst_drm_early_caps_enabled()) << value;
-	}
-}
-
-TEST_F(GstDrmEarlyCapsTests, DisabledForOtherValues)
-{
-	for (const char *value : {"0", "false", "", "yes", "11"})
-	{
-		g_setenv(PLAYER_RIALTO_EARLY_CAPS_ENV, value, TRUE);
-		EXPECT_FALSE(gst_drm_early_caps_enabled()) << value;
-	}
-}
 
 TEST_F(GstDrmEarlyCapsTests, NullPadIsNoOp)
 {

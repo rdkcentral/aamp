@@ -29,14 +29,6 @@
 
 #include <gst/gst.h>
 
-#define PLAYER_RIALTO_EARLY_CAPS_ENV "PLAYER_RIALTO_EARLY_CAPS"
-
-/**
- * @brief Whether early caps forwarding is enabled.
- * @return true when unset, "1", or "true" (any case)
- */
-bool gst_drm_early_caps_enabled();
-
 /**
  * @brief Push the pad's sticky caps event (and any pending sticky events
  *        before it) to the linked peer.
