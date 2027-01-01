@@ -3393,6 +3393,7 @@ TEST_F(FetcherLoopTests, SegmentBase_IndexLoadInTrickPlay_ReportedAsVideoPlaylis
 
 	// Init() already loaded the index; drop it so PushNextFragment reloads it.
 	ctx->IDX.Clear();
+	mPrivateInstanceAAMP->SetLocalAAMPTsb(true);
 	mPrivateInstanceAAMP->rate = 4.0f;
 
 	EXPECT_CALL(*g_mockPrivateInstanceAAMP,
