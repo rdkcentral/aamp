@@ -26,6 +26,7 @@
 #include <gmock/gmock.h>
 
 #include "main_aamp.h"
+#include "PlayerInstanceAAMPTestPeer.h"
 #include "priv_aamp.h"
 #include "AampConfig.h"
 #include "AampDefine.h"
@@ -59,7 +60,7 @@ public:
 	 */
 	::PrivateInstanceAAMP *GetPrivAamp()
 	{
-		return aamp;
+		return &PlayerInstanceAAMPTestPeer::Engine(*this);
 	}
 };
 

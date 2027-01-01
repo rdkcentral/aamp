@@ -39,6 +39,14 @@ public:
 	{
 		return std::unique_ptr<PrivateInstanceAAMP>(new PrivateInstanceAAMP(std::move(config)));
 	}
+
+	/**
+	 * @brief Set the manifest downloader used by the engine (not owned).
+	 */
+	static void SetMPDDownloader(PrivateInstanceAAMP &aamp, AampMPDDownloader *downloader)
+	{
+		aamp.mMPDDownloaderInstance = downloader;
+	}
 };
 
 #endif /* AAMP_PRIVATE_INSTANCE_AAMP_TEST_PEER_H */

@@ -23,6 +23,7 @@
 #include "MockAampScheduler.h"
 #include "MockPrivateInstanceAAMP.h"
 #include "main_aamp.h"
+#include "PlayerInstanceAAMPTestPeer.h"
 #include "MockStreamAbstractionAAMP.h"
 
 using ::testing::_;
@@ -48,7 +49,6 @@ protected:
         mConfig = new AampConfig();
         mplayer = new TestablePlayerInstanceAAMP();
 
-		// FIXME: below violates aamp member being private
         g_mockStreamAbstractionAAMP = std::make_shared<MockStreamAbstractionAAMP>(mplayer->GetPrivAamp());
         mplayer->GetPrivAamp()->mpStreamAbstractionAAMP = g_mockStreamAbstractionAAMP.get();
     }
@@ -80,7 +80,7 @@ public:
 
     ::PrivateInstanceAAMP* GetPrivAamp()
     {
-	    return aamp;
+	    return &PlayerInstanceAAMPTestPeer::Engine(*this);
     }
 		
     void SetRate_Internal(float rate,int overshootcorrection)
@@ -99,7 +99,6 @@ TEST_F(PauseOnPlaybackTests, NormalPlayRate)
     float rate = AAMP_NORMAL_PLAY_RATE;
     int overshootcorrection = 0;
 
-	// FIXME: below violates aamp member being private
     mplayer->GetPrivAamp()->mbUsingExternalPlayer = false;
     mplayer->GetPrivAamp()->mSinkPaused = true;
     mplayer->GetPrivAamp()->mbPlayEnabled = false;
@@ -116,7 +115,6 @@ TEST_F(PauseOnPlaybackTests, PlaybackAlreadyInitiated)
     float rate = AAMP_NORMAL_PLAY_RATE;
     int overshootcorrection = 0;
 
-	// FIXME: below violates aamp member being private
     mplayer->GetPrivAamp()->mbUsingExternalPlayer = false;
     mplayer->GetPrivAamp()->mSinkPaused = true;
     mplayer->GetPrivAamp()->mbPlayEnabled = true;
@@ -133,7 +131,6 @@ TEST_F(PauseOnPlaybackTests, Success)
     float rate = AAMP_RATE_PAUSE;
     int overshootcorrection = 0;
 
-	// FIXME: below violates aamp member being private
     mplayer->GetPrivAamp()->mbUsingExternalPlayer = false;
     mplayer->GetPrivAamp()->mSinkPaused = true;
     mplayer->GetPrivAamp()->mbPlayEnabled = false;
