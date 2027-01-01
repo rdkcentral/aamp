@@ -222,6 +222,10 @@ void PrivateInstanceAAMP::SetState(AAMPPlayerState state, bool sendStateChangeEv
 void PrivateInstanceAAMP::Stop( bool sendStateChangeEvent )
 {
 	mSeekOperationInProgress = false;
+	if (g_mockPrivateInstanceAAMP != nullptr)
+	{
+		g_mockPrivateInstanceAAMP->Stop(sendStateChangeEvent);
+	}
 }
 
 void PrivateInstanceAAMP::SetAudioTrack(int)
@@ -230,7 +234,12 @@ void PrivateInstanceAAMP::SetAudioTrack(int)
 }
 bool PrivateInstanceAAMP::IsActiveInstancePresent()
 {
-	return true;
+	bool present = true;
+	if (g_mockPrivateInstanceAAMP != nullptr)
+	{
+		present = g_mockPrivateInstanceAAMP->IsActiveInstancePresent();
+	}
+	return present;
 }
 
 void PrivateInstanceAAMP::StartPausePositionMonitoring(long long pausePositionMilliseconds)

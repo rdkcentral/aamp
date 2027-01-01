@@ -27,9 +27,17 @@
 class MockPrivateInstanceAAMP
 {
 public:
+	MockPrivateInstanceAAMP()
+	{
+		// Another player instance is assumed to be alive, so a destroyed player never releases the global state.
+		ON_CALL(*this, IsActiveInstancePresent()).WillByDefault(::testing::Return(true));
+	}
+
     MOCK_METHOD(double, RecalculatePTS, (AampMediaType mediaType, const void *ptr, size_t len));
     
-	MOCK_METHOD(void, Stop, (bool sendStateChangeEvent, bool forceCleanup));
+	MOCK_METHOD(void, Stop, (bool sendStateChangeEvent));
+
+	MOCK_METHOD(bool, IsActiveInstancePresent, ());
 
 	MOCK_METHOD(void, StartPausePositionMonitoring, (long long pausePositionMilliseconds));
 
