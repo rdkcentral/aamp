@@ -556,6 +556,14 @@ class PrivateInstanceAAMP : public DrmCallbacks, public std::enable_shared_from_
 	std::atomic<long long> mBufferingStartTimeMS;
 	std::chrono::system_clock::time_point m_lastSubClockSyncTime;
 	std::shared_ptr<TSB::Store> mTSBStore; /**< Local TSB Store object */
+	/**
+	 * @brief Sanitize the given language list by normalizing the codes and removing duplicates.
+	 *        Order is preserved.
+	 *
+	 *        NOTE: if AAMP langCodePreference config is ISO639_NO_LANGCODE_PREFERENCE (=0 the default value),
+	 *        then "en", "eng" - or other 2/3-digit codes for the *same* language - will not be
+	 *        normalized and deduplicated to a single value.
+	 */
 	void SanitizeLanguageList(std::vector<std::string>& languages) const;
 	/**
  	*  @fn Process json object or language string and save the preferred selection to AampConfig
@@ -578,6 +586,7 @@ class PrivateInstanceAAMP : public DrmCallbacks, public std::enable_shared_from_
 	int FindClosedCaptionTrackIndex(const std::vector<TextTrackInfo> &trackInfo) const;
 	/**
 	 * @fn CheckPreferredTextLanguages
+	 * @brief Compare text track preferences vs manifest contents vs current selection
 	 * @param[in] trackInfo - Text track information
 	 * @param[out] isSelectionChange true if preferences now select a different track to the current selection
  	 * @param[out] isAvailableInManifest true if new selection is available in the manifest
@@ -721,6 +730,8 @@ public:
 
 	/**
 	 * @fn TuneHelper
+	 * @brief The helper function which perform tuning
+	 * Common tune operations used on Tune, Seek, SetRate etc
 	 * @param[in] tuneType - Type of tuning. eg: Normal, trick, seek to live, etc
 	 * @param[in] seekWhilePaused - Set true if want to keep in Paused state after
 	 *              seek for tuneType = eTUNETYPE_SEEK or eTUNETYPE_SEEKTOLIVE
@@ -767,6 +778,7 @@ public:
 	bool IsAsyncTuneAbortRequired(const char* manifestUrl, const char* contentTypeString, const double seek_pos);
 	/**
 	 * @fn TeardownStream
+	 * @brief Terminate the stream
 	 *
 	 * @param[in] newTune - true if operation is a new tune
 	 * @param[in] disableDownloads - true if downloads need to be disabled
@@ -776,6 +788,7 @@ public:
 
 	/**
 	 * @fn SendMessageOverPipe
+	 * @brief Send messages to Receiver over PIPE
 	 *
 	 * @param[in] str - Pointer to the message
 	 * @param[in] nToWrite - Number of bytes in the message
@@ -785,12 +798,14 @@ public:
 
 	/**
 	 *   @fn GetLangCodePreference
+	 *   @brief Get Language preference from aamp.cfg.
 	 *   @return enum type
 	 */
 	LangCodePreference GetLangCodePreference() const;
 
 	/**
 	 * @fn SetupPipeSession
+	 * @brief Establish PIPE session with Receiver
 	 *
 	 * @return Success/Failure
 	 */
@@ -798,6 +813,7 @@ public:
 
 	/**
 	 * @fn ClosePipeSession
+	 * @brief Close PIPE session with Receiver
 	 *
 	 * @return void
 	 */
@@ -805,6 +821,7 @@ public:
 
 	/**
 	 * @fn SendMessage2Receiver
+	 * @brief Send message to receiver over PIPE
 	 *
 	 * @param[in] type - Message type
 	 * @param[in] data - Message data
@@ -814,6 +831,7 @@ public:
 
 	/**
 	 * @fn PausePipeline
+	 * @brief To change the the stream sink pipeline to pause/play
 	 *
 	 * @param[in] pause - true for pause and false for play
 	 * @param[in] forceStopPreBuffering - true for disabling buffer-in-progress
@@ -832,6 +850,7 @@ public:
 	void SetBufferingState(bool buffering);
 
 	/**
+	 * @brief Convert media file type to profiler bucket type
 	 * @param[in] mediaType - Media filetype
 	 * @return Profiler bucket type
 	 */
@@ -855,11 +874,13 @@ public:
 
 	/**
 	 * @fn UpdatePreferredAudioList
+	 * @brief to update the preferredaudio codec, rendition and languages  list
 	 */
 	void UpdatePreferredAudioList();
 
 	/**
 	 * @fn EnableMediaDownloads
+	 * @brief Enable download activity for individual mediaType
 	 *
 	 * @param[in] AampMediaType - playlist type
 	 * @return void
@@ -868,6 +889,7 @@ public:
 
 	/**
 	 * @fn DisableMediaDownloads
+	 * @brief Disable download activity for individual mediaType
 	 *
 	 * @param[in] AampMediaType - playlist type
 	 * @return void
@@ -876,6 +898,7 @@ public:
 
 	/**
 	 * @fn EnableAllMediaDownloads
+	 * @brief Enable Download activity for all mediatypes
 	 *
 	 * @return void
 	 */
@@ -883,6 +906,7 @@ public:
 
 	/**
 	 * @fn ReplaceKeyIDPsshData
+	 * @brief Replace KeyID from PsshData
 	 * @param initialization data input
 	 * @param initialization data input size
 	 * @param [out] output data size
@@ -892,6 +916,7 @@ public:
 
 	/**
 	 * @fn UpdateBufferBasedOnLiveOffset - to modify Min/Max buffer based on liveoffset value
+	 * @brief Modify maxbuffer and minbuffer based on liveoffset
 	 *
 	 * @return void
 	 */
@@ -909,12 +934,14 @@ public:
 
 	/**
 	 * @fn SetDiscontinuityParam - to mark the discontinuity and save the details
+	 * @brief to mark the discontinuity switch and save the Parameters
 	 * @return void
 	 */
 	void SetDiscontinuityParam();
 
 	/**
 	 * @fn SetLatencyParam - to mark the latency details
+	 * @brief to mark the latency Parameters
 	 * @param latency - latency value
 	 * @param buffer - buffer
 	 * @param playbackRate - playback Rate
@@ -931,6 +958,7 @@ public:
 
 	/**
 	 * @fn SetLLDLowBufferParam - to mark the lld low buff details
+	 * @brief to mark the lld low buffer info
 	 * @param latency - latency value
 	 * @param buff - buffer
 	 * @param rate - playback rate
@@ -942,6 +970,7 @@ public:
 
 	/**
 	 * @fn GetTSBStore - Get the TSB Store Object
+	 * @brief Get the singleton object of the TSB Store
 	 * @param config - TSB config
 	 * @param logger -  Logger function
 	 * @param level - Log Level
@@ -1340,6 +1369,7 @@ public:
 
 	/**
 	 * @fn ProcessID3Metadata
+	 * @brief Process the ID3 metadata from segment
 	 *
 	 * @param[in] segment - fragment buffer (read-only; parsed but not modified)
 	 * @param[in] type - AampMediaType
@@ -1349,6 +1379,7 @@ public:
 
 	/**
 	 * @fn ReportID3Metadata
+	 * @brief Report ID3 metadata events
 	 *
 	 * @param[in] mediaType - Media type
 	 * @param[in] ptr - ID3 metadata pointer
@@ -1396,6 +1427,7 @@ public:
 
 	/**
 	 * @fn CurlInit
+	 * @brief Curl initialization function
 	 *
 	 * @param[in] startIdx - Start index of the curl instance
 	 * @param[in] instanceCount - Instance count
@@ -1406,18 +1438,21 @@ public:
 
 	/**
 	 *   @fn SetTunedManifestUrl
+	 *   @brief Sets Recorded URL from Manifest received form XRE
 	 *   @param[in] isrecordedUrl - flag to check for recordedurl in Manifest
 	 */
 	void SetTunedManifestUrl(bool isrecordedUrl = false);
 
 	/**
 	 *   @fn GetTunedManifestUrl
+	 *   @brief Gets Recorded URL from Manifest received form XRE.
 	 *   @param[out] manifestUrl - for VOD and recordedUrl for FOG enabled
 	 */
 	const char *GetTunedManifestUrl();
 
 	/**
 	 * @fn SetCurlTimeout
+	 * @brief Set curl timeout(CURLOPT_TIMEOUT)
 	 *
 	 * @param[in] timeoutMs - maximum time  in milliseconds curl request is allowed to take
 	 * @param[in] instance - index of curl instance to which timeout to be set
@@ -1435,6 +1470,7 @@ public:
 
 	/**
 	 * @fn StoreLanguageList
+	 * @brief Storing audio language list
 	 *
 	 * @param[in] langlist - Vector of languages
 	 * @return void
@@ -1443,6 +1479,7 @@ public:
 
 	/**
 	 * @fn IsAudioLanguageSupported
+	 * @brief Checking whether audio language supported
 	 *
 	 * @param[in] checkLanguage - Language to be checked
 	 * @return True or False
@@ -1465,6 +1502,7 @@ public:
 	void DrmSessionError(DrmSession* session, const std::string& message) override;
 	/**
 	 * @fn CurlTerm
+	 * @brief Terminate curl contexts
 	 *
 	 * @param[in] startIdx - First index
 	 * @param[in] instanceCount - Instance count
@@ -1475,6 +1513,7 @@ public:
 	/**
 	 * @fn GetPlaylistCurlInstance
 	 * Considers parallel download to decide the curl instance
+	 * @return AampCurlInstance - curl instance for download
 	 * @param[in] AampMediaType  - type of playlist
 	 * @param[in] IsInitDnld - Init or Refresh download
 	 */
@@ -1571,6 +1610,9 @@ public:
 
 	/**
 	 * @fn GetOnVideoEndSessionStatData
+	 * @brief Download VideoEnd Session statistics from fog
+	 *
+	 * @return string tsbSessionEnd data from fog
 	 *
 	 * @param[out] buffer - Pointer to the output buffer
 	 */
@@ -1602,6 +1644,7 @@ public:
 
 	/**
 	 * @fn EndOfStreamReached
+	 * @brief End of stream reached
 	 *
 	 * @param[in] mediaType - Media type
 	 * @return void
@@ -1627,6 +1670,7 @@ public:
 
 	/**
 	 * @fn AddEventListener
+	 * @brief Add listener to aamp events
 	 *
 	 * @param[in] eventType - Event type
 	 * @param[in] eventListener - Event handler
@@ -1636,6 +1680,7 @@ public:
 
 	/**
 	 * @fn RemoveEventListener
+	 * @brief Deregister event lister, Remove listener to aamp events
 	 *
 	 * @param[in] eventType - Event type
 	 * @param[in] eventListener - Event handler
@@ -1644,6 +1689,7 @@ public:
 	void RemoveEventListener(AAMPEventType eventType, std::shared_ptr<EventListener>& eventListener);
 	/**
 	 * @fn IsEventListenerAvailable
+	 * @brief IsEventListenerAvailable Check if Event is registered
 	 *
 	 * @param[in] eventType - Event type
 	 * @return void
@@ -1653,6 +1699,8 @@ public:
 
 	/**
 	 * @fn SendErrorEvent
+	 * @brief Handles errors and sends events to application if required.
+	 * For download failures, use SendDownloadErrorEvent instead.
 	 *
 	 * @param[in] tuneFailure - Reason of error
 	 * @param[in] description - Optional description of error
@@ -1662,12 +1710,14 @@ public:
 
 	/**
 	 * @fn SendDRMMetaData
+	 * @brief Send DRM metadata event
 	 * @param e DRM metadata event
 	 */
 	void SendDRMMetaData(DrmMetaDataEventPtr e);
 
 	/**
 	 * @fn SendDrmErrorEvent
+	 * @brief Handles DRM errors and sends events to application if required.
 	 * @param[in] event aamp event struck which holds the error details and error code(http, curl or secclient).
 	 * @param[in] isRetryEnabled drm retry enabled
 	 */
@@ -1675,6 +1725,7 @@ public:
 
 	/**
 	 * @fn SendDownloadErrorEvent
+	 * @brief Handles download errors and sends events to application if required.
 	 *
 	 * @param[in] tuneFailure - Reason of error
 	 * @param[in] error_code - HTTP error code/ CURLcode
@@ -1684,6 +1735,7 @@ public:
 
 	/**
 	 * @fn SendAnomalyEvent
+	 * @brief Sends Anomaly Error/warning messages
 	 *
 	 * @param[in] type - severity of message
 	 * @param[in] format - format string
@@ -1694,6 +1746,8 @@ public:
 
 	/**
 	 * @fn SendMediaWarningEvent
+	 * @brief Sends a non-fatal MediaWarningEvent (internal retune, failed
+	 * manifest/fragment download, manifest refresh stall)
 	 *
 	 * @param[in] code        - major warning code, see AAMPMediaWarningCode
 	 * @param[in] subCode     - warning sub-code; download failures use HTTP
@@ -1748,6 +1802,7 @@ public:
 
 	/**
 	 * @fn SendEvent
+	 * @brief Send event to listeners
 	 *
 	 * @param[in] eventData - Event data
 	 * @param[in] eventMode - Sync/Async/Default mode(decided based on AsyncTuneEnabled/SourceId
@@ -1758,6 +1813,7 @@ public:
 
 	/**
 	 * @fn NotifySpeedChanged
+	 * @brief Notify speed change event to listeners
 	 *
 	 * @param[in] rate - New speed
 	 * @param[in] changeState - true if state change to be done, false otherwise (default = true)
@@ -1864,6 +1920,7 @@ public:
 
 	/**
 	 * @fn NotifyBitRateChangeEvent
+	 * @brief Notify bit rate change event to listeners
 	 *
 	 * @param[in] bitrate - New bitrate
 	 * @param[in] reason - Bitrate change reason
@@ -1877,6 +1934,7 @@ public:
 
 	/**
 	 * @fn NotifyEOSReached
+	 * @brief Process EOS from Sink and notify listeners if required
 	 *
 	 * @return void
 	 */
@@ -1884,6 +1942,7 @@ public:
 
 	/**
 	 * @fn NotifyOnEnteringLive
+	 * @brief Notify when entering live point to listeners
 	 *
 	 * @return void
 	 */
@@ -1920,6 +1979,7 @@ public:
 
 	/**
 	 * @fn getLastInjectedPosition
+	 * @brief get last injected position from video track
 	 *
 	 * @return last injected position
 	 */
@@ -1970,6 +2030,7 @@ public:
 
 	/**
 	 * @fn UpdateDuration
+	 * @brief Update playlist duration
 	 *
 	 * @param[in] seconds - Duration in seconds
 	 * @return void
@@ -1989,6 +2050,7 @@ public:
 
 	/**
 	 * @fn UpdateCullingState
+	 * @brief Update playlist culling
 	 *
 	 * @param[in] culledSeconds - Seconds to be culled
 	 * @return void
@@ -1997,6 +2059,7 @@ public:
 
 	/**
 	 *   @fn UpdateRefreshPlaylistInterval
+	 *   @brief  Update playlist refresh interval
 	 *
 	 *   @param[in]  maxIntervalSecs - Interval in seconds
 	 *   @return void
@@ -2022,6 +2085,8 @@ public:
 
 	/**
 	 *   @fn ReportAdProgress
+	 *   @brief Report Ad progress event to listeners
+	 *          Sending Ad progress percentage to JSPP
 	 *   @param[in]  positionMs - Position value in milliseconds
 	 *   @return void
 	 */
@@ -2029,6 +2094,7 @@ public:
 
 	/**
 	 *   @fn GetDurationMs
+	 *   @brief Get asset duration in milliseconds
 	 *
 	 *   @return Duration in ms.
 	 */
@@ -2036,6 +2102,9 @@ public:
 
 	/**
 	 *   @fn DurationFromStartOfPlaybackMs
+	 *   @brief Get asset duration in milliseconds
+	 *   For VIDEO TAG Based playback, mainly when
+	 *   aamp is used as plugin
 	 *
 	 *   @return Duration in ms.
 	 */
@@ -2043,6 +2112,7 @@ public:
 
 	/**
 	 *   @fn GetPositionMs
+	 *   @brief Get current stream position
 	 *
 	 *   @return Position in ms.
 	 */
@@ -2064,6 +2134,7 @@ public:
 
 	/**
 	 *   @fn GetPositionMilliseconds
+	 *   @brief Get current stream playback position in milliseconds
 	 *
 	 *   @return Position in ms.
 	 */
@@ -2081,6 +2152,7 @@ public:
 
 	/**
 	 *   @fn SendStreamCopy
+	 *   @brief  API to send audio/video stream into the sink.
 	 *
 	 *   @param[in]  mediaType - Type of the media.
 	 *   @param[in]  buffer - Reference to the buffer vector.
@@ -2093,6 +2165,7 @@ public:
 
 	/**
 	 *   @fn SendStreamCopy
+	 *   @brief  API to send audio/video stream into the sink.
 	 *
 	 *   @param[in]  mediaType - Type of the media.
 	 *   @param[in]  ptr - Pointer to the buffer.
@@ -2106,6 +2179,7 @@ public:
 
 	/**
 	 *   @fn SendStreamTransfer
+	 *   @brief  API to send audio/video stream into the sink.
 	 *
 	 *   @param[in]  mediaType - Type of the media.
 	 *   @param[in,out]  buffer - Buffer containing the stream data (moved out and cleared).
@@ -2133,6 +2207,7 @@ public:
 
 	/**
 	 * @fn IsLive
+	 * @brief Checking if the stream is live or not
 	 *
 	 * @return True if stream is live, False if not
 	 */
@@ -2140,6 +2215,7 @@ public:
 
 	/**
          * @fn IsAudioPlayContextCreationSkipped
+         * @brief Check if audio playcontext creation skipped for Demuxed HLS file.
          *
          * @return True or False
          */
@@ -2147,6 +2223,7 @@ public:
 
 	/**
 	 * @fn IsLiveStream
+	 * @brief Check if stream is live
 	 *
 	 * @return True if first tuned manifest is live, False otherwise
 	 */
@@ -2154,6 +2231,7 @@ public:
 
 	/**
 	 * @fn Stop
+	 * @brief Stop playback and release resources.
 	 *
 	 * @param[in] sendStateChangeEvent - Whether to send state change event (default: true)
 	 * @return void
@@ -2203,10 +2281,12 @@ public:
 	bool IsIVODContent() { return (mContentType==ContentType_IVOD);}
 	/**
 	 * @fn ReportTimedMetadata
+	 * @brief Report timed metadata Function to send timedMetadata
 	 */
 	void ReportTimedMetadata(bool init=false);
 	/**
 	 * @fn ReportTimedMetadata
+	 * @brief Report timed metadata Function to send timedMetadata events
 	 *
 	 * @param[in] timeMS - Time in milliseconds
 	 * @param[in] szName - Metadata name
@@ -2220,6 +2300,7 @@ public:
 	void ReportTimedMetadata(long long timeMS, const char* szName, const char* szContent, int nb, bool bSyncCall=false,const char* id = "", double durationMS = -1);
 	/**
 	 * @fn SaveNewTimedMetadata
+	 * @brief SaveNewTimedMetadata Function to store Metadata and reporting event one by one after DRM Initialization
 	 * @param[in] timeMS - Time in milliseconds
 	 * @param[in] szName - Metadata name
 	 * @param[in] szContent - Metadata content
@@ -2234,6 +2315,7 @@ public:
 
 	/**
 	 * @fn SaveTimedMetadata
+	 * @brief SaveTimedMetadata Function to store Metadata for bulk reporting during Initialization
 	 *
 	 * @param[in] timeMS - Time in milliseconds
 	 * @param[in] szName - Metadata name
@@ -2247,6 +2329,7 @@ public:
 
 	/**
 	 * @fn ReportBulkTimedMetadata
+	 * @brief Report bulk timedMetadata Function to send bulk timedMetadata in json format
 	 *
 	 * @return void
 	 */
@@ -2254,6 +2337,7 @@ public:
 
 	/**
 	 * @fn ReportContentGap
+	 * @brief Report content gap events
 	 *
 	 * @param[in] timeMS - Time in milliseconds
 	 * @param[in] id - Identifier of the TimedMetadata
@@ -2264,6 +2348,7 @@ public:
 
 	/**
 	 * @fn interruptibleMsSleep
+	 * @brief Sleep until timeout is reached or interrupted
 	 *
 	 * @param[in] timeInMs timeout in milliseconds
 	 * @return void
@@ -2279,12 +2364,16 @@ public:
 
 	/**
 	 * @fn StopDownloads
+	 * @brief Stop downloads of all tracks.
+	 * Used by aamp internally to manage states
 	 * @return void
 	 */
 	void StopDownloads();
 
 	/**
  	 * @fn ResumeDownloads
+ 	 * @brief Resume downloads of all tracks.
+ 	 * Used by aamp internally to manage states
 	 *
 	 * @return void
 	 */
@@ -2292,6 +2381,8 @@ public:
 
 	/**
 	 * @fn StopTrackDownloads
+	 * @brief Stop downloads for a track.
+	 * Called from StreamSink to control flow
 	 *
 	 * @param[in] type Media type
 	 * @return void
@@ -2309,6 +2400,8 @@ public:
 
 	/**
  	 * @fn ResumeTrackDownloads
+ 	 * @brief Resume downloads for a track.
+ 	 * Called from StreamSink to control flow
 	 *
 	 * @param[in] type Media type
 	 * @return void
@@ -2317,6 +2410,7 @@ public:
 
 	/**
 	 *   @fn BlockUntilGstreamerWantsData
+	 *   @brief Block the injector thread until gstreamer needs buffer/more data.
 	 *
 	 *   @param[in] cb - Callback helping to perform additional tasks, if gst doesn't need extra data
 	 *   @param[in] periodMs - Delay between callbacks
@@ -2327,6 +2421,7 @@ public:
 
 	/**
 	 *   @fn LogTuneComplete
+	 *   @brief Notify tune end for profiling/logging
 	 *
 	 *   @return void
 	 */
@@ -2341,6 +2436,7 @@ public:
 
 	/**
      	 *   @fn TuneFail
+     	 *   @brief Profiler for failure tune
          *
 	 *   @param[in] Fail - Tune fail status
          *   @return void
@@ -2349,6 +2445,7 @@ public:
 
 	/**
 	 *   @fn LogFirstFrame
+	 *   @brief Notifies profiler that first frame is presented
 	 *
 	 *   @return void
 	 */
@@ -2356,6 +2453,7 @@ public:
 
 	/**
 	 *   @fn ResetProfileCache
+	 *   @brief Profile Player changed from background to foreground i.e prebuffered
 	 *
 	 *   @return void
 	 */
@@ -2365,6 +2463,7 @@ public:
 
 	/**
 	 *   @fn LogPlayerPreBuffered
+	 *   @brief Profile Player changed from background to foreground i.e prebuffered
 	 *
 	 *   @return void
 	 */
@@ -2372,6 +2471,7 @@ public:
 
 	/**
 	 *   @fn LogDrmInitComplete
+	 *   @brief Notifies profiler that drm initialization is complete
 	 *
 	 *   @return void
 	 */
@@ -2379,6 +2479,7 @@ public:
 
 	/**
 	 *   @fn LogDrmDecryptBegin
+	 *   @brief Notifies profiler that decryption has started
 	 *
 	 *   @param[in] bucketType - Bucket Id
 	 *   @return void
@@ -2387,6 +2488,7 @@ public:
 
 	/**
 	 *   @fn LogDrmDecryptEnd
+	 *   @brief Notifies profiler that decryption has ended
 	 *
 	 *   @param[in] bucketType profiler bucket type
 	 *   @return void
@@ -2426,6 +2528,7 @@ public:
 
 	/**
 	 *   @fn NotifyFirstFrameReceived
+	 *   @brief Notify first frame is displayed. Sends CC handle event to listeners.
 	 *
 	 *   @param[in] ccDecoderHandle - handle for closed caption decoder
 	 *   @return void
@@ -2434,6 +2537,8 @@ public:
 
 	/**
 	 *   @fn InitializeCC
+	 *   @brief Initialize CC after first frame received
+	 *          Sends CC handle event to listeners when first frame receives or video_dec handle rests
 	 *
 	 *   @param[in] decoderHandle - handle for closed caption decoder
 	 *   @return void
@@ -2454,6 +2559,7 @@ public:
 
 	/**
 	 * @fn GetSeekBase
+	 * @brief Get seek base position
 	 *
 	 * @return Position in seconds
 	 */
@@ -2461,6 +2567,8 @@ public:
 
 	/**
 	 * @fn DisableDownloads
+	 * @brief abort ongoing downloads and returns error on future downloads
+	 * called while stopping fragment collector thread
 	 *
 	 * @return void
 	 */
@@ -2468,6 +2576,8 @@ public:
 
 	/**
 	 * @fn EnableDownloads
+	 * @brief Enable downloads after aamp_DisableDownloads.
+	 * Called after stopping fragment collector thread
 	 *
 	 * @return void
 	 */
@@ -2509,6 +2619,7 @@ public:
 
 	/**
 	 *   @fn ScheduleRetune
+	 *   @brief Schedules retune or discontinuity processing based on state.
 	 *
 	 *   @param[in] errorType - Current error type
 	 *   @param[in] trackType - Video/Audio
@@ -2540,6 +2651,7 @@ public:
 
 	/**
 	 *   @fn UpdateVideoRectangle
+	 *   @brief Set video rectangle
      	 *   @param[in] x - Left
      	 *   @param[in] y - Top
      	 *   @param[in] w - Width
@@ -2549,6 +2661,7 @@ public:
 	void UpdateVideoRectangle(int x, int y, int w, int h);
 	/**
 	 *   @fn SetVideoRectangle
+	 *   @brief Set video rectangle
 	 *
 	 *   @param[in] x - Left
 	 *   @param[in] y - Top
@@ -2560,6 +2673,8 @@ public:
 
 	/**
 	 *   @fn Discontinuity
+	 *   @brief Signal discontinuity of track.
+	 *   Called from StreamAbstractionAAMP to signal discontinuity
 	 *
 	 *   @param[in] track - Media type
 	 *   @param[in] setDiscontinuityFlag if true then no need to call mStreamSink->Discontinuity(), set only the discontinuity processing flag.
@@ -2569,6 +2684,7 @@ public:
 
 	/**
 	 *    @fn SetTrackDiscontinuityIgnoredStatus
+	 *    @brief Set discontinuity ignored flag for given track
 	 *
 	 *    @return void
 	 */
@@ -2576,6 +2692,7 @@ public:
 
 	/**
 	 *    @fn IsDiscontinuityIgnoredForOtherTrack
+	 *    @brief Check whether the given track discontinuity ignored earlier.
 	 *
 	 *    @return true - if the discontinuity already ignored.
 	 */
@@ -2583,6 +2700,7 @@ public:
 
 	/**
 	 *    @fn IsDiscontinuityIgnoredForCurrentTrack
+	 *    @brief Check whether the given track discontinuity ignored for current track.
 	 *
 	 *    @return true - if the discontinuity already ignored.
 	 */
@@ -2590,6 +2708,7 @@ public:
 
 	/**
 	 *    @fn ResetTrackDiscontinuityIgnoredStatus
+	 *    @brief Reset discontinuity ignored flag for audio and video tracks
 	 *
 	 *    @return void
 	 */
@@ -2597,6 +2716,7 @@ public:
 
 	/**
 	 *    @fn ResetTrackDiscontinuityIgnoredStatusForTrack
+	 *    @brief Reset discontinuity ignored flag for current track
 	 *
 	 *    @return void
 	 */
@@ -2604,6 +2724,7 @@ public:
 
 	/**
 	 *   @fn ResetDiscontinuityInTracks
+	 *   @brief Reset discontinuity flag for all tracks
 	 *
 	 *   @return void
 	 */
@@ -2619,6 +2740,7 @@ public:
 
 	/**
 	 *   @fn SetVideoMute
+	 *   @brief Enable/ Disable Video.
 	 *
 	 *   @param[in] muted - muted or unmuted
 	 *   @return void
@@ -2666,6 +2788,9 @@ public:
 
 	/**
      	 *   @fn AddHighIdleTask
+     	 *   @brief Add high priority idle task to the gstreamer
+     	 *
+     	 *   @note task shall return 0 to be removed, 1 to be repeated
  	 *   @param[in] task - Task function pointer
 	 *   @param[in] arg - passed as parameter during idle task execution
 	 *
@@ -2675,6 +2800,7 @@ public:
 
 	/**
 	 *   @fn IsSinkCacheEmpty
+	 *   @brief Check sink cache empty
 	 *
 	 *   @param[in] mediaType - Audio/Video
 	 *   @return true: empty, false: not empty
@@ -2683,11 +2809,13 @@ public:
 
 	/**
 	 * @fn ResetEOSSignalledFlag
+	 * @brief Reset EOS SignalledFlag
 	 */
 	void ResetEOSSignalledFlag();
 
 	/**
 	 *   @fn NotifyFragmentCachingComplete
+	 *   @brief Notify fragment caching complete
 	 *
 	 *   @return void
 	 */
@@ -2695,6 +2823,7 @@ public:
 
 	/**
 	 *   @fn SendTunedEvent
+	 *   @brief Send tuned event to listeners if required
 	 *
 	 *   @param[in] isSynchronous - send event synchronously or not
 	 *   @return success or failure
@@ -2704,6 +2833,7 @@ public:
 
 	/**
 	 *   @fn SendVideoEndEvent
+	 *   @brief Send VideoEndEvent
 	 *
 	 *   @return success or failure
 	 */
@@ -2711,6 +2841,7 @@ public:
 
 	/**
 	 *   @fn IsFragmentCachingRequired
+	 *   @brief Check if fragment caching is required
 	 *
 	 *   @return true if required or ongoing, false if not needed
 	 */
@@ -2718,6 +2849,7 @@ public:
 
 	/**
 	 *   @fn GetPlayerVideoSize
+	 *   @brief Get player video size
 	 *
 	 *   @param[out] w - Width
 	 *   @param[out] h - Height
@@ -2727,6 +2859,7 @@ public:
 
 	/**
 	 *   @fn SetCallbackAsPending
+	 *   @brief Set an idle callback as event pending state
 	 *
 	 *   @param[in] id - Callback id.
 	 *   @return void
@@ -2735,6 +2868,7 @@ public:
 
 	/**
 	 *   @fn SetCallbackAsDispatched
+	 *   @brief Set an idle callback as event dispatched state
 	 *
 	 *   @param[in] id - Callback id.
 	 *   @return void
@@ -2743,6 +2877,7 @@ public:
 
 	/**
 	 *   @fn AddCustomHTTPHeader
+	 *   @brief Add/Remove a custom HTTP header and value.
 	 *
 	 *   @param[in] headerName  - Header name
 	 *   @param[in] headerValue - Header value
@@ -2777,6 +2912,7 @@ public:
 
 	/**
 	 *   @fn FoundEventBreak
+	 *   @brief Notification from the stream abstraction that a new SCTE35 event is found.
 	 *
 	 *   @param[in] adBreakId Adbreak's unique identifier.
 	 *   @param[in] startMS Break start time in milliseconds.
@@ -2786,6 +2922,7 @@ public:
 
 	/**
 	 *   @fn SetAlternateContents
+	 *   @brief Setting the alternate contents' (Ads/blackouts) URL
 	 *
 	 *   @param[in] adBreakId Adbreak's unique identifier.
 	 *   @param[in] adId Individual Ad's id
@@ -2795,6 +2932,7 @@ public:
 
 	/**
 	 *   @fn SendAdResolvedEvent
+	 *   @brief Send status of Ad manifest downloading & parsing
 	 *
 	 *   @param[in] adId Ad's unique identifier.
 	 *   @param[in] status Manifest status (success/Failure)
@@ -2806,6 +2944,7 @@ public:
 
 	/**
 	 *   @fn SendAdReservationEvent
+	 *   @brief Send Ad reservation event
 	 *
 	 *   @param[in] type - Event type
 	 *   @param[in] adBreakId - Reservation Id
@@ -2839,6 +2978,7 @@ public:
 
 	/**
 	 *   @fn IsDiscontinuityProcessPending
+	 *   @brief Check if discontinuity processing is pending
 	 *
 	 *   @return true if discontinuity processing is pending
 	 */
@@ -2846,11 +2986,15 @@ public:
 
 	/**
 	 *   @fn ProcessPendingDiscontinuity
+	 *   @brief Process pending discontinuity and continue playback of stream after discontinuity
+	 *
+	 *   @return true if pending discontinuity was processed successful, false if interrupted
 	 */
 	bool ProcessPendingDiscontinuity();
 
 	/**
 	 *   @fn NotifyFirstBufferProcessed
+	 *   @brief Notify if first buffer processed by gstreamer
 	 *
 	 *   @param[in] videoRectangle - video rectangle string in format "x,y,w,h";
 	 *                               an empty string will be treated as "0,0,0,0".
@@ -2860,17 +3004,20 @@ public:
 
 	/**
 	 * @fn UpdateSubtitleTimestamp
+	 * @brief Sets up the timestamp sync for subtitle renderer
 	 */
 	void UpdateSubtitleTimestamp();
 
 	/**
 	 * @fn PauseSubtitleParser
+	 * @brief pause/un-pause subtitles
 	 *
 	 */
 	void PauseSubtitleParser(bool pause);
 
 	/**
 	 *  @fn ResetTrickStartUTCTime
+	 *  @brief Reset trick start position
 	 *
 	 *  @return void
 	 */
@@ -2885,6 +3032,7 @@ public:
 
 	/**
 	 *   @fn GetMediaFormatTypeEnum
+	 *   @brief Get Mediaformat type
 	 *
 	 *   @return eMEDIAFORMAT
 	 */
@@ -2892,6 +3040,7 @@ public:
 
 	/**
 	 *   @fn getStreamTypeString
+	 *   @brief Get stream type as printable format
 	 *
 	 *   @return Stream type as string
 	 */
@@ -2906,6 +3055,7 @@ public:
 
 	/**
 	 *   @fn GetPreferredAudioProperties
+	 *   @brief get the current audio preference set by user
 	 *
 	 *   @return json string with preference data
 	 */
@@ -2913,6 +3063,9 @@ public:
 
 	/**
 	 *   @fn GetPreferredTextProperties
+	 *   @brief get the current text preference set by user
+	 *
+	 *   @return json string with preference data
 	 */
 	std::string GetPreferredTextProperties();
 
@@ -2926,6 +3079,7 @@ public:
 
 	/**
 	 * @fn GetMoneyTraceString
+	 * @brief Extracts / Generates MoneyTrace string
 	 * @param[out] customHeader - Generated moneytrace is stored
 	 *
 	 * @return void
@@ -2934,6 +3088,7 @@ public:
 
 	/**
 	 *   @fn NotifyFirstFragmentDecrypted
+	 *   @brief Notify the decryption completion of the fist fragment.
 	 *
 	 *   @return void
 	 */
@@ -2948,6 +3103,7 @@ public:
 
 	/**
 	 *   @fn GetMidSeekPosOffset
+	 *   @brief  Get PTS offset for MidFragment
 	 *
 	 *   @return PTS offset for mid fragment seek
 	 */
@@ -2955,6 +3111,9 @@ public:
 
 	/**
 	 *   @fn IsLiveAdjustRequired
+	 *   @brief Check if Live Adjust is required for current content.
+	 *   Returns true for live content (LINEAR_TV, SLE) and for IVOD/CDVR when playing from live edge (offset=-1 with dynamic manifest).
+	 *   Returns false for VOD, IP-DVR, EAS, and completed IVOD/CDVR recordings.
 	 *
 	 *   @return True if live adjustment is required for the content.
 	 *           Returns true for live content (LINEAR_TV, SLE) and for IVOD/CDVR content 
@@ -2965,18 +3124,21 @@ public:
 
 	/**
 	 * @fn SendHTTPHeaderResponse
+	 * @brief Generate http header response event
 	 *
 	 */
 	void SendHTTPHeaderResponse();
 
 	/**
 	 *   @fn SendMediaMetadataEvent
+	 *   @brief  Generate media metadata event based on parsed attribute values.
 	 *
 	 */
 	void SendMediaMetadataEvent(void);
 
 	/**
 	 *   @fn SendSupportedSpeedsChangedEvent
+	 *   @brief  Generate supported speeds changed event based on arg passed.
 	 *
 	 *   @param[in] isIframeTrackPresent - indicates if iframe tracks are available in asset
 	 */
@@ -2984,6 +3146,7 @@ public:
 
 	/**
 	 *   @fn SendBlockedEvent
+	 *   @brief Generate Blocked event based on args passed.
 	 *
 	 *   @param[in] reason - Blocked Reason
 	 */
@@ -2991,6 +3154,7 @@ public:
 
 	/**
 	 *   @fn SendWatermarkSessionUpdateEvent
+	 *   @brief  Generate WatermarkSessionUpdate event based on args passed.
 	 *
 	 *   @param[in] sessionHandle - Handle used to track and manage session
 	 *   @param[in] status - Status of the watermark session
@@ -3000,6 +3164,7 @@ public:
 
 	/**
 	 *   @fn IsTuneCompleted
+	 *   @brief  Check if tune completed or not.
 	 *
 	 *   @return true, if tune completed.
 	 */
@@ -3014,6 +3179,7 @@ public:
 
 	/**
  	 *    @fn GetThumbnails
+ 	 *    @brief Get the Thumbnail Tile data.
 	 *
 	 *    @return string with Thumbnail information.
 	 */
@@ -3028,6 +3194,7 @@ public:
 	bool UsingRialto(void) const { return mConfig->IsUsingRialto(); }
 	/**
 	 *    @fn GetThumbnailTracks
+	 *    @brief Get available thumbnail tracks.
 	 *
 	 *    @return string with thumbnail track information.
 	 */
@@ -3079,6 +3246,7 @@ public:
 
 	/**
 	 *   @fn SignalTrickModeDiscontinuity
+	 *   @brief Signal trick mode discontinuity to stream sink
 	 *
 	 *   @return void
 	 */
@@ -3123,6 +3291,7 @@ public:
 
 	/**
 	 *   @fn IsMuxedStream
+	 *   @brief Check if current stream is muxed
 	 *
 	 *   @return true if current stream is muxed
 	 */
@@ -3130,6 +3299,8 @@ public:
 
 	/**
 	 * @fn StopTrackInjection
+	 * @brief Stop injection for a track.
+	 * Called from StopInjection
 	 *
 	 * @param[in] type Media type
 	 * @param[in] discard Unblock the injector thread so the caller can join it via StopInjectLoop
@@ -3139,6 +3310,8 @@ public:
 
 	/**
 	 * @fn ResumeTrackInjection
+	 * @brief Resume injection for a track.
+	 * Called from StartInjection
 	 *
 	 * @param[in] type Media type
 	 * @return void
@@ -3147,6 +3320,7 @@ public:
 
 	/**
 	 *   @fn NotifyFirstVideoPTS
+	 *   @brief Receives first video PTS of the current playback
 	 *
 	 *   @param[in]  pts - pts value
 	 *   @param[in]  timeScale - time scale (default 90000)
@@ -3155,6 +3329,7 @@ public:
 
 	/**
 	 *   @fn SendVTTCueDataAsEvent
+	 *   @brief To send webvtt cue as an event
 	 *
 	 *   @param[in]  cue - vtt cue object
 	 */
@@ -3162,6 +3337,7 @@ public:
 
 	/**
 	 *   @fn IsSubtitleEnabled
+	 *   @brief To check if subtitles are enabled
 	 *
 	 *   @return bool - true if subtitles are enabled
 	 */
@@ -3169,12 +3345,14 @@ public:
 
 	/**
 	 *   @fn WebVTTCueListenersRegistered
+	 *   @brief To check if JavaScript cue listeners are registered
 	 *
 	 *   @return bool - true if listeners are registered
 	 */
 	bool WebVTTCueListenersRegistered(void);
 
 	/**   @fn UpdateVideoEndMetrics
+	 * @brief updates download metrics to VideoStat object, this is used for VideoFragment as it takes duration for calculation purpose.
 	 *
 	 *   @param[in]  mediaType - AampMediaType ( Manifest/Audio/Video etc )
 	 *   @param[in]  bitrate - bitrate ( bits per sec )
@@ -3187,6 +3365,7 @@ public:
 
 	/**
 	 *   @fn UpdateVideoEndProfileResolution
+	 *   @brief updates profile Resolution to VideoStat object
 	 *   @param[in]  mediaType - AampMediaType ( Manifest/Audio/Video etc )
 	 *   @param[in]  bitrate - bitrate ( bits per sec )
 	 *   @param[in]  width - Frame width
@@ -3197,6 +3376,7 @@ public:
 
 	/**
 	 *   @fn UpdateVideoEndTsbStatus
+	 *   @brief updates time shift buffer status
 	 *
 	 *   @param[in]  btsbAvailable - true if TSB supported
 	 *   @return void
@@ -3205,6 +3385,7 @@ public:
 
 	/**
 	 *   @fn UpdateProfileCappedStatus
+	 *   @brief updates profile capped status
 	 *
 	 *   @return void
 	 */
@@ -3212,6 +3393,7 @@ public:
 
 	/**
 	 *   @fn UpdateVideoEndMetrics
+	 *   @brief updates download metrics to VideoStat object, this is used for VideoFragment as it takes duration for calculation purpose.
 	 *
 	 *   @param[in]  mediaType - AampMediaType ( Manifest/Audio/Video etc )
  	 *   @param[in]  bitrate - bitrate ( bits per sec )
@@ -3226,6 +3408,7 @@ public:
 
 	/**
 	 *   @fn UpdateVideoEndMetrics
+	 *   @brief updates download metrics to VideoStat object, this is used for VideoFragment as it takes duration for calculation purpose.
 	 *
 	 *   @param[in]  mediaType - AampMediaType ( Manifest/Audio/Video etc )
 	 *   @param[in]  bitrate - bitrate ( bits per sec )
@@ -3238,6 +3421,7 @@ public:
 
 	/**
 	 *   @fn UpdateVideoEndMetrics
+	 *   @brief updates abr metrics to VideoStat object,
 	 *
 	 *   @param[in] info - abr info
 	 *   @return void
@@ -3261,12 +3445,15 @@ public:
 
 	/**
 	 *   @fn CheckForDiscontinuityStall
+	 *   @brief Check if AAMP is in stalled state after it pushed EOS to
+	 *   notify discontinuity
 	 *   @param[in] mediaType stream type
 	 */
 	void CheckForDiscontinuityStall(AampMediaType mediaType);
 
 	/**
 	 *   @fn NotifyVideoBasePTS
+	 *   @brief Notifies base PTS of the HLS video playback
 	 *
 	 *   @param[in]  pts - base pts value
 	 */
@@ -3274,6 +3461,7 @@ public:
 
 	/**
 	 *   @fn GetCustomLicenseHeaders
+	 *   @brief To get any custom license HTTP headers that was set by application
 	 *
 	 *   @param[out] headers - map of headers
 	 */
@@ -3289,6 +3477,7 @@ public:
 
 	/**
 	 *   @fn GetAsyncTuneConfig
+	 *   @brief Get async tune configuration
 	 *
 	 *   @return bool - true if async tune enabled
 	 */
@@ -3302,6 +3491,7 @@ public:
 
 	/**
 	 *   @fn FlushStreamSink
+	 *   @brief Sending a flushing seek to stream sink with given position
 	 *
 	 *   @param[in] position - position to which we seek after flush
 	 *   @param[in] rate - playback rate
@@ -3311,6 +3501,7 @@ public:
 
 	/**
 	 *   @fn GetAvailableVideoTracks
+	 *   @brief Get available video tracks.
 	 *
 	 *   @return std::string JSON formatted list of video tracks
 	 */
@@ -3318,6 +3509,7 @@ public:
 
 	/**
 	 *   @fn SetVideoTracks
+	 *   @brief  set bitrate for video tracks selection
 	 *   @param[in] bitrateList bitrate list
 	 *
 	 *   @return void
@@ -3326,6 +3518,7 @@ public:
 
 	/**
 	 *   @fn GetAvailableAudioTracks
+	 *   @brief Get available audio tracks.
 	 *
 	 *   @return std::string JSON formatted list of audio tracks
 	 */
@@ -3333,6 +3526,7 @@ public:
 
 	/**
 	 *   @fn GetAvailableTextTracks
+	 *   @brief Get available text tracks.
 	 *
 	 *   @return std::string JSON formatted list of text tracks
 	 */
@@ -3349,6 +3543,7 @@ public:
 
 	/*
 	 *   @fn GetVideoRectangle
+	 *   @brief Get the video window co-ordinates
 	 *
 	 *   @return current video co-ordinates in x,y,w,h format
 	 */
@@ -3356,6 +3551,7 @@ public:
 
 	/**
 	 *   @fn SetPreCacheDownloadList
+	 *   @brief SetPreCacheDownloadList - Function to assign the PreCaching file list
 	 *   @param[in] dnldListInput Playlist Download list
 	 *
 	 *   @return void
@@ -3363,6 +3559,7 @@ public:
 	void SetPreCacheDownloadList(PreCacheUrlList &dnldListInput);
 	/**
 	 *   @fn PreCachePlaylistDownloadTask
+	 *   @brief PreCachePlaylistDownloadTask Thread function for PreCaching Playlist
 	 *
 	 *   @return void
 	 */
@@ -3370,6 +3567,7 @@ public:
 
 	/**
 	 *   @fn SetAppName
+	 *   @brief Set the application name which has created PlayerInstanceAAMP, for logging purposes
 	 *
 	 *   @return void
 	 */
@@ -3384,6 +3582,7 @@ public:
 
 	/**
 	 *   @fn SendId3MetadataEvent
+	 *   @brief Sends an ID3 metadata event.
 	 *
 	 *   @param[in] id3Metadata ID3 metadata
 	 */
@@ -3391,6 +3590,7 @@ public:
 
 	/**
 	 * @fn TrackDownloadsAreEnabled
+	 * @brief Check to media track downloads are enabled
 	 *
 	 * @param[in] type Media type
 	 * @return bool true if track can inject data, false otherwise
@@ -3399,6 +3599,7 @@ public:
 
 	/**
 	 * @fn StopBuffering
+	 * @brief Stop buffering in AAMP and un-pause pipeline.
 	 *
 	 * @param[in] forceStop - stop buffering forcefully
 	 * @return void
@@ -3406,6 +3607,7 @@ public:
 	void StopBuffering(bool forceStop);
 	/**
 	 *   @fn IsPlayEnabled
+	 *   @brief Check if autoplay enabled for current stream
 	 *
 	 *   @return true if autoplay enabled
 	 */
@@ -3413,6 +3615,7 @@ public:
 
 	/**
 	 * @fn detach
+	 * @brief Soft stop the player instance.
 	 *
 	 */
 	void detach();
@@ -3468,6 +3671,7 @@ public:
 
 	/**
 	 *   @fn GetInitialBufferDuration
+	 *   @brief Get current initial buffer duration in seconds
 	 *
 	 *   @return void
 	 */
@@ -3476,6 +3680,7 @@ public:
 	/* DrmCallbacks implementation */
 	/**
 	 *   @fn individualization
+	 *   @brief DRM individualization callback
 	 *
 	 *   @param[in] payload - individualization payload
 	 *   @return void
@@ -3493,6 +3698,7 @@ public:
 	void SetContentType(const char *contentType);
 	/**
 	 *   @fn GetContentType
+	 *   @brief Get Content Type
 	 *   @return ContentType
 	 */
 	ContentType GetContentType() const;
@@ -3515,6 +3721,7 @@ public:
 
 	/**
 	 *   @fn SetStateBufferingIfRequired
+	 *   @brief Set eSTATE_BUFFERING if required
 	 *
 	 *   @return bool - true if has been set
 	 */
@@ -3522,6 +3729,8 @@ public:
 
 	/**
 	 *   @fn IsFirstVideoFrameDisplayedRequired
+	 *   @brief Check if First Video Frame Displayed Notification
+	 *          is required.
 	 *
 	 *   @return bool - true if required
 	 */
@@ -3586,6 +3795,7 @@ public:
 
 	/**
 	 *   @fn NotifyFirstVideoFrameDisplayed
+	 *   @brief Notify First Video Frame was displayed
 	 *
 	 *   @return void
 	 */
@@ -3631,6 +3841,7 @@ public:
 
 	/**
 	 *   @fn GetTextTrackInfo
+	 *   @brief Get current text track index
 	 *
 	 *   @return int - index of current audio track in available track list
 	 */
@@ -3646,6 +3857,8 @@ public:
 
 	/**
 	 * @brief Updates the provided vector of CCTrackInfo with data from a vector of TextTrackInfo.
+	 * This function clears the provided `updatedTextTracks` vector and populates it with
+	 * CCTrackInfo objects created from the data in the `textTracksCopy` vector.
 	 *
 	 * @param textTracksCopy A vector of TextTrackInfo objects to be processed.
 	 * @param updatedTextTracks A vector of CCTrackInfo objects to be updated.
@@ -3654,6 +3867,7 @@ public:
 
 	/**
 	 *   @fn GetCCStatus
+	 *   @brief Get CC visibility on/off
 	 *
 	 *   @return bool- true/false(OFF/ON)
 	 */
@@ -3661,6 +3875,7 @@ public:
 
 	/**
 	 *   @fn RefreshSubtitles
+	 *   @brief Switch the subtitle track following a change to the preferredTextTrack
 	 *
 	 *   @return void
 	 */
@@ -3668,6 +3883,7 @@ public:
 
 	/**
 	 *   @fn NotifyAudioTracksChanged
+	 *   @brief Function to notify available audio tracks changed
 	 *
 	 *   @return void
 	 */
@@ -3675,6 +3891,7 @@ public:
 
 	/**
 	 *   @fn NotifyTextTracksChanged
+	 *   @brief Function to notify available text tracks changed
 	 *
 	 *   @return void
 	 */
@@ -3698,6 +3915,7 @@ public:
 
 	/**
 	 *   @fn SetTextStyle
+	 *   @brief Set style options for text track rendering
 	 *
 	 *   @param[in] options - JSON formatted style options
 	 *   @return void
@@ -3706,6 +3924,7 @@ public:
 
 	/**
 	 *   @fn GetTextStyle
+	 *   @brief Get style options for text track rendering
 	 *
 	 *   @return std::string - JSON formatted style options
 	 */
@@ -3713,6 +3932,7 @@ public:
 
 	/**
 	 *   @fn IsActiveInstancePresent
+	 *   @brief Check if any active PrivateInstanceAAMP available
 	 *
 	 *   @return bool true if available
 	 */
@@ -3735,6 +3955,7 @@ public:
 
 	/**
 	 *   @fn PipelineValid
+	 *   @brief Check the pipeline is valid for the media type
 	 *
 	 *   @param[in] track - media type
 	 *   @return bool
@@ -3743,6 +3964,7 @@ public:
 
 	/**
 	 *   @fn SetStreamFormat
+	 *   @brief Set stream format for audio/video tracks
 	 *
 	 *   @param[in] videoFormat - video stream format
 	 *   @param[in] audioFormat - audio stream format
@@ -3752,6 +3974,7 @@ public:
 
 	/**
 	 *   @fn IsAudioOrVideoOnly
+	 *   @brief To check for audio/video only Playback
 	 *
 	 *   @param[in] videoFormat - video stream format
 	 *   @param[in] audioFormat - audio stream format
@@ -3761,6 +3984,7 @@ public:
 
 	/**
 	 *   @fn DisableContentRestrictions
+	 *   @brief Disable Content Restrictions - unlock
 	 *   @param[in] grace - seconds from current time, grace period, grace = -1 will allow an unlimited grace period
 	 *   @param[in] time - seconds from current time,time till which the channel need to be kept unlocked
 	 *   @param[in] eventChange - disable restriction handling till next program event boundary
@@ -3769,6 +3993,7 @@ public:
 
 	/**
 	 *   @fn EnableContentRestrictions
+	 *   @brief Enable Content Restrictions - lock
 	 *   @return void
 	 */
 	void EnableContentRestrictions();
@@ -3782,6 +4007,7 @@ public:
 
 	/**
 	 *   @fn SetPreferredLanguages
+	 *   @brief set preferred Audio Language properties like language, rendition, type, name and codec
 	 *   @param[in] languageList - string with comma-delimited language list in ISO-639
 	 *             from most to least preferred. Set NULL to clear current list.
 	 *   @param[in] preferredRendition  - preferred rendition from role
@@ -3803,6 +4029,7 @@ public:
 
 	/**
 	 *   @fn ScheduleAsyncTask
+	 *   @brief Add async task to scheduler
 	 *
 	 *   @param[in] task - Task
 	 *   @param[in] arg - Arguments
@@ -3814,6 +4041,7 @@ public:
 
 	/**
 	 *   @fn RemoveAsyncTask
+	 *   @brief Remove async task scheduled earlier
 	 *
 	 *   @param[in] taskId - task id
 	 *   @return bool - true if removed, false otherwise
@@ -3830,18 +4058,21 @@ public:
 
 	/**
 	 *  @fn UpdateLiveOffset
+	 *  @brief UpdateLiveOffset live offset [Sec]
 	 *
 	 */
 	void UpdateLiveOffset();
 
 	/**
 	 *   @fn GetPauseOnFirstVideoFrameDisp
+	 *   @brief GetPauseOnFirstVideoFrameDisplay
 	 *   @return bool
 	 */
 	bool GetPauseOnFirstVideoFrameDisp(void);
 
 	/**
 	 *   @fn SetLLDashServiceData
+	 *   @brief Sets  Low Latency Service Data
 	 *   @param[in] stAampLLDashServiceData - Low Latency Service Data from MPD
 	 *   @return void
 	 */
@@ -3849,6 +4080,7 @@ public:
 
 	/**
 	 *   @fn GetLLDashServiceData
+	 *   @brief Gets Low Latency Service Data
 	 *
 	 *   @return AampLLDashServiceData*
 	 */
@@ -3856,6 +4088,7 @@ public:
 
 	/**
 	 *   @fn SetVidTimeScale
+	 *   @brief Sets Low Video TimeScale
 	 *
 	 *   @param[in] vidTimeScale - vidTimeScale value
 	 *   @return void
@@ -3864,6 +4097,7 @@ public:
 
 	/**
 	 *   @fn GetVidTimeScale
+	 *   @brief Gets Video TimeScale
 	 *
 	 *   @return uint32_t
 	 */
@@ -3871,6 +4105,7 @@ public:
 
 	/**
 	 *   @fn SetAudTimeScale
+	 *   @brief Sets Low Audio TimeScale
 	 *
 	 *   @param[in] audTimeScale - audTimeScale Value
 	 *   @return void
@@ -3879,6 +4114,7 @@ public:
 
 	/**
 	 *   @fn GetAudTimeScale
+	 *   @brief Gets Audio TimeScale
 	 *
 	 *   @return uint32_t
 	 */
@@ -3898,6 +4134,7 @@ public:
 
 	/**
 	 *   @fn GetLLDashSpeedCache
+	 *   @brief Gets Speed Cache
 	 *
 	 *   @return struct SpeedCache speedCache*
 	 */
@@ -3964,6 +4201,7 @@ public:
 
 	/**
 	 *     @fn SetLiveOffsetAppRequest
+	 *     @brief set LiveOffset Request flag Status
 	 *     @param[in] LiveOffsetAppRequest - flag
 	 *     @return void
 	 */
@@ -3971,12 +4209,14 @@ public:
 
 	/**
 	 *     @fn GetLowLatencyServiceConfigured
+	 *     @brief Get Low Latency Service Configuration Status
 	 *     @return bool
 	 */
 	bool GetLowLatencyServiceConfigured();
 
 	/**
 	 *     @fn SetLowLatencyServiceConfigured
+	 *     @brief Set Low Latency Service Configuration Status
 	 *     @param[in] bConfig - bool flag
 	 *     @return void
 	 */
@@ -3984,6 +4224,7 @@ public:
 
 	/**
 	 * @fn GetCurrentLatencyMs
+	 * @brief Get Current Latency in milliseconds
 	 * @return latency in milliseconds
 	 */
 	long GetCurrentLatencyMs();
@@ -3999,6 +4240,7 @@ public:
 
 	/**
 	 *     @fn SetCurrentLatency
+	 *     @brief Set Current Latency in milliseconds
 	 *     @param[in] currentLatency - Current latency to set
 	 *     @return void
 	 */
@@ -4013,34 +4255,43 @@ public:
 
 	/**
 	 * @fn Run the thread loop monitoring for requested pause position
+	 * @brief the PositionMonitoring thread used for PauseAt functionality
 	 */
 	void RunPausePositionMonitoring(void);
 
 	/**
 	 * @fn Start monitoring for requested pause position
+	 * @brief start the PausePositionMonitoring thread used for PauseAt functionality
 	 * @param[in] pausePositionMilliseconds - The position to pause at, must not be negative
 	 */
 	void StartPausePositionMonitoring(long long pausePositionMilliseconds);
 
 	/**
 	 * @fn Stop monitoring for requested pause position
+	 * @brief stop the PausePositionMonitoring thread used for PauseAt functionality
 	 * @param[in] reason - Reason why the pause position monitoring is stopped
 	 */
 	void StopPausePositionMonitoring(std::string reason);
+	/**
+	 * @brief cancel and always join the PausePositionMonitoring thread; caller holds mPausePositionLifecycleMutex
+	 */
 	void StopPausePositionMonitoringLocked(const std::string &reason);
 
 	/**
 	 * @fn WaitForDiscontinuityProcessToComplete
+	 * @brief wait for Discontinuity handling complete
 	 */
 	void WaitForDiscontinuityProcessToComplete(void);
 
 	/**
 	 * @fn UnblockWaitForDiscontinuityProcessToComplete
+	 * @brief unblock wait for Discontinuity handling complete
 	 */
 	void UnblockWaitForDiscontinuityProcessToComplete(void);
 
 	/**
 	 * @fn CompleteDiscontinuityDataDeliverForPTSRestamp
+	 * @brief complete sending discontinuity data when PTS restamp enabled
 	 */
 	void CompleteDiscontinuityDataDeliverForPTSRestamp(AampMediaType type);
 
@@ -4058,6 +4309,7 @@ public:
 
 	/**
 	 * @fn GetLicenseCustomData
+	 * @brief Get License Custom Data
 	 *
 	 * @return Custom data string
 	 */
@@ -4084,6 +4336,7 @@ public:
 	/**
 	 *    @fn LoadFogConfig
 	 *    return long error code
+	 * @brief LoadFogConfig - Load needed player Config to Fog
 	 */
 	long LoadFogConfig(void);
 
@@ -4117,17 +4370,23 @@ public:
 
 	/**
  	 *     @fn GetPlaybackStats
+ 	 *     @brief Get playback stats for the session so far
  	 *     @return the json string representing the playback stats
  	 */
 	std::string GetPlaybackStats();
 
 	/**
 	 *     @fn GetCurrentAudioTrackId
+	 *     @brief Get the Current Audio Track Id
+	 *     Currently it is implemented for AC4 track selection only
+	 *
+	 *     @return int return the index number of current audio track selected
 	 */
 	int GetCurrentAudioTrackId(void);
 
 	/**
 	 * @fn HandleSSLWriteCallback
+	 * @brief HandleSSLWriteCallback - Handle write callback from CURL
 	 *
 	 * @param ptr pointer to buffer containing the data
 	 * @param size size of the buffer
@@ -4141,6 +4400,27 @@ public:
 	 * @fn chunked_write_callback
 	 *
 	 * @brief Handle write callback for data received using chunked transfer encoding.
+	 * This callback is invoked by the downloader whenever a new block of bytes is
+	 * received for a request that uses HTTP/1.1 chunked transfer encoding.
+	 *
+	 * @note This code does not handle the HTTP/3 case, which uses a different
+	 *       framing mechanism and is handled separately.
+	 *
+	 * It implements an incremental parser driven by a state machine stored in
+	 * CurlCallbackContext::m_ChunkedTransferState. The parser consumes the input
+	 * buffer, interpreting chunk-size lines, chunk payload, and the required CR/LF
+	 * delimiters as defined by the HTTP/1.1 Chunked Transfer Protocol.
+	 *
+	 * The state machine transitions between:
+	 * - READING_CHUNK_SIZE: parse the hexadecimal chunk size from the stream.
+	 * - PENDING_CHUNK_START_LF: wait for the LF that terminates the chunk-size line.
+	 * - READING_CHUNK_DATA: consume exactly the announced number of data bytes for the current chunk and deliver them to the underlying consumer.
+	 * - PENDING_CHUNK_END_CR: wait for the CR after a chunk's payload.
+	 * - PENDING_CHUNK_END_LF: wait for the LF that completes the CRLF sequence after a chunk.
+	 *
+	 * The function may be called multiple times with partial chunk boundaries; it
+	 * maintains parsing progress across invocations via the transfer-state fields
+	 * in the provided context.
 	 *
 	 * @param ptr pointer to buffer containing the received data
 	 * @param numBytes number of valid bytes in the buffer
@@ -4153,6 +4433,7 @@ public:
 
 	/**
 	 * @fn HandleSSLProgressCallback
+	 * @brief HandleSSLProgressCallback - Process progress callback from CURL
 	 *
 	 * @param clientp app-specific as optionally set with CURLOPT_PROGRESSDATA
 	 * @param dltotal total bytes expected to download
@@ -4165,6 +4446,7 @@ public:
 
 	/**
 	 * @fn HandleSSLHeaderCallback
+	 * @brief HandleSSLHeaderCallback - Hanlde header callback from SSL
 	 *
 	 * @param ptr pointer to buffer containing the data
 	 * @param size size of the buffer
@@ -4227,11 +4509,13 @@ public:
 
 	/**
 	 * @brief Get last downloaded manifest file for DASH
+	 * @return last downloaded manifest data
 	 */
 	void GetLastDownloadedManifest(std::string& manifestBuffer);
 
 	 /**
 	 * @fn IsGstreamerSubsEnabled
+	 * @brief to check gstsubtec flag and vttcueventlistener
 	 *
 	 * @return bool - true if gstsubtec flag enabled and vttcueevent listener not registered.
 	 */
@@ -4245,6 +4529,7 @@ public:
 
 	/**
 	  * @fn ReleaseDynamicDRMToUpdateWait
+	  * @brief To release mWaitForDynamicDRMToUpdate condition wait.
 	  *
 	  * @param Void
 	  */
@@ -4332,6 +4617,9 @@ public:
 
 	/**
 	 * @brief Send MonitorAvEvent
+	 * @details This function sends a MonitorAVStatusEvent to the event manager.
+	 * It is used to monitor the audio and video status during playback.
+	 * It is called when the playback is enabled (mbPlayEnabled is true).
 	 * @param[in] status - Current MonitorAV status
 	 * @param[in] videoPositionMS - video position in milliseconds
 	 * @param[in] audioPositionMS - audio position in milliseconds
@@ -4358,6 +4646,8 @@ public:
 	/**
 	 *	@fn CalculateTrickModePositionEOS
 	 *		- this function only works for (rate > 1) - see priv_aamp.cpp
+	 * @brief Calculates the trick mode EOS position
+	 * This function only works for (rate > 1)
 	 *	@return void
 	 */
 	void CalculateTrickModePositionEOS(void);
@@ -4491,6 +4781,7 @@ protected:
 
 	/**
 	 *   @fn IsWideVineKIDWorkaround
+	 *   @brief workaround for non-compliant partner content
 	 *
 	 *   @param[in] url - url info
 	 *   @return true/false
@@ -4505,6 +4796,7 @@ protected:
 	void LazilyLoadConfigIfNeeded(void);
 	/**
 	 *   @fn ExtractServiceZone
+	 *   @brief updates mServiceZone (service zone) member with string extracted from locator &sz URI parameter
 	 *   @param  url - stream url with vss service zone info as query string
 	 *   @return std::string
 	 */
@@ -4520,6 +4812,7 @@ protected:
 
 	/**
 	 * @fn DeliverAdEvents
+	 * @brief Deliver all pending Ad events to JSPP
 	 *
 	 * @param[in] immediate - flag to deliver ad events immediately
 	 * @param[in] positionMs - position in milliseconds
@@ -4530,6 +4823,7 @@ protected:
 
 	/**
 	 *   @fn GetContentTypString
+	 *   @brief Set Content Type
 	 *
 	 *   @return string
 	 */
@@ -4537,6 +4831,11 @@ protected:
 
 	/**
 	 * @fn ExtractDrmInitData
+	 * @brief Extract DRM init data from the provided URL
+	 *        If present, the init data will be removed from the returned URL
+	 *        and provided as a separate string
+	 *
+	 * @return tuple containing the modified URL and DRM init data
 	 */
 	const std::tuple<std::string, std::string> ExtractDrmInitData(const char *url);
 
@@ -4556,6 +4855,7 @@ protected:
 
 	/**
 	 *   @fn DiscontinuitySeenInAnyTracks
+	 *   @brief Check if discontinuity processed in any track
 	 *
 	 *   @return true if discontinuity processed in any track
 	 */
@@ -4563,6 +4863,7 @@ protected:
 
 	/**
 	 *   @fn HasSidecarData
+	 *   @brief check if sidecar data available
 	 *
 	 *   @return true if sidecar data available
 	 */
@@ -4577,6 +4878,9 @@ protected:
 
 	/**
 	 * @fn prepareManifestDownloadConfig
+	 * @brief Prepare the manifest download configuration.
+	 *
+	 * This function prepares the configuration for downloading the manifest file.
 	 *
 	 * @return shared ptr of ManifestDownloadConfig
 	 */
@@ -4777,6 +5081,11 @@ private:
 	 */
 	void PlayFromTsbStart();
 
+	/**
+	 * @brief Set track data for CMCD data collection
+	 *
+	 * @param mediaType Type of media track (video or audio)
+	 */
 	void SetCMCDTrackData(AampMediaType mediaType);
 	/**
 	 * @brief Get the current video bitrate without waiting for the stream lock.
