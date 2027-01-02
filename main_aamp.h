@@ -90,8 +90,7 @@ class PlayerInstanceAAMP : private PrivateInstanceAAMP
 {
 	friend class PlayerInstanceAAMPTestPeer;
 
-public: // FIXME: this should be private, but some tests access it
-	class PrivateInstanceAAMP *aamp;  		  /**< AAMP player's private instance */
+public:
 	using PrivateInstanceAAMP::GetTimedMetadata;
 
 	/**
@@ -1639,6 +1638,7 @@ private:
 	void StopInternal(bool sendStateChangeEvent, bool forceCleanup);
 
 	static std::mutex mPrvAampMtx;      /**< Mutex to protect aamp instance in GetState() */
+	bool mReleased;                     /**< Set under mPrvAampMtx when destruction starts; GetState() then reports eSTATE_RELEASED */
 	bool mAsyncRunning;                 /**< Flag denotes if async mode is on or not */
 	bool mAsyncTuneEnabled;		    /**< Flag indicating async tune status */
 	AampScheduler mScheduler;

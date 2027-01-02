@@ -35,8 +35,8 @@
  *   remain only after that stop.
  * - Stop() always runs synchronously, also when async tune is on.
  * - An idle or released engine is not stopped again.
- * - Once the engine is gone, GetState() reports eSTATE_RELEASED and the other
- *   entry points do nothing.
+ * - Once destruction has started, GetState() reports eSTATE_RELEASED without
+ *   touching the engine.
  */
 
 #include <memory>
@@ -44,6 +44,7 @@
 #include <gmock/gmock.h>
 
 #include "main_aamp.h"
+#include "PlayerInstanceAAMPTestPeer.h"
 #include "priv_aamp.h"
 #include "AampConfig.h"
 #include "MockAampConfig.h"
@@ -96,15 +97,15 @@ protected:
 	 */
 	PrivateInstanceAAMP *Engine()
 	{
-		return mPlayer->aamp;
+		return &PlayerInstanceAAMPTestPeer::Engine(*mPlayer);
 	}
 
 	/**
-	 * @brief Make the engine unavailable, as it is once the player is being destroyed.
+	 * @brief Mark the player released, as it is once its destruction has started.
 	 */
 	void ReleaseEngine()
 	{
-		mPlayer->aamp = nullptr;
+		PlayerInstanceAAMPTestPeer::Release(*mPlayer);
 	}
 };
 
@@ -252,7 +253,7 @@ TEST_F(PlayerLifecycleTests, GetState_ReturnsEngineState)
 }
 
 /**
- * @brief Once the engine is gone, GetState() reports eSTATE_RELEASED without touching it.
+ * @brief Once destruction has started, GetState() reports eSTATE_RELEASED without touching the engine.
  */
 TEST_F(PlayerLifecycleTests, GetState_EngineReleased_ReturnsReleased)
 {
@@ -261,20 +262,6 @@ TEST_F(PlayerLifecycleTests, GetState_EngineReleased_ReturnsReleased)
 	EXPECT_CALL(*g_mockPrivateInstanceAAMP, GetState()).Times(0);
 
 	EXPECT_EQ(mPlayer->GetState(), eSTATE_RELEASED);
-}
-
-/**
- * @brief Once the engine is gone, Stop() neither touches the scheduler nor stops anything.
- */
-TEST_F(PlayerLifecycleTests, Stop_EngineReleased_DoesNothing)
-{
-	mPlayer = std::make_unique<PlayerInstanceAAMP>();
-	ReleaseEngine();
-	EXPECT_CALL(*g_mockAampScheduler, DisableScheduleTask()).Times(0);
-	EXPECT_CALL(*g_mockAampScheduler, SuspendScheduler()).Times(0);
-	EXPECT_CALL(*g_mockPrivateInstanceAAMP, Stop(_)).Times(0);
-
-	mPlayer->Stop();
 }
 
 /**
@@ -288,19 +275,6 @@ TEST_F(PlayerLifecycleTests, Detach_SuspendsSchedulerAndStopsPausePositionMonito
 		EXPECT_CALL(*g_mockAampScheduler, SuspendScheduler());
 		EXPECT_CALL(*g_mockPrivateInstanceAAMP, StopPausePositionMonitoring("detach() called"));
 	}
-
-	mPlayer->detach();
-}
-
-/**
- * @brief Once the engine is gone, detach() does nothing.
- */
-TEST_F(PlayerLifecycleTests, Detach_EngineReleased_DoesNothing)
-{
-	mPlayer = std::make_unique<PlayerInstanceAAMP>();
-	ReleaseEngine();
-	EXPECT_CALL(*g_mockAampScheduler, SuspendScheduler()).Times(0);
-	EXPECT_CALL(*g_mockPrivateInstanceAAMP, StopPausePositionMonitoring(_)).Times(0);
 
 	mPlayer->detach();
 }

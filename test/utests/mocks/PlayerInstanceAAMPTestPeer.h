@@ -45,6 +45,15 @@ public:
 	{
 		return *player.mConfig;
 	}
+
+	/**
+	 * @brief Mark the player as released, as its destructor does before the engine goes away.
+	 */
+	static void Release(PlayerInstanceAAMP &player)
+	{
+		std::lock_guard<std::mutex> lock(PlayerInstanceAAMP::mPrvAampMtx);
+		player.mReleased = true;
+	}
 };
 
 #endif /* AAMP_PLAYER_INSTANCE_AAMP_TEST_PEER_H */

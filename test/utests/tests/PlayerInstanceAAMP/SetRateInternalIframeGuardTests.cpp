@@ -30,6 +30,7 @@
 #include <gmock/gmock.h>
 
 #include "main_aamp.h"
+#include "PlayerInstanceAAMPTestPeer.h"
 #include "priv_aamp.h"
 #include "AampConfig.h"
 #include "AampDefine.h"
@@ -69,7 +70,7 @@ protected:
             SetRateInternal(rate, overshootcorrection);
         }
 
-        ::PrivateInstanceAAMP *GetPrivAamp() { return aamp; }
+        ::PrivateInstanceAAMP *GetPrivAamp() { return &PlayerInstanceAAMPTestPeer::Engine(*this); }
     };
 
     TestablePIA         *mPlayer{};

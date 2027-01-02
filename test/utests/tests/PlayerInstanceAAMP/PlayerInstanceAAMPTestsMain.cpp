@@ -32,6 +32,7 @@
 #include "MockAampMPDDownloader.h"
 #include "main_aamp.h"
 #include "PlayerInstanceAAMPTestPeer.h"
+#include "PrivateInstanceAAMPTestPeer.h"
 
 using ::testing::_;
 using ::testing::Return;
@@ -157,7 +158,7 @@ TEST_F(PlayerInstanceAAMPTests, SetRateInternal_AtLivePoint_FastForwardRate_Skip
 	int overshootcorrection = TEST_OVERSHOOT_CORRECTION;
 
 	// Setup: Player is at live point
-	mPlayerInstance->aamp->mbDetached = false;
+	mPrivateInstanceAAMP->mbDetached = false;
 	g_mockStreamAbstractionAAMP->mIsAtLivePoint = true;
 	mPrivateInstanceAAMP->mIsIframeTrackPresent = true;
 
@@ -192,7 +193,7 @@ TEST_F(PlayerInstanceAAMPTests, SetRateInternal_AtLivePoint_NormalPlayRate_Skips
 	int overshootcorrection = TEST_OVERSHOOT_CORRECTION;
 
 	// Setup: Player is at live point
-	mPlayerInstance->aamp->mbDetached = false;
+	mPrivateInstanceAAMP->mbDetached = false;
 	g_mockStreamAbstractionAAMP->mIsAtLivePoint = true;
 	mPrivateInstanceAAMP->mIsIframeTrackPresent = true;
 
@@ -226,9 +227,9 @@ TEST_F(PlayerInstanceAAMPTests, SetRateInternal_NotAtLivePoint_FastForwardRate_A
 	int overshootcorrection = TEST_OVERSHOOT_CORRECTION;
 
 	// Setup: Player is NOT at live point
-	mPlayerInstance->aamp->mbDetached = false;
-	mPlayerInstance->aamp->mSinkPaused = false;
-	mPlayerInstance->aamp->rate = 1.0f; // Different from target rate
+	mPrivateInstanceAAMP->mbDetached = false;
+	mPrivateInstanceAAMP->mSinkPaused = false;
+	mPrivateInstanceAAMP->rate = 1.0f; // Different from target rate
 	mPrivateInstanceAAMP->mIsIframeTrackPresent = true;
 	g_mockStreamAbstractionAAMP->mIsAtLivePoint = false;
 
@@ -260,9 +261,9 @@ TEST_F(PlayerInstanceAAMPTests, SetRateInternal_AtLivePoint_SlowMotionRate_Allow
 	int overshootcorrection = TEST_OVERSHOOT_CORRECTION;
 
 	// Setup: Player is at live point but with slowmotion rate
-	mPlayerInstance->aamp->mbDetached = false;
-	mPlayerInstance->aamp->mSinkPaused = false;
-	mPlayerInstance->aamp->rate = 1.0f; // Different from target rate
+	mPrivateInstanceAAMP->mbDetached = false;
+	mPrivateInstanceAAMP->mSinkPaused = false;
+	mPrivateInstanceAAMP->rate = 1.0f; // Different from target rate
 	mPrivateInstanceAAMP->mIsIframeTrackPresent = true;
 	g_mockStreamAbstractionAAMP->mIsAtLivePoint = true;
 
@@ -292,9 +293,9 @@ TEST_F(PlayerInstanceAAMPTests, SetRateInternal_AtLivePoint_RewindRate_AllowsOpe
 	int overshootcorrection = TEST_OVERSHOOT_CORRECTION;
 
 	// Setup: Player is at live point but with rewind rate
-	mPlayerInstance->aamp->mbDetached = false;
-	mPlayerInstance->aamp->mSinkPaused = false;
-	mPlayerInstance->aamp->rate = 1.0f; // Different from target rate
+	mPrivateInstanceAAMP->mbDetached = false;
+	mPrivateInstanceAAMP->mSinkPaused = false;
+	mPrivateInstanceAAMP->rate = 1.0f; // Different from target rate
 	mPrivateInstanceAAMP->mIsIframeTrackPresent = true;
 	g_mockStreamAbstractionAAMP->mIsAtLivePoint = true;
 
@@ -323,9 +324,9 @@ TEST_F(PlayerInstanceAAMPTests, SetRateInternal_AtLivePoint_Detached_AllowsOpera
 	int overshootcorrection = TEST_OVERSHOOT_CORRECTION;
 
 	// Setup: Player is at live point but detached
-	mPlayerInstance->aamp->mbDetached = true;
-	mPlayerInstance->aamp->mSinkPaused = false;
-	mPlayerInstance->aamp->rate = 1.0f; // Different from target rate
+	mPrivateInstanceAAMP->mbDetached = true;
+	mPrivateInstanceAAMP->mSinkPaused = false;
+	mPrivateInstanceAAMP->rate = 1.0f; // Different from target rate
 	mPrivateInstanceAAMP->mIsIframeTrackPresent = true;
 	g_mockStreamAbstractionAAMP->mIsAtLivePoint = true;
 
@@ -355,9 +356,9 @@ TEST_F(PlayerInstanceAAMPTests, SetRateInternal_UpdatesLivePointFlag)
 	int overshootcorrection = TEST_OVERSHOOT_CORRECTION;
 
 	// Setup: Player starts NOT at live point
-	mPlayerInstance->aamp->mbDetached = false;
-	mPlayerInstance->aamp->mSinkPaused = false;
-	mPlayerInstance->aamp->rate = 1.0f;
+	mPrivateInstanceAAMP->mbDetached = false;
+	mPrivateInstanceAAMP->mSinkPaused = false;
+	mPrivateInstanceAAMP->rate = 1.0f;
 	mPrivateInstanceAAMP->mIsIframeTrackPresent = true;
 	g_mockStreamAbstractionAAMP->mIsAtLivePoint = false;
 
@@ -385,7 +386,7 @@ TEST_F(PlayerInstanceAAMPTests, SetRateInternal_MultipleCallsAtLivePoint_Preserv
 	int overshootcorrection = TEST_OVERSHOOT_CORRECTION;
 
 	// Setup: Player is at live point
-	mPlayerInstance->aamp->mbDetached = false;
+	mPrivateInstanceAAMP->mbDetached = false;
 	mPrivateInstanceAAMP->mIsIframeTrackPresent = true;
 	g_mockStreamAbstractionAAMP->mIsAtLivePoint = true;
 
@@ -498,7 +499,7 @@ TEST_F(PlayerInstanceAAMPTests, PauseAt_Cancel)
 TEST_F(PlayerInstanceAAMPTests, PauseAt_AlreadyPaused)
 {
 	double pauseAtSeconds = 100.0;
-	mPlayerInstance->aamp->mSinkPaused = true; // FIXME! violates mPlayerInstance->aamp being private
+	mPrivateInstanceAAMP->mSinkPaused = true;
 	//mPlayerInstance->SetRate(0); // logically similar, but doesn't work with below code
 	EXPECT_CALL(*g_mockPrivateInstanceAAMP, GetState()).WillRepeatedly(Return(eSTATE_PLAYING));
 	EXPECT_CALL(*g_mockPrivateInstanceAAMP, StopPausePositionMonitoring("PauseAt() called")).Times(1);
@@ -831,22 +832,9 @@ TEST_F(PlayerInstanceAAMPTests, PauseAt_Stop)
  */
 TEST_F(PlayerInstanceAAMPTests, StopRequestsManifestAbortWithoutReleasingDownloader)
 {
-	struct TestablePrivateInstanceAAMP : PrivateInstanceAAMP
-	{
-		using PrivateInstanceAAMP::PrivateInstanceAAMP;
-
-		void SetMPDDownloader(AampMPDDownloader *downloader)
-		{
-			mMPDDownloaderInstance = downloader;
-		}
-	};
-
-	auto stopAamp = std::make_unique<TestablePrivateInstanceAAMP>(gpGlobalConfig);
 	auto mpdDownloader = std::make_unique<AampMPDDownloader>();
-	stopAamp->SetMPDDownloader(mpdDownloader.get());
-	stopAamp->initialManifestFetchInProgress = true;
-	PrivateInstanceAAMP *originalAamp = mPlayerInstance->aamp;
-	mPlayerInstance->aamp = stopAamp.get();
+	PrivateInstanceAAMPTestPeer::SetMPDDownloader(*mPrivateInstanceAAMP, mpdDownloader.get());
+	mPrivateInstanceAAMP->initialManifestFetchInProgress = true;
 	auto mpdDownloaderMock =
 		std::make_shared<::testing::StrictMock<MockAampMPDDownloader>>();
 	g_mockAampMPDDownloader = mpdDownloaderMock;
@@ -866,7 +854,7 @@ TEST_F(PlayerInstanceAAMPTests, StopRequestsManifestAbortWithoutReleasingDownloa
 
 	mPlayerInstance->Stop();
 
-	mPlayerInstance->aamp = originalAamp;
+	PrivateInstanceAAMPTestPeer::SetMPDDownloader(*mPrivateInstanceAAMP, nullptr);
 	g_mockAampMPDDownloader.reset();
 }
 
@@ -1591,12 +1579,6 @@ TEST_F(PlayerInstanceAAMPTests, GetIdNotNullTest1) {
 
 	EXPECT_EQ(playerId,123);
 }
-TEST_F(PlayerInstanceAAMPTests, GetIdNullTest2) {
-	//checking for Null condition
-	mPlayerInstance->aamp = nullptr; // FIXME! violates mPlayerInstance->aamp being private
-	int playerId = mPlayerInstance->GetId();
-	EXPECT_EQ(playerId,-1);
-}
 TEST_F(PlayerInstanceAAMPTests, GetIdNotNullTest3) {
 	//checking for Maximum value
 	mPlayerInstance->SetId(INT_MAX);
@@ -1684,18 +1666,18 @@ TEST_F(PlayerInstanceAAMPTests, GetVideoZoomTest2) {
 }
 TEST_F(PlayerInstanceAAMPTests, GetVideoMuteTest1) {
 	//checking true condition
-	mPlayerInstance->aamp->video_muted = true;
+	mPrivateInstanceAAMP->video_muted = true;
 	bool retrievedVideoMute = mPlayerInstance->GetVideoMute();
 	EXPECT_TRUE(retrievedVideoMute);
 }
 TEST_F(PlayerInstanceAAMPTests, GetVideoMuteTest2) {
 	//checking false condition
-	mPlayerInstance->aamp->video_muted = false;
+	mPrivateInstanceAAMP->video_muted = false;
 	bool retrievedVideoMute = mPlayerInstance->GetVideoMute();
 	EXPECT_FALSE(retrievedVideoMute);
 }
 TEST_F(PlayerInstanceAAMPTests, GetAudioVolumeTest1) {
-	mPlayerInstance->aamp->audio_volume = 50; // FIXME! violates mPlayerInstance->aamp being private
+	mPrivateInstanceAAMP->audio_volume = 50;
 	//mPlayerInstance->SetAudioVolume(50); // logically similar, but doesn't work with below code
 	EXPECT_CALL(*g_mockPrivateInstanceAAMP, GetState()).WillRepeatedly(Return(eSTATE_IDLE));
 	int retrievedAudioVolume = mPlayerInstance->GetAudioVolume();
@@ -1703,7 +1685,7 @@ TEST_F(PlayerInstanceAAMPTests, GetAudioVolumeTest1) {
 }
 TEST_F(PlayerInstanceAAMPTests, GetAudioVolumeTest2) {
 	//checking Maximum value
-	mPlayerInstance->aamp->audio_volume = INT_MAX; // FIXME! violates mPlayerInstance->aamp being private
+	mPrivateInstanceAAMP->audio_volume = INT_MAX;
 	//mPlayerInstance->SetAudioVolume(INT_MAX); // logically similar, but doesn't work with below code
 	EXPECT_CALL(*g_mockPrivateInstanceAAMP, GetState()).WillRepeatedly(Return(eSTATE_IDLE));
 	int retrievedAudioVolume = mPlayerInstance->GetAudioVolume();
@@ -1711,7 +1693,7 @@ TEST_F(PlayerInstanceAAMPTests, GetAudioVolumeTest2) {
 }
 TEST_F(PlayerInstanceAAMPTests, GetAudioVolumeTest3) {
 	//checking Minimum value
-	mPlayerInstance->aamp->audio_volume = INT_MIN; // FIXME! violates mPlayerInstance->aamp being private
+	mPrivateInstanceAAMP->audio_volume = INT_MIN;
 	//mPlayerInstance->SetAudioVolume(INT_MIN); // logically similar, but doesn't work with below code
 	EXPECT_CALL(*g_mockPrivateInstanceAAMP, GetState()).WillRepeatedly(Return(eSTATE_IDLE));
 	int retrievedAudioVolume = mPlayerInstance->GetAudioVolume();
@@ -1720,8 +1702,8 @@ TEST_F(PlayerInstanceAAMPTests, GetAudioVolumeTest3) {
 }
 TEST_F(PlayerInstanceAAMPTests, GetPlaybackRateTest_1) {
 	//checking false condition
-	mPlayerInstance->aamp->mSinkPaused = false; // FIXME! violates mPlayerInstance->aamp being private
-	mPlayerInstance->aamp->rate = 10.9f;
+	mPrivateInstanceAAMP->mSinkPaused = false;
+	mPrivateInstanceAAMP->rate = 10.9f;
 	mPlayerInstance->SetRate(10.9f); // logically similar, but doesn't work with below code
 	int retrievedPlaybackRate = mPlayerInstance->GetPlaybackRate();
 
@@ -2943,7 +2925,6 @@ TEST_F(PlayerInstanceAAMPTests,SetTextTrackTest1)
 
 // Test pausing
 TEST_F(PlayerInstanceAAMPTests, SetRateTest_Pause) {
-	mPlayerInstance->aamp = mPrivateInstanceAAMP;
 	mPrivateInstanceAAMP->rate = AAMP_NORMAL_PLAY_RATE;
 	mPrivateInstanceAAMP->mSinkPaused = false;
 	mPrivateInstanceAAMP->mbPlayEnabled = true;
@@ -2968,7 +2949,6 @@ TEST_F(PlayerInstanceAAMPTests, SetRateTest_Pause) {
  */
 TEST_F(PlayerInstanceAAMPTests, SetRateTest_Pause_DisablesLatencyMonitorBeforeSinkPause)
 {
-	mPlayerInstance->aamp = mPrivateInstanceAAMP;
 	mPrivateInstanceAAMP->rate = AAMP_NORMAL_PLAY_RATE;
 	mPrivateInstanceAAMP->mSinkPaused = false;
 	mPrivateInstanceAAMP->mbPlayEnabled = true;
@@ -2997,7 +2977,6 @@ TEST_F(PlayerInstanceAAMPTests, SetRateTest_Pause_DisablesLatencyMonitorBeforeSi
 
 // Test pausing with local TSB
 TEST_F(PlayerInstanceAAMPTests, SetRateTest_LocalTSB_Pause) {
-	mPlayerInstance->aamp = mPrivateInstanceAAMP;
 	mPrivateInstanceAAMP->rate = AAMP_NORMAL_PLAY_RATE;
 	mPrivateInstanceAAMP->mSinkPaused = false;
 	mPrivateInstanceAAMP->mbPlayEnabled = true;
@@ -3018,7 +2997,6 @@ TEST_F(PlayerInstanceAAMPTests, SetRateTest_LocalTSB_ResumeFromLive) {
 
 	long long seek_pos_seconds = 15000.0;
 
-	mPlayerInstance->aamp = mPrivateInstanceAAMP;
 	mPrivateInstanceAAMP->rate = AAMP_NORMAL_PLAY_RATE;
 	mPrivateInstanceAAMP->mSinkPaused = true;
 	mPrivateInstanceAAMP->mbPlayEnabled = true;
@@ -3042,7 +3020,6 @@ TEST_F(PlayerInstanceAAMPTests, SetRateTest_LocalTSB_ResumeFromLive) {
 // Test resuming from being paused in local TSB playback
 TEST_F(PlayerInstanceAAMPTests, SetRateTest_LocalTSB_ResumeFromTSB) {
 
-	mPlayerInstance->aamp = mPrivateInstanceAAMP;
 	mPrivateInstanceAAMP->rate = AAMP_NORMAL_PLAY_RATE;
 	mPrivateInstanceAAMP->mSinkPaused = true;
 	mPrivateInstanceAAMP->mbPlayEnabled = true;
@@ -3065,7 +3042,6 @@ TEST_F(PlayerInstanceAAMPTests, SetRateTest_LocalTSB_ResumeFromTSB) {
 // Test forward 2x from being paused in local TSB playback
 TEST_F(PlayerInstanceAAMPTests, SetRateTest_LocalTSB_TrickPlayWhenPausedFromTSB) {
 
-	mPlayerInstance->aamp = mPrivateInstanceAAMP;
 	mPrivateInstanceAAMP->rate = AAMP_NORMAL_PLAY_RATE;
 	mPrivateInstanceAAMP->mSinkPaused = true;
 	mPrivateInstanceAAMP->mbPlayEnabled = true;
@@ -3099,9 +3075,9 @@ TEST_F(PlayerInstanceAAMPTests, SetRateTest_LocalTSB_TrickPlayWhenPausedFromTSB)
 TEST_F(PlayerInstanceAAMPTests, SetRateInternal_FastForward_DeferralArmed_NotifiesDeferred)
 {
 	const float rate = 4.0f;
-	mPlayerInstance->aamp->mbDetached = false;
-	mPlayerInstance->aamp->mSinkPaused = false;
-	mPlayerInstance->aamp->rate = AAMP_NORMAL_PLAY_RATE;
+	mPrivateInstanceAAMP->mbDetached = false;
+	mPrivateInstanceAAMP->mSinkPaused = false;
+	mPrivateInstanceAAMP->rate = AAMP_NORMAL_PLAY_RATE;
 	mPrivateInstanceAAMP->mIsIframeTrackPresent = true;
 	mPrivateInstanceAAMP->mInitSuccess = true;
 
@@ -3123,9 +3099,9 @@ TEST_F(PlayerInstanceAAMPTests, SetRateInternal_FastForward_DeferralArmed_Notifi
 TEST_F(PlayerInstanceAAMPTests, SetRateInternal_Rewind_DeferralNotArmed_NotifiesImmediately)
 {
 	const float rate = -4.0f;
-	mPlayerInstance->aamp->mbDetached = false;
-	mPlayerInstance->aamp->mSinkPaused = false;
-	mPlayerInstance->aamp->rate = AAMP_NORMAL_PLAY_RATE;
+	mPrivateInstanceAAMP->mbDetached = false;
+	mPrivateInstanceAAMP->mSinkPaused = false;
+	mPrivateInstanceAAMP->rate = AAMP_NORMAL_PLAY_RATE;
 	mPrivateInstanceAAMP->mIsIframeTrackPresent = true;
 	mPrivateInstanceAAMP->mInitSuccess = true;
 
@@ -3147,9 +3123,9 @@ TEST_F(PlayerInstanceAAMPTests, SetRateInternal_Rewind_DeferralNotArmed_Notifies
 TEST_F(PlayerInstanceAAMPTests, SetRateInternal_FastForward_DeferralArmed_TuneFailed_NotifiesImmediately)
 {
 	const float rate = 4.0f;
-	mPlayerInstance->aamp->mbDetached = false;
-	mPlayerInstance->aamp->mSinkPaused = false;
-	mPlayerInstance->aamp->rate = AAMP_NORMAL_PLAY_RATE;
+	mPrivateInstanceAAMP->mbDetached = false;
+	mPrivateInstanceAAMP->mSinkPaused = false;
+	mPrivateInstanceAAMP->rate = AAMP_NORMAL_PLAY_RATE;
 	mPrivateInstanceAAMP->mIsIframeTrackPresent = true;
 
 	EXPECT_CALL(*g_mockPrivateInstanceAAMP, IsAtLivePoint()).WillRepeatedly(Return(false));
@@ -3171,9 +3147,9 @@ TEST_F(PlayerInstanceAAMPTests, SetRateInternal_FastForward_DeferralArmed_TuneFa
  */
 TEST_F(PlayerInstanceAAMPTests, SetRateInternal_TrickplayToNormal_DropsPendingDeferralAndNotifiesImmediately)
 {
-	mPlayerInstance->aamp->mbDetached = false;
-	mPlayerInstance->aamp->mSinkPaused = false;
-	mPlayerInstance->aamp->rate = 4.0f;
+	mPrivateInstanceAAMP->mbDetached = false;
+	mPrivateInstanceAAMP->mSinkPaused = false;
+	mPrivateInstanceAAMP->rate = 4.0f;
 	mPrivateInstanceAAMP->mIsIframeTrackPresent = true;
 	mPrivateInstanceAAMP->mInitSuccess = true;
 
@@ -3202,9 +3178,9 @@ TEST_F(PlayerInstanceAAMPTests,
 	float rate = 2.0f;
 	int overshootcorrection = TEST_OVERSHOOT_CORRECTION;
 
-	mPlayerInstance->aamp->mbDetached = false;
-	mPlayerInstance->aamp->mSinkPaused = false;
-	mPlayerInstance->aamp->rate = 1.0f;
+	mPrivateInstanceAAMP->mbDetached = false;
+	mPrivateInstanceAAMP->mSinkPaused = false;
+	mPrivateInstanceAAMP->rate = 1.0f;
 	mPrivateInstanceAAMP->mIsIframeTrackPresent = true;
 	g_mockStreamAbstractionAAMP->mIsAtLivePoint = true;
 
@@ -3238,7 +3214,7 @@ TEST_F(PlayerInstanceAAMPTests,
 	float rate = 4.0f;
 	int overshootcorrection = TEST_OVERSHOOT_CORRECTION;
 
-	mPlayerInstance->aamp->mbDetached = false;
+	mPrivateInstanceAAMP->mbDetached = false;
 	mPrivateInstanceAAMP->mIsIframeTrackPresent = true;
 	g_mockStreamAbstractionAAMP->mIsAtLivePoint = true;
 
@@ -3273,9 +3249,9 @@ TEST_F(PlayerInstanceAAMPTests,
 	float rate = -2.0f;
 	int overshootcorrection = TEST_OVERSHOOT_CORRECTION;
 
-	mPlayerInstance->aamp->mbDetached = false;
-	mPlayerInstance->aamp->mSinkPaused = false;
-	mPlayerInstance->aamp->rate = 1.0f;
+	mPrivateInstanceAAMP->mbDetached = false;
+	mPrivateInstanceAAMP->mSinkPaused = false;
+	mPrivateInstanceAAMP->rate = 1.0f;
 	mPrivateInstanceAAMP->mIsIframeTrackPresent = true;
 	g_mockStreamAbstractionAAMP->mIsAtLivePoint = true;
 
@@ -3306,9 +3282,9 @@ TEST_F(PlayerInstanceAAMPTests,
 	float rate = 0.0f;
 	int overshootcorrection = TEST_OVERSHOOT_CORRECTION;
 
-	mPlayerInstance->aamp->mbDetached = false;
-	mPlayerInstance->aamp->mSinkPaused = false;
-	mPlayerInstance->aamp->rate = 1.0f;
+	mPrivateInstanceAAMP->mbDetached = false;
+	mPrivateInstanceAAMP->mSinkPaused = false;
+	mPrivateInstanceAAMP->rate = 1.0f;
 	mPrivateInstanceAAMP->mIsIframeTrackPresent = true;
 	g_mockStreamAbstractionAAMP->mIsAtLivePoint = true;
 
@@ -3342,9 +3318,9 @@ TEST_F(PlayerInstanceAAMPTests,
 	int overshootcorrection = TEST_OVERSHOOT_CORRECTION;
 
 	// aamp->rate != target rate so the else-branch (TuneHelper) is reached
-	mPlayerInstance->aamp->mbDetached = false;
-	mPlayerInstance->aamp->mSinkPaused = true;
-	mPlayerInstance->aamp->rate = 0.0f;
+	mPrivateInstanceAAMP->mbDetached = false;
+	mPrivateInstanceAAMP->mSinkPaused = true;
+	mPrivateInstanceAAMP->rate = 0.0f;
 	mPrivateInstanceAAMP->mIsIframeTrackPresent = true;
 	g_mockStreamAbstractionAAMP->mIsAtLivePoint = true;
 
@@ -3375,7 +3351,6 @@ TEST_F(PlayerInstanceAAMPTests, Tune_CallsSetTuned)
 	const char *testUrl = "http://example.com/test.mpd";
 	const char *contentType = "video/mpd";
 
-	mPlayerInstance->aamp = mPrivateInstanceAAMP;
 
 	// Mock the necessary calls for Tune
 	EXPECT_CALL(*g_mockPrivateInstanceAAMP, GetState()).WillRepeatedly(Return(eSTATE_IDLE));
