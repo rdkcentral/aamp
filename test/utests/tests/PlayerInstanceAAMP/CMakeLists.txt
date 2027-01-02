@@ -29,6 +29,7 @@ include(${CMAKE_CURRENT_LIST_DIR}/../CommonTestIncludes.cmake)
 set(TEST_SOURCES PauseOnPlaybackTests.cpp
                  PlayerInstanceAAMPTestsMain.cpp
                  PlayerInstanceAAMPTests.cpp
+                 PlayerLifecycleTests.cpp
                  PlayerStateTests.cpp
                  SetRateInternalIframeGuardTests.cpp)
 
