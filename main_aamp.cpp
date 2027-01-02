@@ -134,9 +134,6 @@ static cJSON* TryParseAsJson(const char* input)
 	return NULL;
 }
 
-/**
- *  @brief PlayerInstanceAAMP Constructor.
- */
 PlayerInstanceAAMP::PlayerInstanceAAMP(StreamSink* streamSink
 	, std::function< void(const unsigned char *, int, int, int) > exportFrames
 	, bool powerEvt) : aamp(NULL), sp_aamp(nullptr), mAsyncRunning(false),mConfig(),mAsyncTuneEnabled(false),mScheduler()
@@ -250,9 +247,6 @@ PlayerInstanceAAMP::PlayerInstanceAAMP(StreamSink* streamSink
 }
 
 
-/**
- *  @brief PlayerInstanceAAMP Destructor.
- */
 PlayerInstanceAAMP::~PlayerInstanceAAMP()
 {
 	if (aamp)
@@ -292,17 +286,11 @@ PlayerInstanceAAMP::~PlayerInstanceAAMP()
 	}
 }
 
-/**
- *  @brief Notify AAMP that ad reservation is complete for a given reservationId
- */
 void PlayerInstanceAAMP::NotifyReservationComplete(const std::string& reservationId)
 {
 	aamp->NotifyReservationComplete(reservationId);
 }
 
-/**
- *  @brief Cancel an ad reservation.
- */
 void PlayerInstanceAAMP::CancelReservation(const std::string& cancelAtReservationId)
 {
 	if (aamp)
@@ -311,9 +299,6 @@ void PlayerInstanceAAMP::CancelReservation(const std::string& cancelAtReservatio
 	}
 }
 
-/**
- *  @brief Register a VOD ad-break insertion point.
- */
 void PlayerInstanceAAMP::RegisterVodAdBreak(const std::string &breakId, double insertionPointSec,
                                             double breakDurationSec, const std::string &breakType)
 {
@@ -323,9 +308,6 @@ void PlayerInstanceAAMP::RegisterVodAdBreak(const std::string &breakId, double i
 	}
 }
 
-/**
- *  @brief Cancel a registered VOD ad-break that has not yet started.
- */
 void PlayerInstanceAAMP::CancelVodAdBreak(const std::string &breakId)
 {
 	if (aamp)
@@ -334,9 +316,6 @@ void PlayerInstanceAAMP::CancelVodAdBreak(const std::string &breakId)
 	}
 }
 
-/**
- *   @brief API to reset configuration across tunes for single player instance
- */
 void PlayerInstanceAAMP::ResetConfiguration()
 {
 	UsingPlayerId playerId(aamp->mPlayerId);
@@ -348,9 +327,6 @@ void PlayerInstanceAAMP::ResetConfiguration()
 	AsyncStartStop();
 }
 
-/**
- *  @brief Stop playback and release resources.
- */
 void PlayerInstanceAAMP::Stop(bool sendStateChangeEvent, bool forceCleanup)
 {
 	if (aamp)
@@ -420,17 +396,11 @@ void PlayerInstanceAAMP::Stop(bool sendStateChangeEvent, bool forceCleanup)
 	}
 }
 
-/**
- * @brief older variant for backwards compatibility - to be deprecated.
- */
 void PlayerInstanceAAMP::Tune(const char *mainManifestUrl, const char *contentType, bool bFirstAttempt, bool bFinalAttempt,const char *traceUUID,bool audioDecoderStreamSync)
 {
 	Tune(mainManifestUrl, /*autoPlay*/ true, contentType,bFirstAttempt,bFinalAttempt,traceUUID,audioDecoderStreamSync);
 }
 
-/**
- *  @brief Tune to a URL.
- */
 void PlayerInstanceAAMP::Tune(const char *mainManifestUrl,
 								bool autoPlay,
 								const char *contentType,
@@ -474,9 +444,6 @@ void PlayerInstanceAAMP::Tune(const char *mainManifestUrl,
 	}
 }
 
-/**
- * @brief Tune to a URL.
- */
 void PlayerInstanceAAMP::TuneInternal(const char *mainManifestUrl,
 										bool autoPlay,
 										const char *contentType,
@@ -538,9 +505,6 @@ void PlayerInstanceAAMP::TuneInternal(const char *mainManifestUrl,
 	}
 }
 
-/**
- *  @brief Returns the session ID from the internal player, if present, or an empty string, if not.
- */
 std::string PlayerInstanceAAMP::GetSessionId() const {
 	if (sp_aamp)
 		return sp_aamp->GetSessionId();
@@ -548,9 +512,6 @@ std::string PlayerInstanceAAMP::GetSessionId() const {
 		return std::string{};
 }
 
-/**
- *  @brief Soft stop the player instance.
- */
 void PlayerInstanceAAMP::detach()
 {
 	// detach is similar to Stop , need to run like stop in Sync mode
@@ -567,89 +528,56 @@ void PlayerInstanceAAMP::detach()
 	}
 }
 
-/**
- *  @brief Register event handler.
- */
 void PlayerInstanceAAMP::RegisterEvent(AAMPEventType type, EventListener* listener)
 {
 	aamp->RegisterEvent(type, listener);
 }
 
-/**
- *  @brief Register event handler.
- */
 void PlayerInstanceAAMP::RegisterEvents(EventListener* eventListener)
 {
 	aamp->RegisterAllEvents(eventListener);
 }
 
-/**
- *  @brief UnRegister event handler.
- */
 void PlayerInstanceAAMP::UnRegisterEvents(EventListener* eventListener)
 {
 	aamp->UnRegisterEvents(eventListener);
 }
 
-/**
- *  @brief Set retry limit on Segment injection failure.
- */
 void PlayerInstanceAAMP::SetSegmentInjectFailCount(int value)
 {
 	SETCONFIGVALUE(AAMP_APPLICATION_SETTING,eAAMPConfig_SegmentInjectThreshold,value);
 }
 
-/**
- *  @brief Set retry limit on Segment drm decryption failure.
- */
 void PlayerInstanceAAMP::SetSegmentDecryptFailCount(int value)
 {
 	SETCONFIGVALUE(AAMP_APPLICATION_SETTING,eAAMPConfig_DRMDecryptThreshold,value);
 }
 
-/**
- *  @brief Set initial buffer duration in seconds
- */
 void PlayerInstanceAAMP::SetInitialBufferDuration(int durationSec)
 {
 	SETCONFIGVALUE(AAMP_APPLICATION_SETTING,eAAMPConfig_InitialBuffer,durationSec);
 }
 
-/**
- *  @brief Get initial buffer duration in seconds
- */
 int PlayerInstanceAAMP::GetInitialBufferDuration(void)
 {
 	return GETCONFIGVALUE(eAAMPConfig_InitialBuffer);
 }
 
-/**
- *  @brief Set Maximum Cache Size for storing playlist
- */
 void PlayerInstanceAAMP::SetMaxPlaylistCacheSize(int cacheSize)
 {
 	SETCONFIGVALUE(AAMP_APPLICATION_SETTING,eAAMPConfig_MaxPlaylistCacheSize,cacheSize);
 }
 
-/**
- *  @brief Set profile ramp down limit.
- */
 void PlayerInstanceAAMP::SetRampDownLimit(int limit)
 {
 	SETCONFIGVALUE(AAMP_APPLICATION_SETTING,eAAMPConfig_RampDownLimit,limit);
 }
 
-/**
- *  @brief Get profile ramp down limit.
- */
 int PlayerInstanceAAMP::GetRampDownLimit(void)
 {
 	return GETCONFIGVALUE(eAAMPConfig_RampDownLimit);
 }
 
-/**
- *  @brief Set Language preferred Format
- */
 void PlayerInstanceAAMP::SetLanguageFormat(LangCodePreference preferredFormat, bool useRole)
 {
 	UsingPlayerId playerId(aamp->mPlayerId);
@@ -661,9 +589,6 @@ void PlayerInstanceAAMP::SetLanguageFormat(LangCodePreference preferredFormat, b
 	//gpGlobalConfig->bDescriptiveAudioTrack = useRole;
 }
 
-/**
- *  @brief Set minimum bitrate value.
- */
 void PlayerInstanceAAMP::SetMinimumBitrate(BitsPerSecond bitrate)
 {
 	UsingPlayerId playerId(aamp->mPlayerId);
@@ -679,17 +604,11 @@ void PlayerInstanceAAMP::SetMinimumBitrate(BitsPerSecond bitrate)
 
 }
 
-/**
- *  @brief Get minimum bitrate value.
- */
 BitsPerSecond PlayerInstanceAAMP::GetMinimumBitrate(void)
 {
 	return GETCONFIGVALUE(eAAMPConfig_MinBitrate);
 }
 
-/**
- *  @brief Set maximum bitrate value.
- */
 void PlayerInstanceAAMP::SetMaximumBitrate(BitsPerSecond bitrate)
 {
 	UsingPlayerId playerId(aamp->mPlayerId);
@@ -704,18 +623,12 @@ void PlayerInstanceAAMP::SetMaximumBitrate(BitsPerSecond bitrate)
 	}
 }
 
-/**
- *  @brief Get maximum bitrate value.
- */
 BitsPerSecond PlayerInstanceAAMP::GetMaximumBitrate(void)
 {
 	UsingPlayerId playerId(aamp->mPlayerId);
 	return GETCONFIGVALUE(eAAMPConfig_MaxBitrate);
 }
 
-/**
- *  @brief Set playback rate.
- */
 void PlayerInstanceAAMP::SetRate(float rate,int overshootcorrection)
 {
 	UsingPlayerId playerId(aamp->mPlayerId);
@@ -737,9 +650,6 @@ void PlayerInstanceAAMP::SetRate(float rate,int overshootcorrection)
 	}
 }
 
-/**
- *  @brief Set userAgent.
- */
 bool PlayerInstanceAAMP::SetUserAgent(std::string &userAgent)
 {
 	UsingPlayerId playerId(aamp->mPlayerId);
@@ -754,9 +664,6 @@ bool PlayerInstanceAAMP::SetUserAgent(std::string &userAgent)
 	return ret;
 }
 
-/**
- *  @brief Set playback speed.
- */
 void PlayerInstanceAAMP::SetPlaybackSpeed (float speed)
 {
 	if (aamp)
@@ -771,9 +678,6 @@ void PlayerInstanceAAMP::SetPlaybackSpeed (float speed)
 	}
 }
 
-/**
- *  @brief Set playback rate - Internal function
- */
 void PlayerInstanceAAMP::SetRateInternal(float rate,int overshootcorrection)
 {
 	if( aamp )
@@ -1182,9 +1086,6 @@ void PlayerInstanceAAMP::SetRateInternal(float rate,int overshootcorrection)
 	}
 }
 
-/**
- *  @brief Set PauseAt position.
- */
 void PlayerInstanceAAMP::PauseAt(double position)
 {
 	if( aamp )
@@ -1208,9 +1109,6 @@ void PlayerInstanceAAMP::PauseAt(double position)
 	}
 }
 
-/**
- *  @brief Set PauseAt position - Internal function
- */
 void PlayerInstanceAAMP::PauseAtInternal(double position)
 {
 	if( aamp )
@@ -1320,9 +1218,6 @@ static gboolean SeekAfterPrepared(gpointer ptr)
 }
 
 
-/**
- *  @brief Seek to a time.
- */
 void PlayerInstanceAAMP::Seek(double secondsRelativeToTuneTime, bool keepPaused)
 {
 	if(aamp)
@@ -1345,9 +1240,6 @@ void PlayerInstanceAAMP::Seek(double secondsRelativeToTuneTime, bool keepPaused)
 }
 
 
-/**
- *  @brief Seek to a time - Internal function
- */
 void PlayerInstanceAAMP::SeekInternal(double secondsRelativeToTuneTime, bool keepPaused)
 {
 	bool sentSpeedChangedEv = false;
@@ -1554,9 +1446,6 @@ void PlayerInstanceAAMP::SeekInternal(double secondsRelativeToTuneTime, bool kee
 	}
 }
 
-/**
- *  @brief Seek to live point.
- */
 void PlayerInstanceAAMP::SeekToLive(bool keepPaused)
 {
 	if(aamp)
@@ -1578,9 +1467,6 @@ void PlayerInstanceAAMP::SeekToLive(bool keepPaused)
 	}
 }
 
-/**
- *  @brief Set slow motion player speed.
- */
 void PlayerInstanceAAMP::SetSlowMotionPlayRate( float rate )
 {
 	if( aamp )
@@ -1619,9 +1505,6 @@ void PlayerInstanceAAMP::SetSlowMotionPlayRate( float rate )
 	}
 }
 
-/**
- *  @brief Seek to a time and playback with a new rate.
- */
 void PlayerInstanceAAMP::SetRateAndSeek(int rate, double secondsRelativeToTuneTime)
 {
 	if( aamp )
@@ -1689,9 +1572,6 @@ void PlayerInstanceAAMP::SetRateAndSeek(int rate, double secondsRelativeToTuneTi
 	}
 }
 
-/**
- *  @brief Set video rectangle.
- */
 void PlayerInstanceAAMP::SetVideoRectangle(int x, int y, int w, int h)
 {
 	if( aamp )
@@ -1701,9 +1581,6 @@ void PlayerInstanceAAMP::SetVideoRectangle(int x, int y, int w, int h)
 	}
 }
 
-/**
- *  @brief Set video zoom.
- */
 void PlayerInstanceAAMP::SetVideoZoom(VideoZoomMode zoom)
 {
 	if( aamp )
@@ -1724,20 +1601,12 @@ void PlayerInstanceAAMP::SetVideoZoom(VideoZoomMode zoom)
 	}
 }
 
-/**
- *  @brief Enable/ Disable Video.
- */
 void PlayerInstanceAAMP::SetVideoMute(bool muted)
 {
 	AAMPLOG_MIL("mute %s", muted?"true":"false");
 	aamp->SetVideoMute(muted);
 }
 
-/**
- *   @brief Enable/ Disable Subtitles.
- *
- *   @param  muted - true to disable subtitles, false to enable subtitles.
- */
 void PlayerInstanceAAMP::SetSubtitleMute(bool muted)
 {
 	AAMPLOG_MIL("mute %s", muted?"true":"false");
@@ -1745,11 +1614,6 @@ void PlayerInstanceAAMP::SetSubtitleMute(bool muted)
 	aamp->SetSubtitleMute(muted);
 }
 
-/**
- *   @brief Set Audio Volume.
- *
- *   @param  volume - Minimum 0, maximum 100.
- */
 void PlayerInstanceAAMP::SetAudioVolume(int volume)
 {
 	if( aamp )
@@ -1776,9 +1640,6 @@ void PlayerInstanceAAMP::SetAudioVolume(int volume)
 	}
 }
 
-/**
- *  @brief Set Audio language.
- */
 void PlayerInstanceAAMP::SetLanguage(const char* language)
 {
 	if( aamp )
@@ -1802,9 +1663,6 @@ void PlayerInstanceAAMP::SetLanguage(const char* language)
 	}
 }
 
-/**
- *  @brief Set array of subscribed tags.
- */
 void PlayerInstanceAAMP::SetSubscribedTags(std::vector<std::string> subscribedTags)
 {
 	if( aamp )
@@ -1818,9 +1676,6 @@ void PlayerInstanceAAMP::SetSubscribedTags(std::vector<std::string> subscribedTa
 	}
 }
 
-/**
- *  @brief Subscribe array of http response headers.
- */
 void PlayerInstanceAAMP::SubscribeResponseHeaders(std::vector<std::string> responseHeaders)
 {
 	if( aamp )
@@ -1834,9 +1689,6 @@ void PlayerInstanceAAMP::SubscribeResponseHeaders(std::vector<std::string> respo
 	}
 }
 
-/**
- *  @brief Support multiple listeners for multiple event type
- */
 void PlayerInstanceAAMP::AddEventListener(AAMPEventType eventType, std::shared_ptr<EventListener> eventListener)
 {
 	if(aamp){
@@ -1844,9 +1696,6 @@ void PlayerInstanceAAMP::AddEventListener(AAMPEventType eventType, std::shared_p
 	}
 }
 
-/**
- * @brief Support multiple listeners for multiple event type - raw pointer version
- */
 void PlayerInstanceAAMP::AddEventListener(AAMPEventType eventType, EventListener* eventListener)
 {
 	if(aamp){
@@ -1855,9 +1704,6 @@ void PlayerInstanceAAMP::AddEventListener(AAMPEventType eventType, EventListener
 	}
 }
 
-/**
- *  @brief Remove event listener for eventType.
- */
 void PlayerInstanceAAMP::RemoveEventListener(AAMPEventType eventType, std::shared_ptr<EventListener> eventListener)
 {
 	if(aamp){
@@ -1865,9 +1711,6 @@ void PlayerInstanceAAMP::RemoveEventListener(AAMPEventType eventType, std::share
 	}
 }
 
- /**
-  * @brief Remove event listener for eventType - raw pointer version
-  */
 void PlayerInstanceAAMP::RemoveEventListener(AAMPEventType eventType, EventListener* eventListener)
 {
 	if(aamp){
@@ -1876,9 +1719,6 @@ void PlayerInstanceAAMP::RemoveEventListener(AAMPEventType eventType, EventListe
 	}
 }
 
-/**
- *  @brief To check whether the asset is live or not.
- */
 bool PlayerInstanceAAMP::IsLive()
 {
 	bool isLive = false;
@@ -1888,19 +1728,12 @@ bool PlayerInstanceAAMP::IsLive()
 	}
 	return isLive;
 }
-/**
- *  @brief Get jsinfo config value (default false)
- */
-
 bool PlayerInstanceAAMP::IsJsInfoLoggingEnabled(void)
 
  {
 	 return  ISCONFIGSET(eAAMPConfig_JsInfoLogging);
  }
 
-/**
- *  @brief Get current audio language.
- */
 std::string PlayerInstanceAAMP::GetAudioLanguage(void)
 {
 	static char lang[MAX_LANGUAGE_TAG_LENGTH];
@@ -1927,9 +1760,6 @@ const char * PlayerInstanceAAMP::GetCurrentAudioLanguage(void)
 	return temp.c_str();
 }
 
-/**
- *  @brief Get current drm
- */
 std::string PlayerInstanceAAMP::GetDRM(void)
 {
 	std::string ret;
@@ -1948,9 +1778,6 @@ std::string PlayerInstanceAAMP::GetDRM(void)
 	return ret;
 }
 
-/**
- *  @brief Applies the custom http headers for page (Injector bundle) received from the js layer
- */
 void PlayerInstanceAAMP::AddPageHeaders(std::map<std::string, std::string> pageHeaders)
 {
 	if( aamp && ISCONFIGSET(eAAMPConfig_AllowPageHeaders))
@@ -1964,9 +1791,6 @@ void PlayerInstanceAAMP::AddPageHeaders(std::map<std::string, std::string> pageH
 	}
 }
 
-/**
- *   @brief Add/Remove a custom HTTP header and value.
- */
 void PlayerInstanceAAMP::AddCustomHTTPHeader(std::string headerName, std::vector<std::string> headerValue, bool isLicenseHeader)
 {
 	if( aamp )
@@ -1976,9 +1800,6 @@ void PlayerInstanceAAMP::AddCustomHTTPHeader(std::string headerName, std::vector
 	}
 }
 
-/**
- *  @brief Set License Server URL.
- */
 void PlayerInstanceAAMP::SetLicenseServerURL(const char *url, DRMSystems type)
 {
 	if( aamp )
@@ -2005,49 +1826,31 @@ void PlayerInstanceAAMP::SetLicenseServerURL(const char *url, DRMSystems type)
 	}
 }
 
-/**
- *  @brief Indicates if session token has to be used with license request or not.
- */
 void PlayerInstanceAAMP::SetAnonymousRequest(bool isAnonymous)
 {
 	SETCONFIGVALUE(AAMP_APPLICATION_SETTING,eAAMPConfig_AnonymousLicenseRequest,isAnonymous);
 }
 
-/**
- *  @brief Indicates average BW to be used for ABR Profiling.
- */
 void PlayerInstanceAAMP::SetAvgBWForABR(bool useAvgBW)
 {
 	SETCONFIGVALUE(AAMP_APPLICATION_SETTING,eAAMPConfig_AvgBWForABR,useAvgBW);
 }
 
-/**
- *  @brief SetPreCacheTimeWindow Function to Set PreCache Time
- */
 void PlayerInstanceAAMP::SetPreCacheTimeWindow(int nTimeWindow)
 {
 	SETCONFIGVALUE(AAMP_APPLICATION_SETTING,eAAMPConfig_PreCachePlaylistTime,nTimeWindow);
 }
 
-/**
- *  @brief Set VOD Trickplay FPS.
- */
 void PlayerInstanceAAMP::SetVODTrickplayFPS(int vodTrickplayFPS)
 {
 	SETCONFIGVALUE(AAMP_APPLICATION_SETTING,eAAMPConfig_VODTrickPlayFPS,vodTrickplayFPS);
 }
 
-/**
- *  @brief Set Linear Trickplay FPS.
- */
 void PlayerInstanceAAMP::SetLinearTrickplayFPS(int linearTrickplayFPS)
 {
 	SETCONFIGVALUE(AAMP_APPLICATION_SETTING,eAAMPConfig_LinearTrickPlayFPS,linearTrickplayFPS);
 }
 
-/**
- *  @brief Set Live Offset
- */
 void PlayerInstanceAAMP::SetLiveOffset(double liveoffset)
 {
 	if( aamp )
@@ -2057,9 +1860,6 @@ void PlayerInstanceAAMP::SetLiveOffset(double liveoffset)
 	}
 }
 
-/**
- *  @brief Set Live Offset
- */
 void PlayerInstanceAAMP::SetLiveOffset4K(double liveoffset)
 {
 	if( aamp )
@@ -2069,25 +1869,16 @@ void PlayerInstanceAAMP::SetLiveOffset4K(double liveoffset)
 	}
 }
 
-/**
- *  @brief To set the error code to be used for playback stalled error.
- */
 void PlayerInstanceAAMP::SetStallErrorCode(int errorCode)
 {
 	SETCONFIGVALUE(AAMP_APPLICATION_SETTING,eAAMPConfig_StallErrorCode,errorCode);
 }
 
-/**
- *  @brief To set the timeout value to be used for playback stall detection.
- */
 void PlayerInstanceAAMP::SetStallTimeout(int timeoutMS)
 {
 	SETCONFIGVALUE(AAMP_APPLICATION_SETTING,eAAMPConfig_StallTimeoutMS,timeoutMS);
 }
 
-/**
- *  @brief To set the Playback Position reporting interval.
- */
 void PlayerInstanceAAMP::SetReportInterval(int reportIntervalMs)
 {
 	if(reportIntervalMs > 0)
@@ -2096,9 +1887,6 @@ void PlayerInstanceAAMP::SetReportInterval(int reportIntervalMs)
 	}
 }
 
-/**
- *  @brief To set the max retry attempts for init frag curl timeout failures
- */
 void PlayerInstanceAAMP::SetInitFragTimeoutRetryCount(int count)
 {
 	if(count >= 0)
@@ -2107,9 +1895,6 @@ void PlayerInstanceAAMP::SetInitFragTimeoutRetryCount(int count)
 	}
 }
 
-/**
- *  @brief To get the current playback position.
- */
 double PlayerInstanceAAMP::GetPlaybackPosition()
 {
 	double ret = 0;
@@ -2132,9 +1917,6 @@ double PlayerInstanceAAMP::GetPlaybackPosition()
 	return ret;
 }
 
-/**
- *  @brief To get the current asset's duration.
- */
 double PlayerInstanceAAMP::GetPlaybackDuration()
 {
 	double ret = 0;
@@ -2147,11 +1929,6 @@ double PlayerInstanceAAMP::GetPlaybackDuration()
 }
 
 
-/**
- *  @fn GetId
- *
- *  @return returns unique id of player,
- */
 int PlayerInstanceAAMP::GetId(void)
 {
 	int iPlayerId = -1;
@@ -2170,9 +1947,6 @@ void PlayerInstanceAAMP::SetId(int iPlayerId)
 	}
 }
 
-/**
- *  @brief To get the current AAMP state.
- */
 AAMPPlayerState PlayerInstanceAAMP::GetState(void)
 {
 	AAMPPlayerState currentState = eSTATE_RELEASED;
@@ -2192,9 +1966,6 @@ AAMPPlayerState PlayerInstanceAAMP::GetState(void)
 	return currentState;
 }
 
-/**
- *  @brief To get the bitrate of current video profile.
- */
 BitsPerSecond PlayerInstanceAAMP::GetVideoBitrate(void)
 {
 	BitsPerSecond bitrate = 0;
@@ -2209,9 +1980,6 @@ BitsPerSecond PlayerInstanceAAMP::GetVideoBitrate(void)
 	return bitrate;
 }
 
-/**
- *  @brief To set a preferred bitrate for video profile.
- */
 void PlayerInstanceAAMP::SetVideoBitrate(BitsPerSecond bitrate)
 {
 	UsingPlayerId playerId(aamp->mPlayerId);
@@ -2230,9 +1998,6 @@ void PlayerInstanceAAMP::SetVideoBitrate(BitsPerSecond bitrate)
 	}
 }
 
-/**
- *  @brief To get the bitrate of current audio profile.
- */
 BitsPerSecond PlayerInstanceAAMP::GetAudioBitrate(void)
 {
 	//ERROR_OR_IDLE_STATE_CHECK_VAL(0);
@@ -2248,17 +2013,11 @@ BitsPerSecond PlayerInstanceAAMP::GetAudioBitrate(void)
 	return bitrate;
 }
 
-/**
- *  @brief To set a preferred bitrate for audio profile.
- */
 void PlayerInstanceAAMP::SetAudioBitrate(BitsPerSecond bitrate)
 {
 	//no-op for now
 }
 
-/**
- *  @brief To get video zoom mode
- */
 int PlayerInstanceAAMP::GetVideoZoom(void)
 {
 	int ret = 0;
@@ -2269,9 +2028,6 @@ int PlayerInstanceAAMP::GetVideoZoom(void)
 	return ret;
 }
 
-/**
- *  @brief To get video mute status
- */
 bool PlayerInstanceAAMP::GetVideoMute(void)
 {
 	bool ret = false;
@@ -2282,9 +2038,6 @@ bool PlayerInstanceAAMP::GetVideoMute(void)
 	return ret;
 }
 
-/**
- *  @brief To get the current audio volume.
- */
 int PlayerInstanceAAMP::GetAudioVolume(void)
 {
 	int ret = 0;
@@ -2302,9 +2055,6 @@ int PlayerInstanceAAMP::GetAudioVolume(void)
 	return ret;
 }
 
-/**
- *   @brief To get the current playback rate.
- */
 int PlayerInstanceAAMP::GetPlaybackRate(void)
 {
 	int ret = 0;
@@ -2315,9 +2065,6 @@ int PlayerInstanceAAMP::GetPlaybackRate(void)
 	return ret;
 }
 
-/**
- *  @brief To get the available video bitrates.
- */
 std::vector<BitsPerSecond> PlayerInstanceAAMP::GetVideoBitrates(void)
 {
 	//ERROR_OR_IDLE_STATE_CHECK_VAL(std::vector<BitsPerSecond>());
@@ -2334,9 +2081,6 @@ std::vector<BitsPerSecond> PlayerInstanceAAMP::GetVideoBitrates(void)
 	return bitrates;
 }
 
-/**
- *  @brief To get the available manifest.
- */
 std::string PlayerInstanceAAMP::GetManifest(void)
 {
 	std::string ret;
@@ -2368,9 +2112,6 @@ std::string PlayerInstanceAAMP::GetManifest(void)
 	return ret;
 }
 
-/**
- *  @brief To get the available audio bitrates.
- */
 std::vector<BitsPerSecond> PlayerInstanceAAMP::GetAudioBitrates(void)
 {
 	//ERROR_OR_IDLE_STATE_CHECK_VAL(std::vector<BitsPerSecond>());
@@ -2387,73 +2128,46 @@ std::vector<BitsPerSecond> PlayerInstanceAAMP::GetAudioBitrates(void)
 	return bitrates;
 }
 
-/**
- *  @brief To set the initial bitrate value.
- */
 void PlayerInstanceAAMP::SetInitialBitrate(BitsPerSecond bitrate)
 {
 	SETCONFIGVALUE(AAMP_APPLICATION_SETTING,eAAMPConfig_DefaultBitrate,(int)bitrate);
 }
 
-/**
- *  @brief To get the initial bitrate value.
- */
 BitsPerSecond PlayerInstanceAAMP::GetInitialBitrate(void)
 {
 	return GETCONFIGVALUE(eAAMPConfig_DefaultBitrate);
 }
 
-/**
- *  @brief To set the initial bitrate value for 4K assets.
- */
 void PlayerInstanceAAMP::SetInitialBitrate4K(BitsPerSecond bitrate4K)
 {
 	SETCONFIGVALUE(AAMP_APPLICATION_SETTING,eAAMPConfig_DefaultBitrate4K,(int)bitrate4K);
 }
 
-/**
- *  @brief To get the initial bitrate value for 4K assets.
- */
 BitsPerSecond PlayerInstanceAAMP::GetInitialBitrate4k(void)
 {
 	return GETCONFIGVALUE(eAAMPConfig_DefaultBitrate4K);
 }
 
-/**
- *   @brief To override default curl timeout for playlist/fragment downloads
- */
 void PlayerInstanceAAMP::SetNetworkTimeout(double timeout)
 {
 	SETCONFIGVALUE(AAMP_APPLICATION_SETTING,eAAMPConfig_NetworkTimeout,timeout);
 }
 
-/**
- *   @brief Optionally override default HLS main manifest download timeout with app-specific value.
- */
 void PlayerInstanceAAMP::SetManifestTimeout(double timeout)
 {
 	SETCONFIGVALUE(AAMP_APPLICATION_SETTING,eAAMPConfig_ManifestTimeout,timeout);
 }
 
-/**
- *  @brief Optionally override default HLS main manifest download timeout with app-specific value.
- */
 void PlayerInstanceAAMP::SetPlaylistTimeout(double timeout)
 {
 	SETCONFIGVALUE(AAMP_APPLICATION_SETTING,eAAMPConfig_PlaylistTimeout,timeout);
 }
 
-/**
- *  @brief To set the download buffer size value
- */
 void PlayerInstanceAAMP::SetDownloadBufferSize(int bufferSize)
 {
 	SETCONFIGVALUE(AAMP_APPLICATION_SETTING,eAAMPConfig_MaxFragmentCached,bufferSize);
 }
 
-/**
- *  @brief Set Preferred DRM.
- */
 void PlayerInstanceAAMP::SetPreferredDRM(DRMSystems drmType)
 {
 	if(drmType != eDRM_NONE)
@@ -2467,9 +2181,6 @@ void PlayerInstanceAAMP::SetPreferredDRM(DRMSystems drmType)
 	}
 }
 
-/**
- *  @brief Set Stereo Only Playback.
- */
 void PlayerInstanceAAMP::SetStereoOnlyPlayback(bool bValue)
 {
 	if(bValue)
@@ -2490,50 +2201,32 @@ void PlayerInstanceAAMP::SetStereoOnlyPlayback(bool bValue)
 	}
 }
 
-/**
- *  @brief Disable 4K Support in player
- */
 void PlayerInstanceAAMP::SetDisable4K(bool bValue)
 {
 	SETCONFIGVALUE(AAMP_APPLICATION_SETTING,eAAMPConfig_Disable4K,bValue);
 }
 
 
-/**
- *  @brief Set Bulk TimedMetadata Reporting flag
- */
 void PlayerInstanceAAMP::SetBulkTimedMetaReport(bool bValue)
 {
 	SETCONFIGVALUE(AAMP_APPLICATION_SETTING,eAAMPConfig_BulkTimedMetaReport,bValue);
 }
 
-/**
- *  @brief Set the flag if live playback needs bulk timed metadata.
- */
 void PlayerInstanceAAMP::SetBulkTimedMetaReportLive(bool bValue)
 {
 	SETCONFIGVALUE(AAMP_APPLICATION_SETTING,eAAMPConfig_BulkTimedMetaReportLive,bValue);
 }
 
-/**
- *  @brief Set unpaired discontinuity retune flag
- */
 void PlayerInstanceAAMP::SetRetuneForUnpairedDiscontinuity(bool bValue)
 {
 	SETCONFIGVALUE(AAMP_APPLICATION_SETTING,eAAMPConfig_RetuneForUnpairDiscontinuity,bValue);
 }
 
-/**
- *  @brief Set retune configuration for gstpipeline internal data stream error.
- */
 void PlayerInstanceAAMP::SetRetuneForGSTInternalError(bool bValue)
 {
 	SETCONFIGVALUE(AAMP_APPLICATION_SETTING,eAAMPConfig_RetuneForGSTError,bValue);
 }
 
-/**
- *  @brief Setting the alternate contents' (Ads/blackouts) URL
- */
 void PlayerInstanceAAMP::SetAlternateContents(const std::string &adBreakId, const std::string &adId, const std::string &url)
 {
 	if( aamp )
@@ -2542,25 +2235,16 @@ void PlayerInstanceAAMP::SetAlternateContents(const std::string &adBreakId, cons
 	}
 }
 
-/**
- *  @brief To set the network proxy
- */
 void PlayerInstanceAAMP::SetNetworkProxy(const char * proxy)
 {
 	SETCONFIGVALUE(AAMP_APPLICATION_SETTING,eAAMPConfig_NetworkProxy ,(std::string)proxy);
 }
 
-/**
- *  @brief To set the proxy for license request
- */
 void PlayerInstanceAAMP::SetLicenseReqProxy(const char * licenseProxy)
 {
 	SETCONFIGVALUE(AAMP_APPLICATION_SETTING,eAAMPConfig_LicenseProxy ,(std::string)licenseProxy);
 }
 
-/**
- *  @brief To set the curl stall timeout value
- */
 void PlayerInstanceAAMP::SetDownloadStallTimeout(int stallTimeout)
 {
 	if( stallTimeout >= 0 )
@@ -2569,9 +2253,6 @@ void PlayerInstanceAAMP::SetDownloadStallTimeout(int stallTimeout)
 	}
 }
 
-/**
- *  @brief To set the curl download start timeout
- */
 void PlayerInstanceAAMP::SetDownloadStartTimeout(int startTimeout)
 {
 	if( startTimeout >= 0 )
@@ -2580,9 +2261,6 @@ void PlayerInstanceAAMP::SetDownloadStartTimeout(int startTimeout)
 	}
 }
 
-/**
- *  @brief To set the curl download low bandwidth timeout value
- */
 void PlayerInstanceAAMP::SetDownloadLowBWTimeout(int lowBWTimeout)
 {
 	if( lowBWTimeout >= 0 )
@@ -2591,9 +2269,6 @@ void PlayerInstanceAAMP::SetDownloadLowBWTimeout(int lowBWTimeout)
 	}
 }
 
-/**
- *  @brief Set preferred subtitle language.
- */
 void PlayerInstanceAAMP::SetPreferredSubtitleLanguage(const char* language)
 {
 	if( aamp )
@@ -2620,41 +2295,26 @@ void PlayerInstanceAAMP::SetPreferredSubtitleLanguage(const char* language)
 	}
 }
 
-/**
- *  @brief Set Westeros sink configuration
- */
 void PlayerInstanceAAMP::SetWesterosSinkConfig(bool bValue)
 {
 	SETCONFIGVALUE(AAMP_APPLICATION_SETTING,eAAMPConfig_UseWesterosSink,bValue);
 }
 
-/**
- *  @brief Set license caching
- */
 void PlayerInstanceAAMP::SetLicenseCaching(bool bValue)
 {
 	SETCONFIGVALUE(AAMP_APPLICATION_SETTING,eAAMPConfig_SetLicenseCaching,bValue);
 }
 
-/**
- *  @brief Set Display resolution check for video profile filtering
- */
 void PlayerInstanceAAMP::SetOutputResolutionCheck(bool bValue)
 {
 	SETCONFIGVALUE(AAMP_APPLICATION_SETTING,eAAMPConfig_LimitResolution,bValue);
 }
 
-/**
- *  @brief Set Matching BaseUrl Config Configuration
- */
 void PlayerInstanceAAMP::SetMatchingBaseUrlConfig(bool bValue)
 {
 	SETCONFIGVALUE(AAMP_APPLICATION_SETTING,eAAMPConfig_MatchBaseUrl,bValue);
 }
 
-/**
- *  @brief Configure New ABR Enable/Disable
- */
 void PlayerInstanceAAMP::SetNewABRConfig(bool bValue)
 {
 	SETCONFIGVALUE(AAMP_APPLICATION_SETTING,eAAMPConfig_ABRBufferCheckEnabled,bValue);
@@ -2662,17 +2322,11 @@ void PlayerInstanceAAMP::SetNewABRConfig(bool bValue)
 	SETCONFIGVALUE(AAMP_APPLICATION_SETTING,eAAMPConfig_HLSAVTrackSyncUsingStartTime,bValue);
 }
 
-/**
- *  @brief to configure URI parameters for fragment downloads
- */
 void PlayerInstanceAAMP::SetPropagateUriParameters(bool bValue)
 {
 	SETCONFIGVALUE(AAMP_APPLICATION_SETTING,eAAMPConfig_PropagateURIParam,bValue);
 }
 
-/**
- *  @brief to optionally configure simulated per-download network latency for negative testing
- */
 void PlayerInstanceAAMP::ApplyArtificialDownloadDelay(unsigned int DownloadDelayInMs)
 {
 	if( DownloadDelayInMs <= MAX_DOWNLOAD_DELAY_LIMIT_MS )
@@ -2681,18 +2335,12 @@ void PlayerInstanceAAMP::ApplyArtificialDownloadDelay(unsigned int DownloadDelay
 	}
 }
 
-/**
- *   @brief Configure URI  parameters
- */
 void PlayerInstanceAAMP::SetSslVerifyPeerConfig(bool bValue)
 {
 	SETCONFIGVALUE(AAMP_APPLICATION_SETTING,eAAMPConfig_SslVerifyPeer,bValue);
 }
 
 
-/**
- *   @brief Set audio track
- */
 void PlayerInstanceAAMP::SetAudioTrack(std::string language, std::string rendition, std::string type, std::string codec, unsigned int channel, std::string label)
 {
 	if(aamp)
@@ -2715,18 +2363,11 @@ void PlayerInstanceAAMP::SetAudioTrack(std::string language, std::string renditi
 	}
 }
 
-/**
- *   @brief Set audio only playback
- *   @param[in] audioOnlyPlayback - true if audio only playback
- */
 void PlayerInstanceAAMP::SetAudioOnlyPlayback(bool audioOnlyPlayback)
 {
 	SETCONFIGVALUE(AAMP_APPLICATION_SETTING, eAAMPConfig_AudioOnlyPlayback, audioOnlyPlayback);
 }
 
-/**
- *  @brief Set audio track by audio parameters like language , rendition, codec etc..
- */
 void PlayerInstanceAAMP::SetAudioTrackInternal(std::string language,  std::string rendition, std::string type, std::string codec, unsigned int channel, std::string label)
 {
 	aamp->mAudioTuple.clear();
@@ -2739,83 +2380,51 @@ void PlayerInstanceAAMP::SetAudioTrackInternal(std::string language,  std::strin
 							label.empty()?NULL:label.c_str());
 }
 
-/**
- *  @brief Set optional preferred codec list
- */
 void PlayerInstanceAAMP::SetPreferredCodec(const char *codecList)
 {
 	aamp->SetPreferredLanguages(NULL, NULL, NULL, codecList, NULL, NULL);
 }
 
-/**
- *  @brief Set optional preferred label list
- */
 void PlayerInstanceAAMP::SetPreferredLabels(const char *labelList)
 {
 	aamp->SetPreferredLanguages(NULL, NULL, NULL, NULL, labelList, NULL);
 }
 
-/**
- *  @brief Set optional preferred rendition list
- */
 void PlayerInstanceAAMP::SetPreferredRenditions(const char *renditionList)
 {
 	aamp->SetPreferredLanguages(NULL, renditionList, NULL, NULL, NULL, NULL);
 }
 
-/**
- *  @brief Get preferred audio properties
- */
 std::string PlayerInstanceAAMP::GetPreferredAudioProperties()
 {
 	return aamp->GetPreferredAudioProperties();
 }
 
-/**
- *   @brief Get preferred text properties
- *
- *   @return text preferred properties in json format
- */
 std::string PlayerInstanceAAMP::GetPreferredTextProperties()
 {
 	return aamp->GetPreferredTextProperties();
 }
 
-/**
- *  @brief Set optional preferred language list
- */
 void PlayerInstanceAAMP::SetPreferredLanguages(const char *languageList, const char *preferredRendition, const char *preferredType, const char* codecList, const char* labelList, const Accessibility *accessibilityItem, const char *preferredName)
 {
 	aamp->SetPreferredLanguages(languageList, preferredRendition, preferredType, codecList, labelList, accessibilityItem, preferredName);
 }
 
-/**
- *  @brief Set optional preferred language list
- */
 void PlayerInstanceAAMP::SetPreferredTextLanguages(const char *param)
 {
 	aamp->SetPreferredTextLanguages(param);
 }
 
-/**
- *  @brief Get Preferred DRM.
- */
 DRMSystems PlayerInstanceAAMP::GetPreferredDRM()
 {
 	return aamp->GetPreferredDRM();
 }
 
-/**
- *  @brief Get current preferred language list
- */
 std::string PlayerInstanceAAMP::GetPreferredLanguages()
 {
 	return aamp->preferredLanguagesString;
 }
 
-/**
- *  @brief Configure New AdBreaker Enable/Disable
- */
 void PlayerInstanceAAMP::SetNewAdBreakerConfig(bool bValue)
 {
 	SETCONFIGVALUE(AAMP_APPLICATION_SETTING,eAAMPConfig_NewDiscontinuity,bValue);
@@ -2823,17 +2432,11 @@ void PlayerInstanceAAMP::SetNewAdBreakerConfig(bool bValue)
 	SETCONFIGVALUE(AAMP_APPLICATION_SETTING,eAAMPConfig_HLSAVTrackSyncUsingStartTime,bValue);
 }
 
-/**
- *   @brief Set json formatted base64 license data payload
- */
 void PlayerInstanceAAMP::SetBase64LicenseWrapping(bool bValue)
 {
 	SETCONFIGVALUE(AAMP_APPLICATION_SETTING, eAAMPConfig_Base64LicenseWrapping, bValue);
 }
 
-/**
- *  @brief Get available video tracks.
- */
 std::string PlayerInstanceAAMP::GetAvailableVideoTracks()
 {
 	std::string ret;
@@ -2845,9 +2448,6 @@ std::string PlayerInstanceAAMP::GetAvailableVideoTracks()
 	return ret;
 }
 
-/**
- *  @brief Set video tracks.
- */
 void PlayerInstanceAAMP::SetVideoTracks(std::vector<BitsPerSecond> bitrates)
 {
 	if( aamp )
@@ -2856,9 +2456,6 @@ void PlayerInstanceAAMP::SetVideoTracks(std::vector<BitsPerSecond> bitrates)
 	}
 }
 
-/**
- *  @brief Get available audio tracks.
- */
 std::string PlayerInstanceAAMP::GetAvailableAudioTracks(bool allTrack)
 {
 	std::string ret;
@@ -2877,9 +2474,6 @@ std::string PlayerInstanceAAMP::GetAvailableAudioTracks(bool allTrack)
 	return ret;
 }
 
-/**
- *  @brief Get current audio track index
- */
 std::string PlayerInstanceAAMP::GetAudioTrackInfo()
 {
 	std::string ret;
@@ -2891,9 +2485,6 @@ std::string PlayerInstanceAAMP::GetAudioTrackInfo()
 	return ret;
 }
 
-/**
- *  @brief Get current audio track index
- */
 std::string PlayerInstanceAAMP::GetTextTrackInfo()
 {
 	std::string ret;
@@ -2905,11 +2496,6 @@ std::string PlayerInstanceAAMP::GetTextTrackInfo()
 	return ret;
 }
 
-/**
- *  @brief Get available text tracks.
- *
- *  @return std::string JSON formatted list of text tracks
- */
 std::string PlayerInstanceAAMP::GetAvailableTextTracks(bool allTrack)
 {
 	std::string ret;
@@ -2920,9 +2506,6 @@ std::string PlayerInstanceAAMP::GetAvailableTextTracks(bool allTrack)
 	return ret;
 }
 
-/**
- *   @brief Get the video window co-ordinates
- */
 std::string PlayerInstanceAAMP::GetVideoRectangle()
 {
 	std::string ret;
@@ -2933,61 +2516,26 @@ std::string PlayerInstanceAAMP::GetVideoRectangle()
 	return ret;
 }
 
-/**
- *  @brief Set the application name which has created PlayerInstanceAAMP, for logging purposes
- */
 void PlayerInstanceAAMP::SetAppName(std::string name)
 {
 	aamp->SetAppName(std::move(name));
 }
 
- /**
-  *  @brief Return the associated application name
-  */
 std::string PlayerInstanceAAMP::GetAppName()
 {
 	return aamp->GetAppName();
 }
 
-/**
- *  @brief Enable or disable AAMP-managed CC rendering.
- *
- *  When enable is true, AAMP takes ownership of the CC rendering lifecycle
- *  via PlayerCCManager: initialization on first frame, trickplay muting,
- *  parental control gating (SERVICE_PIN_LOCKED events), CEA-608/708 track
- *  selection, and session teardown on stop.
- *
- *  When enable is false (the default), AAMP does not drive CC rendering
- *  behaviour or policy decisions (e.g. trickplay muting, parental-control
- *  integration, or CC-specific teardown). Internal components such as
- *  PlayerCCManager may still be initialised but internally it will be
- *  using PlayerFakeCCManager.
- *
- *  This is the correct setting for X1 platforms where XREReceiver controls
- *  CC independently of AAMP. Enabling it on X1 would cause AAMP to overlap
- *  with XREReceiver's CC management responsibilities.
- *
- *  Must be called before Tune() to take effect for a given session.
- *
- *  @param[in] enable  true  — AAMP manages CC (platforms without XREReceiver)
- *                     false — external controller manages CC (X1 / XREReceiver)
- */
 void PlayerInstanceAAMP::SetNativeCCRendering(bool enable)
 {
 	SETCONFIGVALUE(AAMP_APPLICATION_SETTING,eAAMPConfig_NativeCCRendering,enable);
 }
 
-/**
- *  @brief To set the vod-tune-event according to the player.
- */
 void PlayerInstanceAAMP::SetTuneEventConfig(int tuneEventType)
 {
 	SETCONFIGVALUE(AAMP_APPLICATION_SETTING,eAAMPConfig_TuneEventConfig,tuneEventType);
 }
 
-/**
- *  @brief Set video rectangle property
- */
 void PlayerInstanceAAMP::EnableVideoRectangle(bool rectProperty)
 {
 	if(!rectProperty)
@@ -3007,9 +2555,6 @@ void PlayerInstanceAAMP::EnableVideoRectangle(bool rectProperty)
 	}
 }
 
-/**
- *  @brief Set audio track
- */
 void PlayerInstanceAAMP::SetAudioTrack(int trackId)
 {
 	if( aamp )
@@ -3038,9 +2583,6 @@ void PlayerInstanceAAMP::SetAudioTrack(int trackId)
 	}
 }
 
-/**
- *  @brief Get current audio track index
- */
 int PlayerInstanceAAMP::GetAudioTrack()
 {
 	int ret = -1;
@@ -3051,9 +2593,6 @@ int PlayerInstanceAAMP::GetAudioTrack()
 	return ret;
 }
 
-/**
- *  @brief Set text track
- */
 void PlayerInstanceAAMP::SetTextTrack(int trackId, char *ccData)
 {
 	if( aamp )
@@ -3096,9 +2635,6 @@ void PlayerInstanceAAMP::SetTextTrack(int trackId, char *ccData)
 	}
 }
 
-/**
- *  @brief Set text track by Id
- */
 void PlayerInstanceAAMP::SetTextTrackInternal(int trackId, char *data)
 {
 	if(aamp && aamp->mpStreamAbstractionAAMP)
@@ -3108,9 +2644,6 @@ void PlayerInstanceAAMP::SetTextTrackInternal(int trackId, char *data)
 }
 
 
-/**
- *  @brief Get current text track index
- */
 int PlayerInstanceAAMP::GetTextTrack()
 {
 	int ret = -1;
@@ -3122,9 +2655,6 @@ int PlayerInstanceAAMP::GetTextTrack()
 	return ret;
 }
 
-/**
- *  @brief Set CC visibility on/off
- */
 void PlayerInstanceAAMP::SetCCStatus(bool enabled)
 {
 	AAMPLOG_MIL("enabled %s", enabled?"true":"false");
@@ -3132,25 +2662,16 @@ void PlayerInstanceAAMP::SetCCStatus(bool enabled)
 	aamp->SetCCStatus(enabled);
 }
 
-/**
- *  @brief Get CC visibility on/off
- */
 bool PlayerInstanceAAMP::GetCCStatus(void)
 {
 	return aamp->GetCCStatus();
 }
 
-/**
- *  @brief Set style options for text track rendering
- */
 void PlayerInstanceAAMP::SetTextStyle(const std::string &options)
 {
 	aamp->SetTextStyle(options);
 }
 
-/**
- *  @brief Get style options for text track rendering
- */
 std::string PlayerInstanceAAMP::GetTextStyle()
 {
 	std::string ret;
@@ -3161,17 +2682,11 @@ std::string PlayerInstanceAAMP::GetTextStyle()
 	return ret;
 }
 
-/**
- *  @brief Set Initial profile ramp down limit.
- */
 void PlayerInstanceAAMP::SetInitRampdownLimit(int limit)
 {
 	SETCONFIGVALUE(AAMP_APPLICATION_SETTING,eAAMPConfig_InitRampDownLimit,limit);
 }
 
-/**
- *   @brief To get the available bitrates for thumbnails.
- */
 std::string PlayerInstanceAAMP::GetAvailableThumbnailTracks(void)
 {
 	std::string ret;
@@ -3183,9 +2698,6 @@ std::string PlayerInstanceAAMP::GetAvailableThumbnailTracks(void)
 	return ret;
 }
 
-/**
- *  @brief To set a preferred bitrate for thumbnail profile.
- */
 bool PlayerInstanceAAMP::SetThumbnailTrack(int thumbIndex)
 {
 	bool ret = false;
@@ -3205,9 +2717,6 @@ bool PlayerInstanceAAMP::SetThumbnailTrack(int thumbIndex)
 	return ret;
 }
 
-/**
- *  @brief To get preferred thumbnails for the duration.
- */
 std::string PlayerInstanceAAMP::GetThumbnails(double tStart, double tEnd)
 {
 	std::string ret;
@@ -3218,9 +2727,6 @@ std::string PlayerInstanceAAMP::GetThumbnails(double tStart, double tEnd)
 	return ret;
 }
 
-/**
- *  @brief Set the session token for player
- */
 void PlayerInstanceAAMP::SetSessionToken(std::string sessionToken)
 {
 	if( aamp )
@@ -3230,25 +2736,16 @@ void PlayerInstanceAAMP::SetSessionToken(std::string sessionToken)
 	}
 }
 
-/**
- *  @brief Enable seekable range values in progress event
- */
 void PlayerInstanceAAMP::EnableSeekableRange(bool bValue)
 {
 	SETCONFIGVALUE(AAMP_APPLICATION_SETTING,eAAMPConfig_EnableSeekRange,bValue);
 }
 
-/**
- *  @brief Enable video PTS reporting in progress event
- */
 void PlayerInstanceAAMP::SetReportVideoPTS(bool bValue)
 {
 	SETCONFIGVALUE(AAMP_APPLICATION_SETTING,eAAMPConfig_ReportVideoPTS,bValue);
 }
 
-/**
- *  @brief Disable Content Restrictions - unlock
- */
 void PlayerInstanceAAMP::DisableContentRestrictions(long grace, long time, bool eventChange)
 {
 	if( aamp )
@@ -3257,9 +2754,6 @@ void PlayerInstanceAAMP::DisableContentRestrictions(long grace, long time, bool 
 	}
 }
 
-/**
- *  @brief Enable Content Restrictions - lock
- */
 void PlayerInstanceAAMP::EnableContentRestrictions()
 {
 	if( aamp )
@@ -3268,9 +2762,6 @@ void PlayerInstanceAAMP::EnableContentRestrictions()
 	}
 }
 
-/**
- *  @brief Manage async tune configuration for specific contents
- */
 void PlayerInstanceAAMP::ManageAsyncTuneConfig(const char* mainManifestUrl)
 {
 	MediaFormat mFormat = eMEDIAFORMAT_UNKNOWN;
@@ -3281,9 +2772,6 @@ void PlayerInstanceAAMP::ManageAsyncTuneConfig(const char* mainManifestUrl)
 	}
 }
 
-/**
- *  @brief Set async tune configuration
- */
 void PlayerInstanceAAMP::SetAsyncTuneConfig(bool bValue)
 {
 	SETCONFIGVALUE(AAMP_APPLICATION_SETTING,eAAMPConfig_AsyncTune,bValue);
@@ -3292,9 +2780,6 @@ void PlayerInstanceAAMP::SetAsyncTuneConfig(bool bValue)
 	AsyncStartStop();
 }
 
-/**
- *  @brief Enable/Disable async operation
- */
 void PlayerInstanceAAMP::AsyncStartStop()
 {
 	// Check if global configuration is set to false
@@ -3316,18 +2801,12 @@ void PlayerInstanceAAMP::AsyncStartStop()
 	}
 }
 
-/**
- *  @brief Enable/disable configuration to persist ABR profile over seek/SAP
- */
 void PlayerInstanceAAMP::PersistBitRateOverSeek(bool bValue)
 {
 	SETCONFIGVALUE(AAMP_APPLICATION_SETTING,eAAMPConfig_PersistentBitRateOverSeek,bValue);
 }
 
 
-/**
- *  @brief Stop playback and release resources.
- */
 void PlayerInstanceAAMP::StopInternal(bool sendStateChangeEvent, bool forceCleanup)
 {
 	aamp->StopPausePositionMonitoring("Stop() called");
@@ -3348,9 +2827,6 @@ void PlayerInstanceAAMP::StopInternal(bool sendStateChangeEvent, bool forceClean
 	aamp->mIsStream4K = false;
 }
 
-/**
- *  @brief To set preferred paused state behavior
- */
 void PlayerInstanceAAMP::SetPausedBehavior(int behavior)
 {
 	if( aamp )
@@ -3364,45 +2840,16 @@ void PlayerInstanceAAMP::SetPausedBehavior(int behavior)
 	}
 }
 
-/**
- *  @brief To set UseAbsoluteTimeline for DASH
- */
 void PlayerInstanceAAMP::SetUseAbsoluteTimeline(bool configState)
 {
 	SETCONFIGVALUE(AAMP_APPLICATION_SETTING,eAAMPConfig_UseAbsoluteTimeline,configState);
 }
 
-/**
- *  @brief To set the repairIframes flag
- */
 void PlayerInstanceAAMP::SetRepairIframes(bool configState)
 {
 	SETCONFIGVALUE(AAMP_APPLICATION_SETTING,eAAMPConfig_RepairIframes,configState);
 }
 
-/**
- * @brief InitAAMPConfig - Initialize the media player session with configuration
- * 
- * @param[in] jsonStr - Configuration string (JSON format or "key=value" format)
- * 
- * @return true if configuration was processed successfully, false otherwise
- * 
- * @note Automatically detects JSON vs simple config string format:
- *       - JSON object/array: {"networkTimeout": 10.0} or [...]
- *       - Config string: "networkTimeout=10.0" or "abr=true"
- *       - Bare values (numbers, strings) are treated as config strings
- * 
- * Detection logic:
- *   - Strings starting with '{' or '[' are parsed as JSON
- *   - All other strings are processed as config strings
- * 
- * Examples:
- *   player->InitAAMPConfig("{\"networkTimeout\": 10.0}");  // JSON format
- *   player->InitAAMPConfig("networkTimeout=10.0");         // Config string format
- *   player->InitAAMPConfig("abr=true");                    // Boolean config
- *   player->InitAAMPConfig("userAgent=CustomAgent/1.0");   // String config
- *   player->InitAAMPConfig("12345");                       // Treated as config string, not JSON
- */
 bool PlayerInstanceAAMP::InitAAMPConfig(const char *jsonStr)
 {
 	bool retVal = false;
@@ -3473,9 +2920,6 @@ bool PlayerInstanceAAMP::InitAAMPConfig(const char *jsonStr)
 	return retVal;
 }
 
-/**
- *  @brief GetAAMPConfig - GetAamp Config as JSON string
- */
 std::string PlayerInstanceAAMP::GetAAMPConfig()
 {
 	std::string jsonStr;
@@ -3483,17 +2927,11 @@ std::string PlayerInstanceAAMP::GetAAMPConfig()
 	return jsonStr;
 }
 
-/**
- *  @brief Set License Custom Data
- */
 void PlayerInstanceAAMP::SetLicenseCustomData(const char *customData)
 {
     SETCONFIGVALUE(AAMP_APPLICATION_SETTING,eAAMPConfig_CustomLicenseData,std::string(customData));
 }
 
-/**
- *  @brief Get playback statistics formated for partner apps
- */
 std::string PlayerInstanceAAMP::GetPlaybackStats()
 {
 	std::string stats;
@@ -3650,37 +3088,21 @@ void PlayerInstanceAAMP::ProcessContentProtectionDataConfig(const char *jsonbuff
 	}
 }
 
-/**
- *   @brief To set the dynamic drm update on key rotation timeout value.
- *
- *   @param[in] preferred timeout value in seconds
- */
 void PlayerInstanceAAMP::SetContentProtectionDataUpdateTimeout(int timeoutS)
 {
 	SETCONFIGVALUE(AAMP_APPLICATION_SETTING,eAAMPConfig_ContentProtectionDataUpdateTimeout,timeoutS*1000);
 }
 
-/**
- *  @brief To set Dynamic DRM feature by Application
- */
 void PlayerInstanceAAMP::SetRuntimeDRMConfigSupport(bool DynamicDRMSupported)
 {
 	SETCONFIGVALUE(AAMP_APPLICATION_SETTING,eAAMPConfig_RuntimeDRMConfig,DynamicDRMSupported);
 }
 
-/**
- * @fn IsOOBCCRenderingSupported
- *
- * @return bool, True if Out of Band Closed caption/subtitle rendering supported
- */
 bool PlayerInstanceAAMP::IsOOBCCRenderingSupported()
 {
 	return PlayerCCManager::GetInstance()->IsOOBCCRenderingSupported();
 }
 
-/**
- *  @brief To get video playback quality
- */
 std::string PlayerInstanceAAMP::GetVideoPlaybackQuality(void)
 {
 	std::string ret;

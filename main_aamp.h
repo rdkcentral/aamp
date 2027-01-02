@@ -99,6 +99,7 @@ public:
 
 	/**
 	 *   @fn PlayerInstanceAAMP
+	 *   @brief PlayerInstanceAAMP Constructor.
 	 *
 	 *   @param  streamSink - custom stream sink, NULL for default.
 	 *   @param  exportFrames - callback function to export video frames
@@ -127,6 +128,7 @@ public:
     
 	/**
 	 *   @fn Tune
+	 *   @brief older variant for backwards compatibility - to be deprecated.
 	 *
 	 *   @param[in]  mainManifestUrl - HTTP/HTTPS url to be played.
 	 *   @param[in]  contentType - Content type of the asset
@@ -169,6 +171,7 @@ public:
 
 	/**
 	 *   @fn ResetConfiguration
+	 *   @brief API to reset configuration across tunes for single player instance
 	 *   @return void
 	 */
 	void ResetConfiguration();
@@ -242,6 +245,7 @@ public:
 
 	/**
 	 *   @fn Seek
+	 *   @brief Seek to a time.
 	 *
 	 *   @param[in]  secondsRelativeToTuneTime - Seek position for VOD,
 	 *           relative position from first tune command.
@@ -251,6 +255,7 @@ public:
 
 	/**
 	 *   @fn SeekToLive
+	 *   @brief Seek to live point.
 	 *
 	 *   @param[in]  keepPaused - set true if want to keep paused state after seek
 	 *   @return void
@@ -259,6 +264,7 @@ public:
 
 	/**
 	 *   @fn SetRateAndSeek
+	 *   @brief Seek to a time and playback with a new rate.
 	 *
 	 *   @param[in]  rate - Rate of playback.
 	 *   @param[in]  secondsRelativeToTuneTime - Seek position for VOD,
@@ -276,6 +282,7 @@ public:
 
 	/**
 	 * @fn detach
+	 * @brief Soft stop the player instance.
 	 * @return void
 	 */
 	void detach();
@@ -291,6 +298,7 @@ public:
 
 	/**
 	 *   @fn RegisterEvents
+	 *   @brief Register event handler.
 	 *
 	 *   @param[in]  eventListener - pointer to implementation of EventListener to receive events.
 	 *   @return void
@@ -298,6 +306,7 @@ public:
 	void RegisterEvents(EventListener* eventListener);
 	/**
 	 *   @fn UnRegisterEvents
+	 *   @brief UnRegister event handler.
 	 *
 	 *   @param[in]  eventListener - pointer to implementation of EventListener to receive events.
 	 *   @return void
@@ -306,6 +315,7 @@ public:
 
 	/**
 	 *   @fn SetVideoRectangle
+	 *   @brief Set video rectangle.
 	 *
 	 *   @param[in]  x - horizontal start position.
 	 *   @param[in]  y - vertical start position.
@@ -317,6 +327,7 @@ public:
 
 	/**
 	 *   @fn SetVideoZoom
+	 *   @brief Set video zoom.
 	 *
 	 *   @param[in]  zoom - zoom mode.
 	 *   @return void
@@ -365,6 +376,7 @@ public:
 
 	/**
 		 *   @fn SubscribeResponseHeaders
+		 *   @brief Subscribe array of http response headers.
 		 *
 		 *   @param  responseHeaders - Array of response headers.
 	 *   @return void
@@ -373,6 +385,7 @@ public:
 
 	/**
 	 *   @fn AddEventListener
+	 *   @brief Support multiple listeners for multiple event type
 	 *
 	 *   @param[in]  eventType - type of event.
 	 *   @param[in]  eventListener - listener for the eventType.
@@ -382,6 +395,7 @@ public:
 
 	/**
 	 *   @fn AddEventListener
+	 *   @brief Support multiple listeners for multiple event type - raw pointer version
 	 *
 	 *   @param[in]  eventType - type of event.
 	 *   @param[in]  eventListener - listener for the eventType - raw pointer.
@@ -391,6 +405,7 @@ public:
 
 	/**
 	 *   @fn RemoveEventListener
+	 *   @brief Remove event listener for eventType.
 	 *
 	 *   @param[in]  eventType - type of event.
 	 *   @param[in]  eventListener - listener to be removed for the eventType.
@@ -400,6 +415,7 @@ public:
 
 	/**
 	 *   @fn RemoveEventListener
+	 *   @brief Remove event listener for eventType - raw pointer version
 	 *
 	 *   @param[in]  eventType - type of event.
 	 *   @param[in]  eventListener - listener to be removed for the eventType - raw pointer.
@@ -408,6 +424,7 @@ public:
 	void RemoveEventListener(AAMPEventType eventType, EventListener* eventListener);
 	/**
 	 *   @fn IsLive
+	 *   @brief To check whether the asset is live or not.
 	 *
 	 *   @return bool - True if live content, false otherwise
 	 */
@@ -415,6 +432,7 @@ public:
 
 	/**
 	 *   @fn  IsJsInfoLoggingEnabled
+	 *   @brief Get jsinfo config value (default false)
 	 *
 	 *   @return bool - True if jsinfo is enabled, false otherwise
 	 */
@@ -447,6 +465,7 @@ public:
 	std::string GetDRM();
 	/**
 	 * @fn AddPageHeaders
+	 * @brief Applies the custom http headers for page (Injector bundle) received from the js layer
 	 * @param customHttpHeaders - customHttpHeaders map of custom http headers
 	 * @return void
 	 */
@@ -454,6 +473,7 @@ public:
 
 	/**
 	 *   @fn AddCustomHTTPHeader
+	 *   @brief Add/Remove a custom HTTP header and value.
 	 *
 	 *   @param[in]  headerName - Name of custom HTTP header
 	 *   @param[in]  headerValue - Value to be passed along with HTTP header.
@@ -488,6 +508,7 @@ public:
 
 	/**
 	 *   @fn  SetStereoOnlyPlayback
+	 *   @brief Set Stereo Only Playback.
 	 *   @param[in] bValue - disable EC3/ATMOS if the value is true
 	 *
 	 *   @return void
@@ -496,6 +517,7 @@ public:
 
 	/**
 	 *   @fn SetBulkTimedMetaReport
+	 *   @brief Set Bulk TimedMetadata Reporting flag
 	 *   @param[in] bValue - if true Bulk event reporting enabled
 	 *
 	 *   @return void
@@ -503,6 +525,7 @@ public:
 	void SetBulkTimedMetaReport(bool bValue);
 	/**
 	 *   @fn SetBulkTimedMetaReport for live
+	 *   @brief Set the flag if live playback needs bulk timed metadata.
 	 *   @param[in] bValue - if true Bulk event reporting enabled for live
 	 *
 	 *   @return void
@@ -511,6 +534,7 @@ public:
 
 	/**
 	 *   @fn SetRetuneForUnpairedDiscontinuity
+	 *   @brief Set unpaired discontinuity retune flag
 	 *   @param[in] bValue - true if unpaired discontinuity retune set
 	 *
 	 *   @return void
@@ -519,6 +543,7 @@ public:
 
 	/**
 	 *   @fn SetRetuneForGSTInternalError
+	 *   @brief Set retune configuration for gstpipeline internal data stream error.
 	 *   @param[in] bValue - true if gst internal error retune set
 	 *
 	 *   @return void
@@ -527,6 +552,7 @@ public:
 
 	/**
 	 *   @fn SetAnonymousRequest
+	 *   @brief Indicates if session token has to be used with license request or not.
 	 *
 	 *   @param[in]  isAnonymous - True if session token should be blank and false otherwise.
 	 *   @return void
@@ -535,6 +561,7 @@ public:
 
 	/**
 	 *   @fn SetAvgBWForABR
+	 *   @brief Indicates average BW to be used for ABR Profiling.
 	 *
 	 *   @param  useAvgBW - Flag for true / false
 	 */
@@ -582,6 +609,7 @@ public:
 
 	/**
 	 *   @fn SetStallErrorCode
+	 *   @brief To set the error code to be used for playback stalled error.
 	 *
 	 *   @param[in]  errorCode - error code for playback stall errors.
 	 *   @return void
@@ -590,6 +618,7 @@ public:
 
 	/**
 	 *   @fn SetStallTimeout
+	 *   @brief To set the timeout value to be used for playback stall detection.
 	 *
 	 *   @param[in]  timeoutMS - timeout in milliseconds for playback stall detection.
 	 *   @return void
@@ -598,6 +627,7 @@ public:
 
 	/**
 	 *   @fn SetReportInterval
+	 *   @brief To set the Playback Position reporting interval.
 	 *
 	 *   @param  reportInterval - playback reporting interval in milliSeconds.
 	 *   @return void
@@ -606,6 +636,7 @@ public:
 
 	/**
 	 *   @fn SetInitFragTimeoutRetryCount
+	 *   @brief To set the max retry attempts for init frag curl timeout failures
 	 *
 	 *   @param  count - max attempt for timeout retry count
 	 *   @return void
@@ -621,6 +652,7 @@ public:
 
 	/**
 	 *   @fn GetPlaybackDuration
+	 *   @brief To get the current asset's duration.
 	 *
 	 *   @return duration in seconds
 	 */
@@ -644,6 +676,7 @@ public:
 
 	/**
 	 *   @fn GetVideoBitrate
+	 *   @brief To get the bitrate of current video profile.
 	 *
 	 *   @return bitrate of video profile
 	 */
@@ -658,6 +691,7 @@ public:
 
 	/**
 	 *   @fn GetAudioBitrate
+	 *   @brief To get the bitrate of current audio profile.
 	 *
 	 *   @return bitrate of audio profile
 	 */
@@ -687,6 +721,7 @@ public:
 
 	/**
 	 *   @fn GetAudioVolume
+	 *   @brief To get the current audio volume.
 	 *
 	 *   @return audio volume
 	 */
@@ -752,6 +787,7 @@ public:
 
 	/**
 	 *   @fn SetNetworkTimeout
+	 *   @brief To override default curl timeout for playlist/fragment downloads
 	 *
 	 *   @param[in] timeout preferred timeout value
 	 *   @return void
@@ -760,6 +796,7 @@ public:
 
 	/**
 	 *   @fn SetManifestTimeout
+	 *   @brief Optionally override default HLS main manifest download timeout with app-specific value.
 	 *
 	 *   @param[in] timeout preferred timeout value
 	 *   @return void
@@ -768,6 +805,7 @@ public:
 
 	/**
 	 *   @fn SetPlaylistTimeout
+	 *   @brief Optionally override default HLS main manifest download timeout with app-specific value.
 	 *
 	 *   @param[in] timeout preferred timeout value
 	 *   @return void
@@ -823,6 +861,7 @@ public:
 
 	/**
 	 *   @fn SetPreferredSubtitleLanguage
+	 *   @brief Set preferred subtitle language.
 	 *
 	 *   @param[in]  language - Language of text track.
 	 *   @return void
@@ -831,6 +870,7 @@ public:
 
 	/**
 	 *   @fn SetAlternateContents
+	 *   @brief Setting the alternate contents' (Ads/blackouts) URL
 	 *
 	 *   @param[in] adBreakId Adbreak's unique identifier.
 	 *   @param[in] adId Individual Ad's id
@@ -841,6 +881,7 @@ public:
 
 	/**
 	 *   @fn ManageAsyncTuneConfig
+	 *   @brief Manage async tune configuration for specific contents
 	 *   @param[in] url - main manifest url
 	 *
 	 *   @return void
@@ -849,6 +890,7 @@ public:
 
 	/**
 	 *   @fn SetAsyncTuneConfig
+	 *   @brief Set async tune configuration
 	 *   @param[in] bValue - true if async tune enabled
 	 *
 	 *   @return void
@@ -857,6 +899,7 @@ public:
 
 	/**
 	 *   @fn SetWesterosSinkConfig
+	 *   @brief Set Westeros sink configuration
 	 *   @param[in] bValue - true if westeros sink enabled
 	 *
 	 *   @return void
@@ -873,6 +916,7 @@ public:
 
 	/**
 		 *      @fn SetOutputResolutionCheck
+		 *      @brief Set Display resolution check for video profile filtering
 		 *      @param[in] bValue - true/false to enable/disable profile filtering by display resolution
 		 *
 		 *      @return void
@@ -881,6 +925,7 @@ public:
 
 	/**
 	 *   @fn SetMatchingBaseUrlConfig
+	 *   @brief Set Matching BaseUrl Config Configuration
 	 *
 	 *   @param[in] bValue - true if Matching BaseUrl enabled
 	 *   @return void
@@ -889,6 +934,7 @@ public:
 
 		/**
 		 *   @fn SetPropagateUriParameters
+		 *   @brief to configure URI parameters for fragment downloads
 		 *
 		 *   @param[in] bValue - default value: true
 		 *   @return void
@@ -897,6 +943,7 @@ public:
 
 		/**
 		 *   @fn ApplyArtificialDownloadDelay
+		 *   @brief to optionally configure simulated per-download network latency for negative testing
 		 *
 		 *   @param[in] DownloadDelayInMs - default value: zero
 		 *   @return void
@@ -905,6 +952,7 @@ public:
 
 	/**
 	 *   @fn SetSslVerifyPeerConfig
+	 *   @brief Configure URI  parameters
 	 *
 	 *   @param[in] bValue - default value: false
 	 *   @return void
@@ -921,6 +969,7 @@ public:
 
 	/**
 	 *   @fn SetNewAdBreakerConfig
+	 *   @brief Configure New AdBreaker Enable/Disable
 	 *   @param[in] bValue - true if new AdBreaker enabled
 	 *
 	 *   @return void
@@ -937,6 +986,7 @@ public:
 
 	/**
 	 *   @fn GetAvailableVideoTracks
+	 *   @brief Get available video tracks.
 	 *
 	 *   @return std::string JSON formatted list of video tracks
 	 */
@@ -944,6 +994,7 @@ public:
 
 	/**
 	 *   @fn SetVideoTracks
+	 *   @brief Set video tracks.
 	 *   @param[in] bitrate - video bitrate list
 	 *
 	 *   @return void
@@ -952,6 +1003,7 @@ public:
 
 	/**
 	 *   @fn GetAvailableAudioTracks
+	 *   @brief Get available audio tracks.
 	 *
 	 *   @return std::string JSON formatted list of audio tracks
 	 */
@@ -959,11 +1011,15 @@ public:
 
 	/**
 	 *   @fn GetAvailableTextTracks
+	 *   @brief Get available text tracks.
+	 *
+	 *   @return std::string JSON formatted list of text tracks
 	 */
 	std::string GetAvailableTextTracks(bool allTrack = false);
 
 	/**
 	 *   @fn GetVideoRectangle
+	 *   @brief Get the video window co-ordinates
 	 *
 	 *   @return current video co-ordinates in x,y,w,h format
 	 */
@@ -971,14 +1027,19 @@ public:
 
 	/**
 	 *   @fn SetAppName
+	 *   @brief Set the application name which has created PlayerInstanceAAMP, for logging purposes
 	 *
 	 *   @return void
 	 */
 	void SetAppName(std::string name);
+	/**
+	 * @brief Return the associated application name
+	 */
 	std::string GetAppName();
 
 	/**
 	 *   @fn SetPreferredLanguages
+	 *   @brief Set optional preferred language list
 	 *   @param[in] languageList - string with comma-delimited language list in ISO-639
 	 *             from most to least preferred: "lang1,lang2". Set NULL to clear current list.
 	 	 *   @param[in] preferredRendition  - preferred rendition from role
@@ -996,6 +1057,7 @@ public:
 
 	/**
 	 *   @fn SetPreferredTextLanguages
+	 *   @brief Set optional preferred language list
 	 *   @param[in] languageList - string with comma-delimited language list in ISO-639
 	 *   @return void
 	 */
@@ -1003,6 +1065,7 @@ public:
 
 	/**
 	 *   @fn SetAudioTrack
+	 *   @brief Set audio track
 	 *   @param[in] language - Language to set
 	 *   @param[in] rendition - Role/rendition to set
 	 *   @param[in] codec - Codec to set
@@ -1014,6 +1077,7 @@ public:
 	void SetAudioTrack(std::string language="", std::string rendition="", std::string type="", std::string codec="", unsigned int channel=0, std::string label="");
 	/**
 	 *   @fn SetPreferredCodec
+	 *   @brief Set optional preferred codec list
 	 *   @param[in] codecList - string with array with codec list
 	 *
 	 *   @return void
@@ -1022,6 +1086,7 @@ public:
 
 	/**
 	 *   @fn SetPreferredLabels
+	 *   @brief Set optional preferred label list
 	 *   @param[in] labelList - string with array with label list
 	 *
 	 *   @return void
@@ -1030,6 +1095,7 @@ public:
 
 	/**
 	 *   @fn SetPreferredRenditions
+	 *   @brief Set optional preferred rendition list
 	 *   @param[in] renditionList - string with comma-delimited rendition list in ISO-639
 	 *             from most to least preferred. Set NULL to clear current list.
 	 *
@@ -1039,6 +1105,7 @@ public:
 
 	/**
 	 *   @fn GetPreferredLanguages
+	 *   @brief Get current preferred language list
 	 *
 	 *   @return const char* - current comma-delimited language list or NULL if not set
 	 */
@@ -1046,6 +1113,7 @@ public:
 
 	/**
 	 *   @fn SetTuneEventConfig
+	 *   @brief To set the vod-tune-event according to the player.
 	 *
 	 *   @param[in] tuneEventType preferred tune event type
 	 */
@@ -1060,24 +1128,28 @@ public:
 
 	/**
 	 *   @fn SetRampDownLimit
+	 *   @brief Set profile ramp down limit.
 	 *   @return void
 	 */
 	void SetRampDownLimit(int limit);
 
 	/**
 	 * @fn GetRampDownLimit
+	 * @brief Get profile ramp down limit.
 	 * @return rampdownlimit config value
 	 */
 	int GetRampDownLimit(void);
 
 	/**
 	 * @fn SetInitRampdownLimit
+	 * @brief Set Initial profile ramp down limit.
 	 * @return void
 	 */
 	void SetInitRampdownLimit(int limit);
 
 	/**
 	 * @fn SetMinimumBitrate
+	 * @brief Set minimum bitrate value.
 	 * @return void
 	 */
 	void SetMinimumBitrate(BitsPerSecond bitrate);
@@ -1091,36 +1163,42 @@ public:
 
 	/**
 	 * @fn SetMaximumBitrate
+	 * @brief Set maximum bitrate value.
 	 * @return void
 	 */
 	void SetMaximumBitrate(BitsPerSecond bitrate);
 
 	/**
 	 * @fn GetMaximumBitrate
+	 * @brief Get maximum bitrate value.
 	 * @return Max bit rate value
 	 */
 	BitsPerSecond GetMaximumBitrate(void);
 
 	/**
 	 * @fn SetSegmentInjectFailCount
+	 * @brief Set retry limit on Segment injection failure.
 	 * @return void
 	 */
 	void SetSegmentInjectFailCount(int value);
 
 	/**
 	 * @fn SetSegmentDecryptFailCount
+	 * @brief Set retry limit on Segment drm decryption failure.
 	 * @return void
 	 */
 	void SetSegmentDecryptFailCount(int value);
 
 	/**
 	 * @fn SetInitialBufferDuration
+	 * @brief Set initial buffer duration in seconds
 	 * @return void
 	 */
 	void SetInitialBufferDuration(int durationSec);
 
 	/**
 	 * @fn GetInitialBufferDuration
+	 * @brief Get initial buffer duration in seconds
 	 *
 	 * @return int - Initial Buffer Duration
 	 */
@@ -1128,6 +1206,24 @@ public:
 
 	/**
 	 *   @fn SetNativeCCRendering
+	 *   @brief Enable or disable AAMP-managed CC rendering.
+	 *
+	 *   When enable is true, AAMP takes ownership of the CC rendering lifecycle
+	 *   via PlayerCCManager: initialization on first frame, trickplay muting,
+	 *   parental control gating (SERVICE_PIN_LOCKED events), CEA-608/708 track
+	 *   selection, and session teardown on stop.
+	 *
+	 *   When enable is false (the default), AAMP does not drive CC rendering
+	 *   behaviour or policy decisions (e.g. trickplay muting, parental-control
+	 *   integration, or CC-specific teardown). Internal components such as
+	 *   PlayerCCManager may still be initialised but internally it will be
+	 *   using PlayerFakeCCManager.
+	 *
+	 *   This is the correct setting for X1 platforms where XREReceiver controls
+	 *   CC independently of AAMP. Enabling it on X1 would cause AAMP to overlap
+	 *   with XREReceiver's CC management responsibilities.
+	 *
+	 *   Must be called before Tune() to take effect for a given session.
 	 *
 	 *   @param[in] enable - true for native CC rendering on
 	 *   @return void
@@ -1172,6 +1268,7 @@ public:
 
 	/**
 	 *   @fn GetPreferredAudioProperties
+	 *   @brief Get preferred audio properties
 	 *
 	 *   @return json string
 	 */
@@ -1179,6 +1276,9 @@ public:
 
 	/**
 	 *   @fn GetPreferredTextProperties
+	 *   @brief Get preferred text properties
+	 *
+	 *   @return text preferred properties in json format
 	 */
 	std::string GetPreferredTextProperties();
 
@@ -1200,6 +1300,7 @@ public:
 
 	/**
 	 *   @fn SetCCStatus
+	 *   @brief Set CC visibility on/off
 	 *
 	 *   @param[in] enabled - true for CC on, false otherwise
 	 *   @return void
@@ -1208,6 +1309,7 @@ public:
 
 	/**
 	 *   @fn GetCCStatus
+	 *   @brief Get CC visibility on/off
 	 *
 	 *   @return bool true (enabled) else false(disabled)
 	 */
@@ -1215,6 +1317,7 @@ public:
 
 	/**
 	 *   @fn SetTextStyle
+	 *   @brief Set style options for text track rendering
 	 *
 	 *   @param[in] options - JSON formatted style options
 	 *   @return void
@@ -1223,12 +1326,14 @@ public:
 
 	/**
 	 *   @fn GetTextStyle
+	 *   @brief Get style options for text track rendering
 	 *
 	 *   @return std::string - JSON formatted style options
 	 */
 	std::string GetTextStyle();
 	/**
 	 * @fn SetLanguageFormat
+	 * @brief Set Language preferred Format
 	 * @param[in] preferredFormat - one of \ref LangCodePreference
 	 * @param[in] useRole - if enabled, the language in format <lang>-<role>
 	 *                      if <role> attribute available in stream
@@ -1247,6 +1352,7 @@ public:
 
 	/**
 	 *   @fn SetMaxPlaylistCacheSize
+	 *   @brief Set Maximum Cache Size for storing playlist
 	 *   @param cacheSize size of cache to store
 	 *   @return void
 	 */
@@ -1254,6 +1360,7 @@ public:
 
 	/**
 	 *   @fn EnableSeekableRange
+	 *   @brief Enable seekable range values in progress event
 	 *
 	 *   @param[in] enabled - true if enabled
 	 */
@@ -1261,6 +1368,7 @@ public:
 
 	/**
 	 *   @fn SetReportVideoPTS
+	 *   @brief Enable video PTS reporting in progress event
 	 *
 	 *   @param[in] enabled - true if enabled
 	 */
@@ -1268,6 +1376,7 @@ public:
 
 	/**
 	 *   @fn SetDisable4K
+	 *   @brief Disable 4K Support in player
 	 *
 	 *   @param[in] value - disabled if true
 	 *   @return void
@@ -1276,6 +1385,7 @@ public:
 
 	/**
 	 *   @fn DisableContentRestrictions
+	 *   @brief Disable Content Restrictions - unlock
 	 *   @param[in] grace - seconds from current time, grace period, grace = -1 will allow an unlimited grace period
 	 *   @param[in] time - seconds from current time,time till which the channel need to be kept unlocked
 	 *   @param[in] eventChange - disable restriction handling till next program event boundary
@@ -1286,12 +1396,14 @@ public:
 
 	/**
 	 *   @fn EnableContentRestrictions
+	 *   @brief Enable Content Restrictions - lock
 	 *   @return void
 	 */
 	void EnableContentRestrictions();
 
 	/**
 	 *   @fn AsyncStartStop
+	 *   @brief Enable/Disable async operation
 	 *
 	 *   @return void
 	 */
@@ -1299,6 +1411,7 @@ public:
 
 	/**
 	 *   @fn PersistBitRateOverSeek
+	 *   @brief Enable/disable configuration to persist ABR profile over seek/SAP
 	 *
 	 *   @param[in] value - To enable/disable configuration
 	 *   @return void
@@ -1307,6 +1420,7 @@ public:
 
 	/**
 	 *   @fn GetAvailableThumbnailTracks
+	 *   @brief To get the available bitrates for thumbnails.
 	 *
 	 *   @return bitrate of thumbnail track.
 	 */
@@ -1321,6 +1435,7 @@ public:
 
 	/**
 	 *   @fn GetThumbnails
+	 *   @brief To get preferred thumbnails for the duration.
 	 *
 	 *   @param[in] tStart range start for thumbnails
 	 *   @param[in] tEnd range end for thumbnails
@@ -1329,6 +1444,7 @@ public:
 
 	/**
 	 *   @fn SetPausedBehavior
+	 *   @brief To set preferred paused state behavior
 	 *
 	 *   @param[in]  behavior paused behavior
 	 */
@@ -1336,16 +1452,39 @@ public:
 
 	/**
 	 * @fn InitAAMPConfig
+	 * @brief InitAAMPConfig - Initialize the media player session with configuration
+	 *
+	 * @param[in] jsonStr - Configuration string (JSON format or "key=value" format)
+	 *
+	 * @return true if configuration was processed successfully, false otherwise
+	 *
+	 * @note Automatically detects JSON vs simple config string format:
+	 *       - JSON object/array: {"networkTimeout": 10.0} or [...]
+	 *       - Config string: "networkTimeout=10.0" or "abr=true"
+	 *       - Bare values (numbers, strings) are treated as config strings
+	 *
+	 * Detection logic:
+	 *   - Strings starting with '{' or '[' are parsed as JSON
+	 *   - All other strings are processed as config strings
+	 *
+	 * Examples:
+	 *   player->InitAAMPConfig("{\"networkTimeout\": 10.0}");  // JSON format
+	 *   player->InitAAMPConfig("networkTimeout=10.0");         // Config string format
+	 *   player->InitAAMPConfig("abr=true");                    // Boolean config
+	 *   player->InitAAMPConfig("userAgent=CustomAgent/1.0");   // String config
+	 *   player->InitAAMPConfig("12345");                       // Treated as config string, not JSON
 	 */
 	bool InitAAMPConfig(const char *jsonStr);
 
 	/**
 	 * @fn GetAAMPConfig
+	 * @brief GetAAMPConfig - GetAamp Config as JSON string
 	 */
 	std::string GetAAMPConfig();
 
 	/**
 	 *   @fn SetUseAbsoluteTimeline
+	 *   @brief To set UseAbsoluteTimeline for DASH
 	 *
 	 *   @param[in] configState bool enable/disable configuration
 	 */
@@ -1360,6 +1499,7 @@ public:
 
 	/**
 	 *   @fn SetRepairIframes
+	 *   @brief To set the repairIframes flag
 	 *
 	 *   @param[in] configState bool enable/disable configuration
 	 */
@@ -1389,6 +1529,7 @@ public:
 
 	/**
 	 * @fn EnableDynamicDRMConfigSupport
+	 * @brief To set Dynamic DRM feature by Application
 	 *
 	 * @param[in] Enable/Disable Dynamic DRM config feature
 	 */
@@ -1403,6 +1544,7 @@ public:
 
 	/**
 	 *   @fn GetPlaybackStats
+	 *   @brief Get playback statistics formated for partner apps
 		 *
    	 *   @return json string representing the stats
   	 */
@@ -1430,6 +1572,7 @@ public:
 protected:
 		/**
 		 *   @fn TuneInternal
+		 *   @brief Tune to a URL.
 		 *
 		 *   @param  mainManifestUrl - HTTP/HTTPS url to be played.
 		 *   @param[in] autoPlay - Start playback immediately or not
@@ -1448,6 +1591,7 @@ protected:
 						const char *manifestData = NULL );
 	/**
 		 *   @fn SetRateInternal
+		 *   @brief Set playback rate - Internal function
 		 *
 		 *   @param  rate - Rate of playback.
 		 *   @param  overshootcorrection - overshoot correction in milliseconds.
@@ -1455,12 +1599,14 @@ protected:
 	void SetRateInternal(float rate,int overshootcorrection);
 	/**
 		 *   @fn PauseAtInternal
+		 *   @brief Set PauseAt position - Internal function
 		 *
 		 *   @param[in]  secondsRelativeToTuneTime - Relative position from first tune command.
 		 */
 	void PauseAtInternal(double secondsRelativeToTuneTime);
 	/**
 		 *   @fn SeekInternal
+		 *   @brief Seek to a time - Internal function
 		 *
 		 *   @param  secondsRelativeToTuneTime - Seek position for VOD,
 		 *           relative position from first tune command.
@@ -1470,12 +1616,14 @@ protected:
 	void SeekInternal(double secondsRelativeToTuneTime, bool keepPaused);
 	/**
 	 *   @fn SetAudioTrackInternal
+	 *   @brief Set audio track by audio parameters like language , rendition, codec etc..
 	 *   @param[in] language, rendition, codec, channel
 	 *   @return void
 	 */
 	void SetAudioTrackInternal(std::string language,  std::string rendition, std::string codec,  std::string type, unsigned int channel, std::string label);
 	/**
 	 *   @fn SetTextTrackInternal
+	 *   @brief Set text track by Id
 	 *   @param[in] trackId
 	 *   @param[in] data
 	 *   @return void
@@ -1486,6 +1634,7 @@ private:
 
 	/**
 	 *   @fn StopInternal
+	 *   @brief Stop playback and release resources.
 	 *
 	 *   @param[in]  sendStateChangeEvent - true if state change events need to be sent for Stop operation
 	 *   @param[in]  forceCleanup - true to force DRM handle cleanup for Deep Sleep scenarios
