@@ -494,6 +494,15 @@ private:
 	 */
 	bool updatePTSAndTimeScaleFromBuffer(std::vector<uint8_t>& buffer);
 
+	/**
+	 * @fn checkForPTSAfterDiscontinuity
+	 *
+	 * @param[in] vpts - video PTS value
+	 * @param[in] apts - audio PTS value
+	 * @return void
+	 */
+	void checkForPTSAfterDiscontinuity(uint64_t vpts,uint64_t apts);
+
 	PrivateInstanceAAMP *p_aamp;
 	timeScaleChangeStateType timeScaleChangeState;
 	MediaFormat mediaFormat;
@@ -511,6 +520,7 @@ private:
 	uint64_t basePTS;
 	uint64_t sumPTS;
 	uint64_t prevPTS;
+	uint64_t firstPTSAfterDiscontinuity;
 
 	IsoBmffProcessor *peerProcessor;
 	IsoBmffProcessor *peerSubtitleProcessor;
