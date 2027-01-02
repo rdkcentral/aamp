@@ -3945,6 +3945,15 @@ TEST_F(PrivAampTests,getAampCacheHandlerTest)
 	AampCacheHandler *cHandler = p_aamp->getAampCacheHandler();
 }
 
+TEST_F(PrivAampTests, GetMinimumBitrate_ReturnsConfiguredMinBitrate)
+{
+	BitsPerSecond expectedMinBitrate = 10000;
+	EXPECT_CALL(*g_mockAampConfig, GetConfigValue(eAAMPConfig_MinBitrate))
+		.WillOnce(Return(expectedMinBitrate));
+
+	EXPECT_EQ(p_aamp->GetMinimumBitrate(), expectedMinBitrate);
+}
+
 TEST_F(PrivAampTests,GetMaximumBitrateTest)
 {
 	long val = p_aamp->GetMaximumBitrate();

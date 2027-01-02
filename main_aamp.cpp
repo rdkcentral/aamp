@@ -51,11 +51,6 @@ AampConfig *gpGlobalConfig=NULL;
 
 std::mutex PlayerInstanceAAMP::mPrvAampMtx;
 
-const std::vector<TimedMetadata> & PlayerInstanceAAMP::GetTimedMetadata( void ) const
-{
-	return aamp->GetTimedMetadata();
-}
-
 #ifdef USE_PREINIT_DECODING
 
 constexpr auto FAKE_TUNE_WAIT_DURATION = std::chrono::seconds(7);
@@ -301,36 +296,6 @@ PlayerInstanceAAMP::~PlayerInstanceAAMP()
 	}
 }
 
-void PlayerInstanceAAMP::NotifyReservationComplete(const std::string& reservationId)
-{
-	aamp->NotifyReservationComplete(reservationId);
-}
-
-void PlayerInstanceAAMP::CancelReservation(const std::string& cancelAtReservationId)
-{
-	if (aamp)
-	{
-		aamp->CancelReservation(cancelAtReservationId);
-	}
-}
-
-void PlayerInstanceAAMP::RegisterVodAdBreak(const std::string &breakId, double insertionPointSec,
-                                            double breakDurationSec, const std::string &breakType)
-{
-	if (aamp)
-	{
-		aamp->RegisterVodAdBreak(breakId, insertionPointSec, breakDurationSec, breakType);
-	}
-}
-
-void PlayerInstanceAAMP::CancelVodAdBreak(const std::string &breakId)
-{
-	if (aamp)
-	{
-		aamp->CancelVodAdBreak(breakId);
-	}
-}
-
 void PlayerInstanceAAMP::ResetConfiguration()
 {
 	UsingPlayerId playerId(aamp->mPlayerId);
@@ -540,19 +505,9 @@ void PlayerInstanceAAMP::detach()
 	}
 }
 
-void PlayerInstanceAAMP::RegisterEvent(AAMPEventType type, EventListener* listener)
-{
-	aamp->RegisterEvent(type, listener);
-}
-
 void PlayerInstanceAAMP::RegisterEvents(EventListener* eventListener)
 {
 	aamp->RegisterAllEvents(eventListener);
-}
-
-void PlayerInstanceAAMP::UnRegisterEvents(EventListener* eventListener)
-{
-	aamp->UnRegisterEvents(eventListener);
 }
 
 void PlayerInstanceAAMP::SetSegmentInjectFailCount(int value)
@@ -614,11 +569,6 @@ void PlayerInstanceAAMP::SetMinimumBitrate(BitsPerSecond bitrate)
 		AAMPLOG_WARN("Invalid bitrate value %" BITSPERSECOND_FORMAT,  bitrate);
 	}
 
-}
-
-BitsPerSecond PlayerInstanceAAMP::GetMinimumBitrate(void)
-{
-	return GETCONFIGVALUE(eAAMPConfig_MinBitrate);
 }
 
 void PlayerInstanceAAMP::SetMaximumBitrate(BitsPerSecond bitrate)
@@ -2239,14 +2189,6 @@ void PlayerInstanceAAMP::SetRetuneForGSTInternalError(bool bValue)
 	SETCONFIGVALUE(AAMP_APPLICATION_SETTING,eAAMPConfig_RetuneForGSTError,bValue);
 }
 
-void PlayerInstanceAAMP::SetAlternateContents(const std::string &adBreakId, const std::string &adId, const std::string &url)
-{
-	if( aamp )
-	{
-		aamp->SetAlternateContents(adBreakId, adId, url);
-	}
-}
-
 void PlayerInstanceAAMP::SetNetworkProxy(const char * proxy)
 {
 	SETCONFIGVALUE(AAMP_APPLICATION_SETTING,eAAMPConfig_NetworkProxy ,(std::string)proxy);
@@ -2407,29 +2349,9 @@ void PlayerInstanceAAMP::SetPreferredRenditions(const char *renditionList)
 	aamp->SetPreferredLanguages(NULL, renditionList, NULL, NULL, NULL, NULL);
 }
 
-std::string PlayerInstanceAAMP::GetPreferredAudioProperties()
-{
-	return aamp->GetPreferredAudioProperties();
-}
-
-std::string PlayerInstanceAAMP::GetPreferredTextProperties()
-{
-	return aamp->GetPreferredTextProperties();
-}
-
 void PlayerInstanceAAMP::SetPreferredLanguages(const char *languageList, const char *preferredRendition, const char *preferredType, const char* codecList, const char* labelList, const Accessibility *accessibilityItem, const char *preferredName)
 {
 	aamp->SetPreferredLanguages(languageList, preferredRendition, preferredType, codecList, labelList, accessibilityItem, preferredName);
-}
-
-void PlayerInstanceAAMP::SetPreferredTextLanguages(const char *param)
-{
-	aamp->SetPreferredTextLanguages(param);
-}
-
-DRMSystems PlayerInstanceAAMP::GetPreferredDRM()
-{
-	return aamp->GetPreferredDRM();
 }
 
 std::string PlayerInstanceAAMP::GetPreferredLanguages()
@@ -2458,14 +2380,6 @@ std::string PlayerInstanceAAMP::GetAvailableVideoTracks()
 		ret = aamp->GetAvailableVideoTracks();
 	}
 	return ret;
-}
-
-void PlayerInstanceAAMP::SetVideoTracks(std::vector<BitsPerSecond> bitrates)
-{
-	if( aamp )
-	{
-		aamp->SetVideoTracks(std::move(bitrates));
-	}
 }
 
 std::string PlayerInstanceAAMP::GetAvailableAudioTracks(bool allTrack)
@@ -2526,16 +2440,6 @@ std::string PlayerInstanceAAMP::GetVideoRectangle()
 		ret = aamp->GetVideoRectangle();
 	}
 	return ret;
-}
-
-void PlayerInstanceAAMP::SetAppName(std::string name)
-{
-	aamp->SetAppName(std::move(name));
-}
-
-std::string PlayerInstanceAAMP::GetAppName()
-{
-	return aamp->GetAppName();
 }
 
 void PlayerInstanceAAMP::SetNativeCCRendering(bool enable)
@@ -2674,16 +2578,6 @@ void PlayerInstanceAAMP::SetCCStatus(bool enabled)
 	aamp->SetCCStatus(enabled);
 }
 
-bool PlayerInstanceAAMP::GetCCStatus(void)
-{
-	return aamp->GetCCStatus();
-}
-
-void PlayerInstanceAAMP::SetTextStyle(const std::string &options)
-{
-	aamp->SetTextStyle(options);
-}
-
 std::string PlayerInstanceAAMP::GetTextStyle()
 {
 	std::string ret;
@@ -2763,14 +2657,6 @@ void PlayerInstanceAAMP::DisableContentRestrictions(long grace, long time, bool 
 	if( aamp )
 	{
 		aamp->DisableContentRestrictions(grace, time, eventChange);
-	}
-}
-
-void PlayerInstanceAAMP::EnableContentRestrictions()
-{
-	if( aamp )
-	{
-		aamp->EnableContentRestrictions();
 	}
 }
 
@@ -3125,10 +3011,3 @@ std::string PlayerInstanceAAMP::GetVideoPlaybackQuality(void)
 	return ret;
 }
 
-void PlayerInstanceAAMP::updateManifest(const char *manifestData)
-{
-	if(aamp)
-	{
-		aamp->updateManifest(manifestData);
-	}
-}
