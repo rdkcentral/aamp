@@ -69,6 +69,11 @@ protected:
 			return UpdateTrackInfo(modifyDefaultBW, resetTimeLineIndex);
 		}
 
+		StreamInfo *InvokeGetStreamInfo(int idx)
+		{
+			return GetStreamInfo(idx);
+		}
+
 		AAMPStatusType InvokeUpdateMPD(bool init)
 		{
 			return UpdateMPD(init);
@@ -636,6 +641,35 @@ public:
  * The tests verify the SelectSourceOrAdPeriod method of StreamAbstractionAAMP_MPD when transitioning
  * from a regular period to a period with ad break, but no reservation is made for the ad
  */
+TEST_F(AdSelectionTests, IntegerManifestFrameRateIsPreserved)
+{
+	static constexpr const char *manifest = R"(<?xml version="1.0"?>
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static"
+	mediaPresentationDuration="PT10S" minBufferTime="PT2S">
+	<Period id="p0" start="PT0S">
+		<AdaptationSet id="0" contentType="video">
+			<Representation id="0" mimeType="video/mp4"
+				codecs="avc1.640028" bandwidth="800000"
+				width="640" height="360" frameRate="25">
+				<SegmentTemplate timescale="25"
+					initialization="init.mp4" media="segment-$Number$.m4s">
+					<SegmentTimeline><S t="0" d="50" r="4"/></SegmentTimeline>
+				</SegmentTemplate>
+			</Representation>
+		</AdaptationSet>
+	</Period>
+</MPD>)";
+
+	EXPECT_CALL(*g_mockMediaStreamContext,
+		CacheFragment("http://host/asset/init.mp4", _, _, _, _, true, _, _, _))
+		.Times(1)
+		.WillOnce(Return(true));
+	ASSERT_EQ(InitializeMPD(manifest), eAAMPSTATUS_OK);
+	StreamInfo *streamInfo = mStreamAbstractionAAMP_MPD->InvokeGetStreamInfo(0);
+	ASSERT_NE(streamInfo, nullptr);
+	EXPECT_DOUBLE_EQ(streamInfo->resolution.framerate, 25.0);
+}
+
 TEST_F(AdSelectionTests, WaitForAdFallbackTest)
 {
 	std::string fragmentUrl;

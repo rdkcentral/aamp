@@ -183,6 +183,7 @@ private:
 	PrivateInstanceAAMP* mAamp;
 	AampMediaType mMediaType;
 	bool mEnablePtsRestamp; // Flag to enable PTS restamping
+	std::unique_ptr<MediaCodecInfo> mPendingVideoCodecInfo;
 	// A separate flag to enable logging for PTS restamping for better control.
 	bool mEnablePtsRestampLogging {false}; // Flag to enable logging for PTS restamping
 	

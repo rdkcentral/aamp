@@ -22,7 +22,6 @@
 
 #include <vector>
 #include <cstdint>
-#include <cstring>
 #include <memory>
 #include <utility>
 #include "DemuxDataTypes.h" // for MediaCodecInfo, MediaProtectionInfo, MediaDrmMetadata
@@ -106,8 +105,28 @@ inline MediaCodecInfo ToMediaCodecInfo(mp4demux::CodecInfo&& info)
 	out.mCodecData = std::move(info.mCodecData);
 	out.mIsEncrypted = info.mIsEncrypted;
 	out.mNaluLengthPrefixed = info.mNaluLengthPrefixed;
-	static_assert(sizeof(out.mInfo) == sizeof(info.mInfo), "audio/video info layouts differ");
-	std::memcpy(&out.mInfo, &info.mInfo, sizeof(out.mInfo));
+	switch (info.mCodecFormat)
+	{
+		case mp4demux::Codec::VideoH264:
+		case mp4demux::Codec::VideoHevc:
+			out.mInfo.video.mWidth = info.mInfo.video.mWidth;
+			out.mInfo.video.mHeight = info.mInfo.video.mHeight;
+			out.mInfo.video.mFrameRateNumerator = 0;
+			out.mInfo.video.mFrameRateDenominator = 0;
+			break;
+		case mp4demux::Codec::AudioAacRaw:
+		case mp4demux::Codec::AudioAc3:
+		case mp4demux::Codec::AudioEc3:
+		case mp4demux::Codec::AudioAc4:
+			out.mInfo.audio.mChannelCount = info.mInfo.audio.mChannelCount;
+			out.mInfo.audio.mSampleRate = info.mInfo.audio.mSampleRate;
+			break;
+		case mp4demux::Codec::Invalid:
+		case mp4demux::Codec::Unknown:
+		case mp4demux::Codec::SubtitleTtml:
+		case mp4demux::Codec::SubtitleWebVtt:
+			break;
+	}
 	return out;
 }
 
