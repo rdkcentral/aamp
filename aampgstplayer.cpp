@@ -881,7 +881,7 @@ void AAMPGstPlayer::Configure(StreamCodecInfo&& codecInfo, bool bESChangeStatus,
 	PipelinePriority = envVal ? atoi(envVal) : -1;
 
 	bool FirstFrameFlag = aamp->IsFirstVideoFrameDisplayedRequired();
-	bool isLiveRateCorrection = aamp->mConfig->IsConfigSet(eAAMPConfig_EnableLiveLatencyRateCorrection) && aamp->IsLive();
+	bool isLiveRateCorrection = (aamp->mConfig->IsConfigSet(eAAMPConfig_EnableLiveLatencyRateCorrection) || aamp->GetLLDashServiceData()->lowLatencyMode) && aamp->IsLive();
 	/*Configure and create the pipeline*/
 	playerInstance->ConfigurePipeline(std::move(codecInfo),
 									  bESChangeStatus, setReadyAfterPipelineCreation,
