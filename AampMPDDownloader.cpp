@@ -29,7 +29,7 @@
 #include "AampUtils.h"
 #include "AampLogManager.h"
 #include <inttypes.h>
-
+#include <cmath>
 
 
 #define DEFAULT_INTERVAL_BETWEEN_MPD_UPDATES_MS 3000
@@ -350,6 +350,7 @@ void AampMPDDownloader::Release()
 		mManifestRefreshErrorCode.store(0);
 		mManifestRefreshFailureStartMs.store(-1);
 		mReleaseCompleted = true;
+		resetManifestStallTracking();
 		AAMPLOG_INFO("Release Called in MPD Downloader - Exit %ld %ld", mMPDData.use_count(),mMPDDnldCfg.use_count());
 	}
 }
@@ -678,6 +679,9 @@ void AampMPDDownloader::downloadMPDThread1()
 				mManifestRefreshErrorType.store(mMPDData->mMPDStatus);
 				mManifestRefreshErrorCode.store(errorCode);
 			}
+			
+			// Check on every completed refresh, including responses with unchanged publishTime.
+			checkManifestUpdateStall();
 
 			if(doPush)
 			{
@@ -1051,6 +1055,23 @@ bool AampMPDDownloader::readMPDData(ManifestDownloadResponsePtr dnldManifest)
 	}
 	AAMPLOG_TRACE("Publish Time of Updated manifest %" PRIu64 ", Previous manifest update time %" PRIu64, publishTimeMSec, mPublishTime);
 
+	if (!dnldManifest->mIsLiveManifest || publishTimeMSec == 0)
+	{
+		// Static manifests and live manifests without publishTime cannot be tracked for stalls.
+		resetManifestStallTracking();
+	}
+	else if (publishTimeMSec > mStallPublishTimeMs)
+	{
+		// Only a strictly newer publishTime (never 0, which is also the untracked value) ends the previous
+		// stale period; a different but older one, e.g. a stale cached copy, does not. The time since the
+		// last refresh is not evidence of a stall, as the refresh interval can exceed the threshold; only a
+		// refresh that does not bring a newer publishTime is checked (after each refresh in downloadMPDThread1).
+		mStallSegmentDurationSec = dnldManifest->GetMPDParseHelper()->GetManifestSegmentDurationSec();
+		mStallPublishTimeMs = publishTimeMSec;
+		mStallPublishSeenAtMs = NOW_STEADY_TS_MS;
+		mManifestStallReported = false;
+	}
+
 	/* If there is no update in the manifest and publish time is not zero, Set the refresh interval to a minimal value (500ms). This is done for a maximum of two times to avoid frequent manifest refresh.*/
 	if (publishTimeMSec == mPublishTime && publishTimeMSec != 0)
 	{
@@ -1074,6 +1095,104 @@ bool AampMPDDownloader::readMPDData(ManifestDownloadResponsePtr dnldManifest)
 		mMinimalRefreshRetryCount = 0;  // Reset the retry count on detecting a new publish time
 	}
 	return retVal;
+}
+
+/**
+* @fn resetManifestStallTracking
+* @brief Clear the stall baseline and the reported latch
+*/
+void AampMPDDownloader::resetManifestStallTracking()
+{
+	AAMPLOG_DEBUG("Resetting manifest stall tracking");
+	mStallPublishTimeMs = 0;
+	mStallPublishSeenAtMs = -1;
+	mStallSegmentDurationSec = 0.0;
+	mManifestStallReported = false;
+}
+
+/**
+* @fn checkManifestUpdateStall
+* @brief Report once per stale period when publishTime has not advanced for >= 3 segment durations
+*/
+void AampMPDDownloader::checkManifestUpdateStall()
+{
+	const uint64_t thresholdMs = mMPDData->GetMPDParseHelper()->GetManifestStallThresholdMs(mStallSegmentDurationSec);
+	if (thresholdMs == 0 || mManifestStallReported || mStallPublishTimeMs == 0 || mStallPublishSeenAtMs < 0)
+	{
+		AAMPLOG_DEBUG("Skipping manifest stall check: threshold=%" PRIu64 "ms reported=%d publishTime=%" PRIu64 " baseline=%lld",
+					  thresholdMs, mManifestStallReported, mStallPublishTimeMs, mStallPublishSeenAtMs);
+		return;
+	}
+
+	const long long stalledForMs = NOW_STEADY_TS_MS - mStallPublishSeenAtMs;
+	if (stalledForMs < static_cast<long long>(thresholdMs))
+	{
+		AAMPLOG_DEBUG("Manifest stall check not reached: elapsed=%lldms threshold=%" PRIu64 "ms",
+					  stalledForMs, thresholdMs);
+		return;
+	}
+
+	mManifestStallReported = true;
+	const uint64_t segmentDurationMs = static_cast<uint64_t>(std::ceil(mStallSegmentDurationSec * 1000.0));
+	AAMPLOG_WARN("Manifest not updated for %lldms (segment=%" PRIu64 "ms threshold=%" PRIu64 "ms publishTime=%" PRIu64 ")",
+				 stalledForMs, segmentDurationMs, thresholdMs, mStallPublishTimeMs);
+
+	ManifestEvent event;
+	event.type = ManifestEventType::Stall;
+	event.stalledForMs = stalledForMs;
+	event.segmentDurationMs = segmentDurationMs;
+	event.thresholdMs = thresholdMs;
+	event.publishTimeMs = mStallPublishTimeMs;
+	dispatchManifestEvent(event);
+}
+
+/**
+* @fn dispatchManifestEvent
+* @brief Hands an event to the registered callback; dropped if none is registered
+*/
+void AampMPDDownloader::dispatchManifestEvent(const ManifestEvent &event)
+{
+	// Copy under the lock and call outside it, so a callback may itself register or unregister
+	ManifestEventCallbackFunc callback;
+	{
+		std::lock_guard<std::mutex> lock(mEventCallbackMutex);
+		callback = mEventCallback;
+	}
+
+	if (callback)
+	{
+		AAMPLOG_DEBUG("Dispatching manifest event type=%d elapsed=%lldms segment=%" PRIu64 "ms threshold=%" PRIu64 "ms publishTime=%" PRIu64,
+					  static_cast<int>(event.type), event.stalledForMs, event.segmentDurationMs, event.thresholdMs, event.publishTimeMs);
+		callback(event);
+	}
+	else
+	{
+		AAMPLOG_DEBUG("Manifest event type=%d dropped: no callback registered", static_cast<int>(event.type));
+	}
+}
+
+/**
+* @fn RegisterEventCallback
+* @brief Registers the callback notified of manifest events
+*/
+void AampMPDDownloader::RegisterEventCallback(ManifestEventCallbackFunc callback)
+{
+	std::lock_guard<std::mutex> lock(mEventCallbackMutex);
+	AAMPLOG_DEBUG("RegisterEventCallback: replacing existing callback=%d with new callback=%d",
+				  static_cast<bool>(mEventCallback), static_cast<bool>(callback));
+	mEventCallback = std::move(callback);
+}
+
+/**
+* @fn UnRegisterEventCallback
+* @brief Removes the manifest event callback
+*/
+void AampMPDDownloader::UnRegisterEventCallback()
+{
+	std::lock_guard<std::mutex> lock(mEventCallbackMutex);
+		AAMPLOG_DEBUG("UnRegisterEventCallback: replacing existing callback=%d with new callback=%d",
+				  static_cast<bool>(mEventCallback), static_cast<bool>(nullptr));
+	mEventCallback = nullptr;
 }
 
 /**
