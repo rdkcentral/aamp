@@ -67,6 +67,11 @@ bool AampStreamSinkManager::IsEncryptedHeadersCached(int mediaType)
 	return false;
 }
 
+bool AampStreamSinkManager::IsEncryptedHeadersCachedWithMatchingCodec(StreamOutputFormat videoFormat, StreamOutputFormat audioFormat)
+{
+	return false;
+}
+
 void AampStreamSinkManager::ReinjectEncryptedHeaders()
 {
 }

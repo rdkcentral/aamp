@@ -82,6 +82,15 @@ bool AampStreamSinkManager::IsEncryptedHeadersCached(int mediaType)
     return false;
 }
 
+bool AampStreamSinkManager::IsEncryptedHeadersCachedWithMatchingCodec(StreamOutputFormat videoFormat, StreamOutputFormat audioFormat)
+{
+    if (g_mockAampStreamSinkManager)
+    {
+        return g_mockAampStreamSinkManager->IsEncryptedHeadersCachedWithMatchingCodec(videoFormat, audioFormat);
+    }
+    return false;
+}
+
 void AampStreamSinkManager::ReinjectEncryptedHeaders()
 {
     if (g_mockAampStreamSinkManager)

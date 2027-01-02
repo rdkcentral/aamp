@@ -42,6 +42,7 @@ public:
 	MOCK_METHOD(void, GetEncryptedHeaders, ((std::map<int, std::string>)&));
 	MOCK_METHOD(bool, IsEncryptedHeadersCached, (), ());
 	MOCK_METHOD(bool, IsEncryptedHeadersCached, (int), ());
+	MOCK_METHOD(bool, IsEncryptedHeadersCachedWithMatchingCodec, (StreamOutputFormat, StreamOutputFormat), ());
 	MOCK_METHOD(void, ReinjectEncryptedHeaders, (), ());
 	MOCK_METHOD(void, SetActive, (PrivateInstanceAAMP *));
 	MOCK_METHOD(void, UpdateTuningPlayer, (PrivateInstanceAAMP *));

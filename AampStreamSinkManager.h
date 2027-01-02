@@ -115,6 +115,16 @@ public:
 	 */
 	virtual bool IsEncryptedHeadersCached(int mediaType);
 	/**
+	 *  @fn IsEncryptedHeadersCachedWithMatchingCodec
+	 *  @brief Returns true if encrypted headers are cached AND the asset that cached them (mEncryptedAamp)
+	 *         negotiated the same video and audio codec formats passed in. A codec mismatch means direct
+	 *         Rialto will rebuild the pipeline for this asset rather than reuse the existing one, so the
+	 *         cached encrypted init headers (from a different codec) must not be injected.
+	 *  @param[in] videoFormat - this asset's own candidate video format
+	 *  @param[in] audioFormat - this asset's own candidate audio format
+	 */
+	virtual bool IsEncryptedHeadersCachedWithMatchingCodec(StreamOutputFormat videoFormat, StreamOutputFormat audioFormat);
+	/**
 	 *  @fn ReinjectEncryptedHeaders
 	 *  @brief Clears the mEncryptedHeadersInjected flag so that GetEncryptedHeaders returns the headers on next call
 	 */
