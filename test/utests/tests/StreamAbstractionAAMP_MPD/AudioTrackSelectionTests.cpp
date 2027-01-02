@@ -577,3 +577,169 @@ R"(<?xml version="1.0" encoding="utf-8"?>
 		EXPECT_EQ( audioTracks[i].codec, expected_codec[i] );
 	}
 }
+
+/**
+ * @brief Fixture for the audio description (AD) selection tests.
+ *
+ * The manifest has two English audio AdaptationSets (same codec, same language) that score the same on
+ * language and role, so only the AD handling in GetBestAudioTrackByLanguage() tells them apart:
+ *  - "ad": Accessibility description (when adAccessibility is true) and roles dub + alternate
+ *  - "normal": role dub
+ */
+class AudioDescriptionSelectionTests : public SelectAudioTrackTests
+{
+protected:
+	static std::string AudioSet(int id, const std::string &dir, const std::string &roles, const std::string &accessibility)
+	{
+		return "<AdaptationSet id=\"" + std::to_string(id) + "\" contentType=\"audio\" lang=\"eng\">"
+			+ accessibility
+			+ roles
+			+ "<Representation id=\"" + std::to_string(id) + "\" mimeType=\"audio/mp4\" codecs=\"mp4a.40.2\" bandwidth=\"64000\" audioSamplingRate=\"48000\">"
+			+ "<SegmentTemplate timescale=\"48000\" initialization=\"" + dir + "/audio_init.mp4\" media=\"" + dir + "/audio_$Number$.mp4\" startNumber=\"1\">"
+			+ "<SegmentTimeline><S t=\"0\" d=\"96000\" r=\"59\"/></SegmentTimeline></SegmentTemplate></Representation></AdaptationSet>";
+	}
+
+	static std::string Accessibility(const std::string &scheme, const std::string &value)
+	{
+		return "<Accessibility schemeIdUri=\"" + scheme + "\" value=\"" + value + "\"/>";
+	}
+
+	static std::string Role(const std::string &value)
+	{
+		return "<Role schemeIdUri=\"urn:mpeg:dash:role:2011\" value=\"" + value + "\"/>";
+	}
+
+	/**
+	 * @brief Play a manifest with two English audio sets and check which one is selected.
+	 *
+	 * @param[in] first First AdaptationSet in the manifest (index 0)
+	 * @param[in] second Second AdaptationSet in the manifest (index 1)
+	 * @param[in] expectedIdx Index of the AdaptationSet expected to be selected
+	 * @param[in] expectedDir Directory of the initialization fragment of the expected AdaptationSet
+	 */
+	void SelectAndVerify(const std::string &first, const std::string &second, int expectedIdx, const std::string &expectedDir)
+	{
+		mMpd = "<?xml version=\"1.0\" encoding=\"utf-8\"?>"
+			"<MPD xmlns=\"urn:mpeg:dash:schema:mpd:2011\" profiles=\"urn:mpeg:dash:profile:isoff-live:2011\" type=\"static\" mediaPresentationDuration=\"PT2M0.0S\" minBufferTime=\"PT4.0S\">"
+			"<Period id=\"0\" start=\"PT0.0S\">" + first + second + "</Period></MPD>";
+		if (mPrivateInstanceAAMP->preferredLanguagesList.empty())
+		{
+			mPrivateInstanceAAMP->preferredLanguagesList.push_back("eng");
+		}
+
+		EXPECT_CALL(*g_mockMediaStreamContext, CacheFragment(std::string(TEST_BASE_URL) + expectedDir + "/audio_init.mp4", _, _, _, _, true, _, _, _))
+			.WillOnce(Return(true));
+		EXPECT_EQ(InitializeMPD(mMpd.c_str()), eAAMPSTATUS_OK);
+
+		MediaStreamContext *track = static_cast<MediaStreamContext *>(mStreamAbstractionAAMP_MPD->GetMediaTrack(eTRACK_AUDIO));
+		ASSERT_NE(track, nullptr);
+		EXPECT_EQ(track->adaptationSetIdx, expectedIdx);
+	}
+
+	const std::string mAdFirst = AudioSet(1, "ad", Role("dub") + Role("alternate"), Accessibility("urn:mpeg:dash:role:2011", "description"));
+	const std::string mNormal = AudioSet(2, "normal", Role("dub"), "");
+	std::string mMpd; /**< Manifest storage, InitializeMPD() keeps a pointer to it. */
+};
+
+/**
+ * @brief AD listed first, preference is eng + dub (AD OFF), AD not requested: the normal track must win the tie
+ */
+TEST_F(AudioDescriptionSelectionTests, AdNotRequestedRenditionDub)
+{
+	mPrivateInstanceAAMP->preferredRenditionString = "dub";
+	SelectAndVerify(mAdFirst, mNormal, 1, "normal");
+}
+
+/**
+ * @brief AD listed first, preference is eng + main (tune preference, no "main" role in the manifest):
+ * the normal track must win the tie
+ */
+TEST_F(AudioDescriptionSelectionTests, AdNotRequestedRenditionMain)
+{
+	mPrivateInstanceAAMP->preferredRenditionString = "main";
+	SelectAndVerify(mAdFirst, mNormal, 1, "normal");
+}
+
+/**
+ * @brief AD listed first, no preference other than language: the normal track must win the tie
+ */
+TEST_F(AudioDescriptionSelectionTests, AdNotRequestedLanguageOnly)
+{
+	SelectAndVerify(mAdFirst, mNormal, 1, "normal");
+}
+
+/**
+ * @brief AD requested only with the Accessibility description node (no alternate rendition, no type): the AD track must be selected
+ */
+TEST_F(AudioDescriptionSelectionTests, AdRequestedByAccessibility)
+{
+	mPrivateInstanceAAMP->preferredRenditionString = "dub";
+	mPrivateInstanceAAMP->preferredAudioAccessibilityNode.setAccessibilityData("urn:mpeg:dash:role:2011", std::string("description"));
+	SelectAndVerify(mAdFirst, mNormal, 0, "ad");
+}
+
+/**
+ * @brief AD requested by accessibility type, AD listed second: the AD track must still be selected
+ */
+TEST_F(AudioDescriptionSelectionTests, AdRequestedByTypeListedSecond)
+{
+	mPrivateInstanceAAMP->preferredTypeString = "description";
+	SelectAndVerify(mNormal, mAdFirst, 1, "ad");
+}
+
+/**
+ * @brief AD requested by role alternate: the AD track must be selected
+ */
+TEST_F(AudioDescriptionSelectionTests, AdRequestedByRoleAlternate)
+{
+	mPrivateInstanceAAMP->preferredRenditionString = "alternate";
+	SelectAndVerify(mAdFirst, mNormal, 0, "ad");
+}
+
+/**
+ * @brief A track with role alternate but without Accessibility description is not audio description,
+ * so it must not be penalised and the first track (listed first) wins the tie
+ */
+TEST_F(AudioDescriptionSelectionTests, AlternateRoleWithoutDescriptionNotPenalised)
+{
+	mPrivateInstanceAAMP->preferredRenditionString = "dub";
+	const std::string alternateTrack = AudioSet(1, "alternate", Role("dub") + Role("alternate"), "");
+	SelectAndVerify(alternateTrack, mNormal, 0, "alternate");
+}
+
+/**
+ * @brief Accessibility nodes that are not role description (other value or other scheme) do not
+ * identify audio description, so the first track must not be penalised
+ */
+TEST_F(AudioDescriptionSelectionTests, OtherAccessibilityNotPenalised)
+{
+	mPrivateInstanceAAMP->preferredRenditionString = "dub";
+	SelectAndVerify(AudioSet(1, "sign", Role("dub"), Accessibility("urn:mpeg:dash:role:2011", "sign")), mNormal, 0, "sign");
+}
+
+TEST_F(AudioDescriptionSelectionTests, DescriptionInOtherSchemeNotPenalised)
+{
+	mPrivateInstanceAAMP->preferredRenditionString = "dub";
+	SelectAndVerify(AudioSet(1, "other", Role("dub"), Accessibility("urn:other:scheme", "description")), mNormal, 0, "other");
+}
+
+/**
+ * @brief A preferred accessibility node that differs from the AD track's node is not a request for AD:
+ * the AD track must still lose the tie
+ */
+TEST_F(AudioDescriptionSelectionTests, AdNotRequestedByDifferentAccessibilityNode)
+{
+	mPrivateInstanceAAMP->preferredRenditionString = "dub";
+	mPrivateInstanceAAMP->preferredAudioAccessibilityNode.setAccessibilityData("urn:mpeg:dash:role:2011", std::string("sign"));
+	SelectAndVerify(mAdFirst, mNormal, 1, "normal");
+}
+
+/**
+ * @brief The penalty must not wrap around when the AD track score is lower than the penalty
+ * (no preferred language matches, so both tracks only score the codec)
+ */
+TEST_F(AudioDescriptionSelectionTests, AdPenaltyDoesNotUnderflow)
+{
+	mPrivateInstanceAAMP->preferredLanguagesList.push_back("fra");
+	SelectAndVerify(mAdFirst, mNormal, 1, "normal");
+}

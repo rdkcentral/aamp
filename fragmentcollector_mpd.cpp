@@ -6259,6 +6259,33 @@ std::vector<AudioTrackInfo> &ac4Tracks, std::string &audioTrackIndex)
 				//KC
 				//PrasePreselection and found language match and add points for language role match type match
 			}
+			/**
+			 * An audio description track (Accessibility "description" in urn:mpeg:dash:role:2011)
+			 * can have the same language and role (e.g. "dub") as the normal track.
+			 * Unless the application asks for it, lower its score so that it does not win only because
+			 * it is listed first in the manifest. Role "alternate" alone is not used to detect audio
+			 * description, as it is also used for other alternative content (e.g. another language).
+			 */
+			bool isAudioDescription = false;
+			for( auto iter : adaptationSet->GetAccessibility() )
+			{
+				if ((iter->GetSchemeIdUri().find("urn:mpeg:dash:role:2011") != std::string::npos) && (iter->GetValue() == "description"))
+				{
+					isAudioDescription = true;
+				}
+			}
+			bool isAudioDescriptionRequested = (aamp->preferredRenditionString.find("alternate") != std::string::npos) ||
+				(aamp->preferredTypeString.find("description") != std::string::npos) ||
+				(!aamp->preferredAudioAccessibilityNode.getSchemeId().empty() && (accessibilityNode == aamp->preferredAudioAccessibilityNode));
+			if (isAudioDescription && !isAudioDescriptionRequested)
+			{
+				// Keep a minimum positive score so an AD-only period still selects a fallback track
+				if (score > 0)
+				{
+					score = (score > AAMP_AD_PENALTY_SCORE) ? (score - AAMP_AD_PENALTY_SCORE) : 1;
+				}
+				AAMPLOG_INFO("track#%d is audio description and not requested, score lowered", iAdaptationSet);
+			}
 			if (disabled || (audioRepresentationIndex < 0))
 			{
 				/**< No valid representation found in this Adaptation, discard this adaptation */

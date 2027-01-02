@@ -255,6 +255,7 @@ static_assert(DEFAULT_CACHED_FRAGMENTS_PER_TRACK <= MAX_CACHED_FRAGMENTS_PER_TRA
 #define AAMP_ROLE_SCORE        1000000ULL  /**< 4th priority to role/rendition matching **/
 #define AAMP_TYPE_SCORE         100000ULL  /**< 5th priority to type matching **/
 #define AAMP_CODEC_SCORE          1000ULL  /**< Lowest priority: matching codec **/
+#define AAMP_AD_PENALTY_SCORE      100ULL  /**< Penalty for an audio description track when it is not requested **/
 #define THRESHOLD_TOIGNORE_TINYPERIOD 500  /**<in milliseconds**/
 
 
