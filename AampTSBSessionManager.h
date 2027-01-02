@@ -389,6 +389,15 @@ private:
 	std::vector<std::shared_ptr<AampTsbAdMetaData>> MergeAndSortAdMetaData(std::list<std::shared_ptr<AampTsbAdMetaData>> reservationList,
 													 					   std::list<std::shared_ptr<AampTsbAdMetaData>> placementList);
 
+	/**
+	 * @brief Store ad metadata with START targets aligned to preceding
+	 * END boundaries and placement STARTs at or after reservation STARTs.
+	 * A START is moved by at most MAX_AD_EVENT_ALIGN_MS.
+	 * @return true if the metadata was added.
+	 */
+	bool AddAdMetaData(
+		const std::shared_ptr<AampTsbAdMetaData>& metaData);
+
 	bool mInitialized_;
 	std::atomic_bool mStopThread_;			// This variable is atomic because it can be accessed from multiple threads
 
@@ -415,6 +424,9 @@ private:
 	AampTime  mCurrentWritePosition; /**< The last fragment position written to the TSB */
 	std::shared_ptr<AampTsbMetaData> mLastAdReservationMetaDataProcessed; /**< Last ad reservation metadata processed */
 	std::shared_ptr<AampTsbMetaData> mLastAdPlacementMetaDataProcessed; /**< Last ad placement metadata processed */
+	std::mutex mAdMetaDataWriteMutex;  /** Protects mLastRecordedAdReservation/Placement and ad position shifts. Lock order: take this before mWriteQueueMutex (see ShiftFutureAdEvents). Never acquire it while holding mWriteQueueMutex, e.g. from EnqueueWrite() or ProcessWriteQueue(), or the ad and write threads can deadlock.*/
+	std::shared_ptr<AampTsbAdMetaData> mLastRecordedAdReservation; /**< Recording state, not reset on playback seeks */
+	std::shared_ptr<AampTsbAdMetaData> mLastRecordedAdPlacement; /**< Recording state, not reset on playback seeks */
 	bool mStopWaitingForVideoTsb;			// Flag to signal video TSB reader to stop waiting (new content available or downloads disabled)
 public:
 	PrivateInstanceAAMP *mAamp; /**< AAMP player's private instance */
