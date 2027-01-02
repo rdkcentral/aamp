@@ -353,9 +353,12 @@ private:
 	 * @fn setRestampBasePTS
 	 *
 	 * @param[in] pts - base PTS value after re-stamping
+	 * @param[in] refSourcePtsSecs - source (pre-restamp) PTS in seconds of the video fragment that was
+	 *            restamped to pts; peers use it to keep their source offset relative to video.
+	 *            Negative if unknown.
 	 * @return void
 	 */
-	void setRestampBasePTS(uint64_t pts);
+	void setRestampBasePTS(uint64_t pts, double refSourcePtsSecs = -1.0);
 
 	/**
 	 * @fn setTuneTimePTS
@@ -511,6 +514,8 @@ private:
 	uint64_t basePTS;
 	uint64_t sumPTS;
 	uint64_t prevPTS;
+
+	double peerRefSourcePtsSecs{-1.0};          // video source PTS matching basePTS, set via setRestampBasePTS
 
 	IsoBmffProcessor *peerProcessor;
 	IsoBmffProcessor *peerSubtitleProcessor;
