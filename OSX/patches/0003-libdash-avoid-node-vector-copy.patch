@@ -1,0 +1,11 @@
+diff --git a/libdash/source/xml/Node.cpp b/libdash/source/xml/Node.cpp
+--- a/libdash/source/xml/Node.cpp
++++ b/libdash/source/xml/Node.cpp
+@@ -977,7 +977,7 @@ dash::mpd::MPD*                             Node::ToMPD                 ()  const
+ {
+     dash::mpd::MPD *mpd = new dash::mpd::MPD();
+-    std::vector<Node *> subNodes = this->GetSubNodes();
++    const std::vector<Node *> &subNodes = this->GetSubNodes();
+ 
+     if (this->HasAttribute("id"))
+     {
