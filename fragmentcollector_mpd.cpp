@@ -6879,7 +6879,8 @@ void StreamAbstractionAAMP_MPD::SelectSubtitleTrack(bool newTune, std::vector<Te
 	}
 
 	size_t numAdaptationSets = period->GetAdaptationSets().size();
-	if (AAMP_NORMAL_PLAY_RATE == mPlayRate)
+	const float fetchRate = GetFetchRate();
+	if (AAMP_NORMAL_PLAY_RATE == fetchRate)
 	{
 		GetBestTextTrackByLanguage(preferredTextTrack);
 	}
@@ -6891,7 +6892,7 @@ void StreamAbstractionAAMP_MPD::SelectSubtitleTrack(bool newTune, std::vector<Te
 		if (mMPDParseHelper->IsContentType(adaptationSet,eMEDIATYPE_SUBTITLE))
 		{
 			ParseTrackInformation(adaptationSet, iAdaptationSet,eMEDIATYPE_SUBTITLE , aTracks, tTracks);
-			if (AAMP_NORMAL_PLAY_RATE == mPlayRate)
+			if (AAMP_NORMAL_PLAY_RATE == fetchRate)
 			{
 				if (selAdaptationSetIndex == -1 || isFrstAvailableTxtTrackSelected)
 				{
@@ -7008,7 +7009,7 @@ void StreamAbstractionAAMP_MPD::SelectSubtitleTrack(bool newTune, std::vector<Te
 			aamp->StopTrackDownloads(eMEDIATYPE_SUBTITLE);
 		}
 	}
-	if ((AAMP_NORMAL_PLAY_RATE == mPlayRate) && (pMediaStreamContext->enabled == false) && (selAdaptationSetIndex >= 0))
+	if ((AAMP_NORMAL_PLAY_RATE == fetchRate) && (pMediaStreamContext->enabled == false) && (selAdaptationSetIndex >= 0))
 	{
 		pMediaStreamContext->enabled = true;
 		pMediaStreamContext->adaptationSetIdx = selAdaptationSetIndex;
@@ -7035,7 +7036,7 @@ void StreamAbstractionAAMP_MPD::SelectSubtitleTrack(bool newTune, std::vector<Te
 			pMediaStreamContext->StartInjectLoop();
 		}
 	}
-	if((selAdaptationSetIndex < 0) && (mPlayRate == AAMP_NORMAL_PLAY_RATE))
+	if((selAdaptationSetIndex < 0) && (fetchRate == AAMP_NORMAL_PLAY_RATE))
 	{
 		AAMPLOG_WARN("StreamAbstractionAAMP_MPD: No valid adaptation set found for Media[%s]",GetMediaTypeName(eMEDIATYPE_SUBTITLE));
 	}
@@ -7617,7 +7618,8 @@ void StreamAbstractionAAMP_MPD::StreamSelection( bool newTune, bool forceSpeedsC
 
 	mMultiVideoAdaptationPresent = false;
 
-	if (mPlayRate == AAMP_NORMAL_PLAY_RATE)
+	const float fetchRate = GetFetchRate();
+	if (fetchRate == AAMP_NORMAL_PLAY_RATE)
 	{
 		SelectAudioTrack(aTracks,aTrackIdx,audioAdaptationSetIndex,audioRepresentationIndex);
 	}
@@ -7663,7 +7665,7 @@ void StreamAbstractionAAMP_MPD::StreamSelection( bool newTune, bool forceSpeedsC
 				{
 					ParseTrackInformation(adaptationSet, iAdaptationSet, (AampMediaType)i,  aTracks, tTracks);
 									//if isFrstAvailableTxtTrackSelected is true, we should look for the best option (aamp->mSubLanguage) among all the tracks
-					if (AAMP_NORMAL_PLAY_RATE == mPlayRate)
+					if (AAMP_NORMAL_PLAY_RATE == fetchRate)
 					{
 						if (eMEDIATYPE_AUDIO == i)
 						{
@@ -7750,7 +7752,7 @@ void StreamAbstractionAAMP_MPD::StreamSelection( bool newTune, bool forceSpeedsC
 				}
 			}// next iAdaptationSet
 			
-			if ((AAMP_NORMAL_PLAY_RATE == mPlayRate) && (pMediaStreamContext->enabled == false) && (selAdaptationSetIndex >= 0))
+			if ((AAMP_NORMAL_PLAY_RATE == fetchRate) && (pMediaStreamContext->enabled == false) && (selAdaptationSetIndex >= 0))
 			{
 				pMediaStreamContext->enabled = true;
 				pMediaStreamContext->adaptationSetIdx = selAdaptationSetIndex;
@@ -7796,7 +7798,7 @@ void StreamAbstractionAAMP_MPD::StreamSelection( bool newTune, bool forceSpeedsC
 				QueueContentProtection(period, pMediaStreamContext->adaptationSetIdx, (AampMediaType)i);
 			}
 
-			if((selAdaptationSetIndex < 0) && (mPlayRate == AAMP_NORMAL_PLAY_RATE))
+			if((selAdaptationSetIndex < 0) && (fetchRate == AAMP_NORMAL_PLAY_RATE))
 			{
 				AAMPLOG_WARN("StreamAbstractionAAMP_MPD: No valid adaptation set found for Media[%s]",
 					GetMediaTypeName(AampMediaType(i)));
@@ -15737,6 +15739,19 @@ bool StreamAbstractionAAMP_MPD::ShouldCheckOnlyIframeAdaptation() const
 	}
 
 	return checkOnlyIframeAdaptation;
+}
+
+/**
+ * @fn GetFetchRate
+ * @brief Get the rate at which the fragment collector fetches
+ * @retval Normal play rate with local AAMP TSB, otherwise the rate the
+ *         collector was created with
+ */
+float StreamAbstractionAAMP_MPD::GetFetchRate() const
+{
+	// The collector feeding AAMP TSB keeps fetching at normal rate during trick play.
+	// Not aamp->rate: it changes before the collector is stopped on a rate change or seek.
+	return aamp->IsLocalAAMPTsb() ? AAMP_NORMAL_PLAY_RATE : mPlayRate;
 }
 
 /**

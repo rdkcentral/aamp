@@ -73,6 +73,19 @@ namespace
 			return mPrimaryOverride.value_or(StreamAbstractionAAMP_MPD::GetPrimaryTrackType());
 		}
 
+		/** Overrides the rate the collector was created with */
+		void PublicSetCollectorRate(float rate)
+		{
+			mPlayRate = rate;
+		}
+
+		/** Re-selects the tracks of the current period, as a period change does */
+		void PublicStreamSelection()
+		{
+			// newTune, so that no injector thread is started for the subtitle track
+			StreamSelection(true);
+		}
+
 		/** @return the tracks the collector selected for the current period */
 		AampTrackSet PublicActiveTracks() const
 		{
@@ -415,6 +428,68 @@ INSTANTIATE_TEST_SUITE_P(TrackMixes, ActiveTracksTests,
 	{
 		return std::string{info.param.name};
 	});
+
+/**
+ * @brief With AAMP TSB, trick play does not drop audio or subtitle from the collector.
+ *
+ * Oracle: the collector feeds the TSB, so it keeps fetching every track at normal rate while the
+ * player rate is that of the trick play reading from the TSB. The collector's own rate is forced
+ * away from normal too, so that only the AAMP TSB rule can keep the tracks.
+ */
+TEST_F(TrackSelectionTests, StreamSelection_TrickPlayWithAampTsb_KeepsAudioAndSubtitle)
+{
+	const std::string manifest = std::string{MPD_PREFIX} + VIDEO_SET + AUDIO_SET + SUBTITLE_SET + MPD_SUFFIX;
+	EXPECT_CALL(*g_mockMediaStreamContext, CacheFragment(_, _, _, _, _, _, _, _, _))
+		.WillRepeatedly(Return(true));
+	ASSERT_EQ(InitializeMPD(manifest.c_str()), eAAMPSTATUS_OK);
+
+	mPrivateInstanceAAMP->SetLocalAAMPTsb(true);
+	mPrivateInstanceAAMP->rate = 4;
+	mCollector->PublicSetCollectorRate(4);
+	mCollector->PublicStreamSelection();
+
+	EXPECT_EQ(mCollector->PublicActiveTracks(),
+		(AampTrackSet{eMEDIATYPE_VIDEO, eMEDIATYPE_AUDIO, eMEDIATYPE_SUBTITLE}));
+}
+
+/**
+ * @brief Without AAMP TSB, track selection follows the collector's own rate.
+ *
+ * Oracle: trick play is video only. The manifest has no iframe adaptation set, so nothing is
+ * selected.
+ */
+TEST_F(TrackSelectionTests, StreamSelection_TrickPlayWithoutAampTsb_DropsAudioAndSubtitle)
+{
+	const std::string manifest = std::string{MPD_PREFIX} + VIDEO_SET + AUDIO_SET + SUBTITLE_SET + MPD_SUFFIX;
+	EXPECT_CALL(*g_mockMediaStreamContext, CacheFragment(_, _, _, _, _, _, _, _, _))
+		.WillRepeatedly(Return(true));
+	ASSERT_EQ(InitializeMPD(manifest.c_str()), eAAMPSTATUS_OK);
+
+	mCollector->PublicSetCollectorRate(4);
+	mCollector->PublicStreamSelection();
+
+	EXPECT_EQ(mCollector->PublicActiveTracks(), AampTrackSet{});
+}
+
+/**
+ * @brief Without AAMP TSB, a rate change does not affect the collector it is about to replace.
+ *
+ * Oracle: the player rate is written before the outgoing collector is stopped, and that collector
+ * was created at normal rate, so it must keep selecting the tracks of normal play.
+ */
+TEST_F(TrackSelectionTests, StreamSelection_RateChangedBeforeStopWithoutAampTsb_KeepsAudioAndSubtitle)
+{
+	const std::string manifest = std::string{MPD_PREFIX} + VIDEO_SET + AUDIO_SET + SUBTITLE_SET + MPD_SUFFIX;
+	EXPECT_CALL(*g_mockMediaStreamContext, CacheFragment(_, _, _, _, _, _, _, _, _))
+		.WillRepeatedly(Return(true));
+	ASSERT_EQ(InitializeMPD(manifest.c_str()), eAAMPSTATUS_OK);
+
+	mPrivateInstanceAAMP->rate = 4;
+	mCollector->PublicStreamSelection();
+
+	EXPECT_EQ(mCollector->PublicActiveTracks(),
+		(AampTrackSet{eMEDIATYPE_VIDEO, eMEDIATYPE_AUDIO, eMEDIATYPE_SUBTITLE}));
+}
 
 /**
  * @brief Encrypted initialization headers are looked up for every selected, protected track.
