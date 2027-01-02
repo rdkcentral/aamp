@@ -223,6 +223,50 @@ TEST_F(AampRialtoMediaPipelineClientTest,
 }
 
 TEST_F(AampRialtoMediaPipelineClientTest,
+	notifyVideoData_WithCallback_InvokesCallbackWithVideo)
+{
+	int callCount = 0;
+	firebolt::rialto::MediaSourceType gotType =
+		firebolt::rialto::MediaSourceType::UNKNOWN;
+	bool gotHasData = false;
+
+	m_client->SetMediaDataCallback(
+		[&](firebolt::rialto::MediaSourceType type, bool hasData) {
+			callCount++;
+			gotType    = type;
+			gotHasData = hasData;
+		});
+
+	m_client->notifyVideoData(true);
+
+	EXPECT_EQ(callCount, 1);
+	EXPECT_EQ(gotType, firebolt::rialto::MediaSourceType::VIDEO);
+	EXPECT_TRUE(gotHasData);
+}
+
+TEST_F(AampRialtoMediaPipelineClientTest,
+	notifyAudioData_WithCallback_InvokesCallbackWithAudio)
+{
+	int callCount = 0;
+	firebolt::rialto::MediaSourceType gotType =
+		firebolt::rialto::MediaSourceType::UNKNOWN;
+	bool gotHasData = true;
+
+	m_client->SetMediaDataCallback(
+		[&](firebolt::rialto::MediaSourceType type, bool hasData) {
+			callCount++;
+			gotType    = type;
+			gotHasData = hasData;
+		});
+
+	m_client->notifyAudioData(false);
+
+	EXPECT_EQ(callCount, 1);
+	EXPECT_EQ(gotType, firebolt::rialto::MediaSourceType::AUDIO);
+	EXPECT_FALSE(gotHasData);
+}
+
+TEST_F(AampRialtoMediaPipelineClientTest,
 	notifyPlaybackError_WithoutCallback_DoesNotCrash)
 {
 	// No callback installed — must not crash.
