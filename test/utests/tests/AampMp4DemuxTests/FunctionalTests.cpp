@@ -252,6 +252,66 @@ TEST_F(AampMp4DemuxerTests, SendInitSegmentWithValidCodecInfo)
 }
 
 /**
+ * @brief Send a sample-less init segment through demuxer and return the codec info passed to SetStreamCaps
+ */
+static MediaCodecInfo SendInitAndCaptureCaps(AampMp4Demuxer *demuxer, AampMediaType type, double frameRate)
+{
+	MediaCodecInfo captured;
+	EXPECT_CALL(*g_mockMp4Demux, Parse(_)).WillOnce(Return(true));
+	EXPECT_CALL(*g_mockMp4Demux, GetSamples()).WillOnce([]() { return std::vector<AampMediaSample>(); });
+	EXPECT_CALL(*g_mockMp4Demux, GetCodecInfo()).WillOnce([]() {
+		MediaCodecInfo codecInfo;
+		codecInfo.mCodecFormat = GST_FORMAT_VIDEO_ES_H264;
+		codecInfo.mInfo.video.mFrameRateNumerator = 7;
+		codecInfo.mInfo.video.mFrameRateDenominator = 9;
+		return codecInfo;
+	});
+	EXPECT_CALL(*g_mockPrivateInstanceAAMP, SetStreamCaps(type, _))
+		.WillOnce([&](AampMediaType, MediaCodecInfo&& codecInfo) { captured = std::move(codecInfo); });
+	const char *initData = "init_data";
+	std::vector<uint8_t> buffer(initData, initData + strlen(initData));
+	bool ptsError = false;
+	demuxer->setVideoFrameRate(frameRate);
+	EXPECT_TRUE(demuxer->sendSegment(std::move(buffer), 0.0, 0.0, 0.0, false, true, nullptr, ptsError));
+	return captured;
+}
+
+/**
+ * @brief A valid manifest frame rate is propagated to the video caps as a rational
+ */
+TEST_F(AampMp4DemuxerTests, SendInitSegmentPropagatesManifestFrameRate)
+{
+	MediaCodecInfo caps = SendInitAndCaptureCaps(mDemuxer, eMEDIATYPE_VIDEO, 29.97);
+	EXPECT_EQ(caps.mInfo.video.mFrameRateNumerator, 29970u);
+	EXPECT_EQ(caps.mInfo.video.mFrameRateDenominator, 1000u);
+	EXPECT_EQ(caps.mCodecFormat, GST_FORMAT_VIDEO_ES_H264);
+}
+
+/**
+ * @brief Unavailable or out-of-range frame rates leave the demuxer-reported fields untouched
+ */
+TEST_F(AampMp4DemuxerTests, SendInitSegmentKeepsFrameRateWhenUnavailableOrInvalid)
+{
+	for (double frameRate : {0.0, -1.0, 1000.5})
+	{
+		MediaCodecInfo caps = SendInitAndCaptureCaps(mDemuxer, eMEDIATYPE_VIDEO, frameRate);
+		EXPECT_EQ(caps.mInfo.video.mFrameRateNumerator, 7u) << frameRate;
+		EXPECT_EQ(caps.mInfo.video.mFrameRateDenominator, 9u) << frameRate;
+	}
+}
+
+/**
+ * @brief Frame rate is never applied to non-video caps
+ */
+TEST_F(AampMp4DemuxerTests, SendInitSegmentDoesNotApplyFrameRateToAudio)
+{
+	AampMp4Demuxer audioDemuxer(mPrivateInstanceAAMP, eMEDIATYPE_AUDIO, false);
+	MediaCodecInfo caps = SendInitAndCaptureCaps(&audioDemuxer, eMEDIATYPE_AUDIO, 30.0);
+	EXPECT_EQ(caps.mInfo.video.mFrameRateNumerator, 7u);
+	EXPECT_EQ(caps.mInfo.video.mFrameRateDenominator, 9u);
+}
+
+/**
  * @brief Test sendSegment with init segment with invalid codec info
  */
 TEST_F(AampMp4DemuxerTests, SendInitSegmentWithInvalidCodecInfo)

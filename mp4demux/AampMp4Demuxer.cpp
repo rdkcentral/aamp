@@ -223,6 +223,14 @@ void AampMp4Demuxer::TrickmodePtsRestamp(AampMediaSample& sample, double duratio
 				 originalPts, originalDuration, sample.mPts, sample.mDuration);
 }
 /**
+ * @brief Provide the manifest frame rate of the video init segment about to be sent
+ */
+void AampMp4Demuxer::setVideoFrameRate(double frameRate)
+{
+	mVideoFrameRate = frameRate;
+}
+
+/**
  * @fn sendSegment
  *
  * @param[in] buffer - fragment data; ownership is transferred (consumed by this call).
@@ -398,6 +406,13 @@ bool AampMp4Demuxer::sendSegment(std::vector<uint8_t>&& buffer, double position,
 				if (codecInfo.mCodecFormat != GST_FORMAT_INVALID &&
 					codecInfo.mCodecFormat != GST_FORMAT_UNKNOWN)
 				{
+					if (mMediaType == eMEDIATYPE_VIDEO && mVideoFrameRate > 0.0 && mVideoFrameRate <= 1000.0)
+					{
+						constexpr uint32_t frameRateDenominator = 1000;
+						codecInfo.mInfo.video.mFrameRateNumerator =
+							static_cast<uint32_t>(mVideoFrameRate * frameRateDenominator + 0.5);
+						codecInfo.mInfo.video.mFrameRateDenominator = frameRateDenominator;
+					}
 					// Invoke SetStreamCaps for proper codec info
 					AAMPLOG_INFO("Updating codecInfo with format:%d", codecInfo.mCodecFormat);
 					mAamp->SetStreamCaps(mMediaType, std::move(codecInfo));
