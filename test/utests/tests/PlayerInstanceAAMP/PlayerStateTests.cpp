@@ -57,7 +57,7 @@ public:
 	 * @brief Return the PrivateInstanceAAMP created and owned by this player.
 	 * @return Non-owning pointer to the internal PrivateInstanceAAMP.
 	 */
-	PrivateInstanceAAMP *GetPrivAamp()
+	::PrivateInstanceAAMP *GetPrivAamp()
 	{
 		return aamp;
 	}

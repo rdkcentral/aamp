@@ -28,6 +28,7 @@
 #include <gtest/gtest.h>
 #include <gmock/gmock.h>
 #include "main_aamp.h"
+#include "PlayerInstanceAAMPTestPeer.h"
 #include "AampConfig.h"
 
 /**
@@ -137,11 +138,11 @@ TEST_F(InitAAMPConfigTest, ValidConfigString_Boolean_UpdatesConfig)
 
 	// Verify the value was set
 	EXPECT_TRUE(result) << "InitAAMPConfig should return true for valid boolean config";
-	EXPECT_TRUE(player->mConfig.IsConfigSet(eAAMPConfig_EnableABR)) << "abr should be set to true";
+	EXPECT_TRUE(PlayerInstanceAAMPTestPeer::Config(*player).IsConfigSet(eAAMPConfig_EnableABR)) << "abr should be set to true";
 
 	result = player->InitAAMPConfig("abr=false");
 	EXPECT_TRUE(result) << "InitAAMPConfig should return true for valid boolean config";
-	EXPECT_FALSE(player->mConfig.IsConfigSet(eAAMPConfig_EnableABR)) << "abr should be set to false";
+	EXPECT_FALSE(PlayerInstanceAAMPTestPeer::Config(*player).IsConfigSet(eAAMPConfig_EnableABR)) << "abr should be set to false";
 }
 
 /**
@@ -155,7 +156,7 @@ TEST_F(InitAAMPConfigTest, ValidConfigString_Numeric_UpdatesConfig)
 	EXPECT_TRUE(result) << "InitAAMPConfig should return true for valid numeric config";
 
 	// Verify the value was set
-	double timeout = player->mConfig.GetConfigValue(eAAMPConfig_NetworkTimeout);
+	double timeout = PlayerInstanceAAMPTestPeer::Config(*player).GetConfigValue(eAAMPConfig_NetworkTimeout);
 	EXPECT_DOUBLE_EQ(10.5, timeout) << "networkTimeout should be set to 10.5";
 }
 
@@ -170,7 +171,7 @@ TEST_F(InitAAMPConfigTest, ValidConfigString_Integer_UpdatesConfig)
 	EXPECT_TRUE(result) << "InitAAMPConfig should return true for valid integer config";
 
 	// Verify the value was set
-	int buffer = player->mConfig.GetConfigValue(eAAMPConfig_InitialBuffer);
+	int buffer = PlayerInstanceAAMPTestPeer::Config(*player).GetConfigValue(eAAMPConfig_InitialBuffer);
 	EXPECT_EQ(5, buffer) << "initialBuffer should be set to 5";
 }
 
@@ -185,7 +186,7 @@ TEST_F(InitAAMPConfigTest, ValidConfigString_String_UpdatesConfig)
 	EXPECT_TRUE(result) << "InitAAMPConfig should return true for valid string config";
 
 	// Verify the value was set
-	std::string userAgent = player->mConfig.GetConfigValue(eAAMPConfig_UserAgent);
+	std::string userAgent = PlayerInstanceAAMPTestPeer::Config(*player).GetConfigValue(eAAMPConfig_UserAgent);
 	EXPECT_EQ("TestAgent/1.0", userAgent) << "userAgent should be set to 'TestAgent/1.0'";
 }
 
@@ -200,7 +201,7 @@ TEST_F(InitAAMPConfigTest, ValidConfigString_URL_UpdatesConfig)
 	EXPECT_TRUE(result) << "InitAAMPConfig should return true for valid URL config";
 
 	// Verify the value was set
-	std::string proxy = player->mConfig.GetConfigValue(eAAMPConfig_NetworkProxy);
+	std::string proxy = PlayerInstanceAAMPTestPeer::Config(*player).GetConfigValue(eAAMPConfig_NetworkProxy);
 	EXPECT_EQ("http://proxy.example.com:8080", proxy) << "networkProxy should be set to 'http://proxy.example.com:8080'";
 }
 
@@ -213,7 +214,7 @@ TEST_F(InitAAMPConfigTest, ValidJSON_SingleBoolean_UpdatesConfig)
 	bool result = player->InitAAMPConfig("{\"abr\": true}");
 
 	EXPECT_TRUE(result) << "InitAAMPConfig should return true for valid JSON";
-	EXPECT_TRUE(player->mConfig.IsConfigSet(eAAMPConfig_EnableABR)) << "abr should be set to true from JSON";
+	EXPECT_TRUE(PlayerInstanceAAMPTestPeer::Config(*player).IsConfigSet(eAAMPConfig_EnableABR)) << "abr should be set to true from JSON";
 }
 
 /**
@@ -227,7 +228,7 @@ TEST_F(InitAAMPConfigTest, ValidJSON_SingleNumeric_UpdatesConfig)
 	EXPECT_TRUE(result) << "InitAAMPConfig should return true for valid JSON";
 
 	// Verify the value was set
-	double timeout = player->mConfig.GetConfigValue(eAAMPConfig_NetworkTimeout);
+	double timeout = PlayerInstanceAAMPTestPeer::Config(*player).GetConfigValue(eAAMPConfig_NetworkTimeout);
 	EXPECT_DOUBLE_EQ(15.0, timeout) << "networkTimeout should be set to 15.0 from JSON";
 }
 
@@ -242,7 +243,7 @@ TEST_F(InitAAMPConfigTest, ValidJSON_SingleString_UpdatesConfig)
 	EXPECT_TRUE(result) << "InitAAMPConfig should return true for valid JSON";
 
 	// Verify the value was set
-	std::string userAgent = player->mConfig.GetConfigValue(eAAMPConfig_UserAgent);
+	std::string userAgent = PlayerInstanceAAMPTestPeer::Config(*player).GetConfigValue(eAAMPConfig_UserAgent);
 	EXPECT_EQ("JSONAgent/2.0", userAgent) << "userAgent should be set to 'JSONAgent/2.0' from JSON";
 }
 
@@ -262,10 +263,10 @@ TEST_F(InitAAMPConfigTest, ValidJSON_MultipleValues_UpdatesAllConfigs)
 	EXPECT_TRUE(result) << "InitAAMPConfig should return true for valid multi-value JSON";
 
 	// Verify all values were set
-	EXPECT_FALSE(player->mConfig.IsConfigSet(eAAMPConfig_EnableABR)) << "abr should be false";
-	EXPECT_DOUBLE_EQ(20.0, player->mConfig.GetConfigValue(eAAMPConfig_NetworkTimeout)) << "networkTimeout should be 20.0";
-	EXPECT_EQ(3, player->mConfig.GetConfigValue(eAAMPConfig_InitialBuffer)) << "initialBuffer should be 3";
-	EXPECT_EQ("MultiConfigAgent/1.0", player->mConfig.GetConfigValue(eAAMPConfig_UserAgent)) << "userAgent should be 'MultiConfigAgent/1.0'";
+	EXPECT_FALSE(PlayerInstanceAAMPTestPeer::Config(*player).IsConfigSet(eAAMPConfig_EnableABR)) << "abr should be false";
+	EXPECT_DOUBLE_EQ(20.0, PlayerInstanceAAMPTestPeer::Config(*player).GetConfigValue(eAAMPConfig_NetworkTimeout)) << "networkTimeout should be 20.0";
+	EXPECT_EQ(3, PlayerInstanceAAMPTestPeer::Config(*player).GetConfigValue(eAAMPConfig_InitialBuffer)) << "initialBuffer should be 3";
+	EXPECT_EQ("MultiConfigAgent/1.0", PlayerInstanceAAMPTestPeer::Config(*player).GetConfigValue(eAAMPConfig_UserAgent)) << "userAgent should be 'MultiConfigAgent/1.0'";
 }
 
 /**
@@ -282,7 +283,7 @@ TEST_F(InitAAMPConfigTest, ValidJSON_NestedDRMConfig_Processed)
 	})");
 
 	EXPECT_TRUE(result) << "InitAAMPConfig should return true for JSON with drmConfig";
-	EXPECT_TRUE(player->mConfig.IsConfigSet(eAAMPConfig_EnableABR)) << "abr should be set from JSON with drmConfig";
+	EXPECT_TRUE(PlayerInstanceAAMPTestPeer::Config(*player).IsConfigSet(eAAMPConfig_EnableABR)) << "abr should be set from JSON with drmConfig";
 }
 
 /**
@@ -306,7 +307,7 @@ TEST_F(InitAAMPConfigTest, ValidJSON_NestedInvalidDRMConfig_Handled)
 	})");
 
 	EXPECT_TRUE(result) << "InitAAMPConfig should return true for JSON with drmConfig";
-	EXPECT_TRUE(player->mConfig.IsConfigSet(eAAMPConfig_EnableABR)) << "abr should be set from JSON with drmConfig";
+	EXPECT_TRUE(PlayerInstanceAAMPTestPeer::Config(*player).IsConfigSet(eAAMPConfig_EnableABR)) << "abr should be set from JSON with drmConfig";
 }
 
 /**
@@ -318,12 +319,12 @@ TEST_F(InitAAMPConfigTest, AutoDetection_BothFormatsWork)
 	// Test config string format
 	bool result1 = player->InitAAMPConfig("networkTimeout=25.0");
 	EXPECT_TRUE(result1) << "Config string format should work";
-	EXPECT_DOUBLE_EQ(25.0, player->mConfig.GetConfigValue(eAAMPConfig_NetworkTimeout));
+	EXPECT_DOUBLE_EQ(25.0, PlayerInstanceAAMPTestPeer::Config(*player).GetConfigValue(eAAMPConfig_NetworkTimeout));
 
 	// Test JSON format
 	bool result2 = player->InitAAMPConfig("{\"networkTimeout\": 30.0}");
 	EXPECT_TRUE(result2) << "JSON format should work";
-	EXPECT_DOUBLE_EQ(30.0, player->mConfig.GetConfigValue(eAAMPConfig_NetworkTimeout));
+	EXPECT_DOUBLE_EQ(30.0, PlayerInstanceAAMPTestPeer::Config(*player).GetConfigValue(eAAMPConfig_NetworkTimeout));
 }
 
 /**
@@ -338,7 +339,7 @@ TEST_F(InitAAMPConfigTest, ConfigString_EqualsInValue_HandledCorrectly)
 	EXPECT_TRUE(result) << "Config string with '=' in value should be processed";
 
 	// Verify the value was set correctly
-	std::string proxy = player->mConfig.GetConfigValue(eAAMPConfig_NetworkProxy);
+	std::string proxy = PlayerInstanceAAMPTestPeer::Config(*player).GetConfigValue(eAAMPConfig_NetworkProxy);
 	EXPECT_EQ("http://proxy.com?key=value", proxy) << "networkProxy should preserve '=' in value";
 }
 
@@ -351,7 +352,7 @@ TEST_F(InitAAMPConfigTest, ConfigString_WithWhitespace_Trimmed)
 	bool result = player->InitAAMPConfig("  networkTimeout=35.0  ");
 
 	EXPECT_TRUE(result) << "Config string with whitespace should be processed";
-	EXPECT_DOUBLE_EQ(35.0, player->mConfig.GetConfigValue(eAAMPConfig_NetworkTimeout)) << "networkTimeout should be set despite whitespace";
+	EXPECT_DOUBLE_EQ(35.0, PlayerInstanceAAMPTestPeer::Config(*player).GetConfigValue(eAAMPConfig_NetworkTimeout)) << "networkTimeout should be set despite whitespace";
 }
 
 /**
@@ -385,9 +386,9 @@ TEST_F(InitAAMPConfigTest, BackwardCompatibility_ExistingJSONWorks)
 	bool result = player->InitAAMPConfig(existingConfig);
 
 	EXPECT_TRUE(result) << "Existing JSON configs should work unchanged";
-	EXPECT_TRUE(player->mConfig.IsConfigSet(eAAMPConfig_EnableABR));
-	EXPECT_DOUBLE_EQ(10.0, player->mConfig.GetConfigValue(eAAMPConfig_NetworkTimeout));
-	EXPECT_DOUBLE_EQ(10.0, player->mConfig.GetConfigValue(eAAMPConfig_ManifestTimeout));
-	EXPECT_EQ(0, player->mConfig.GetConfigValue(eAAMPConfig_InitialBuffer));
-	EXPECT_EQ("ExistingApp/1.0", player->mConfig.GetConfigValue(eAAMPConfig_UserAgent));
+	EXPECT_TRUE(PlayerInstanceAAMPTestPeer::Config(*player).IsConfigSet(eAAMPConfig_EnableABR));
+	EXPECT_DOUBLE_EQ(10.0, PlayerInstanceAAMPTestPeer::Config(*player).GetConfigValue(eAAMPConfig_NetworkTimeout));
+	EXPECT_DOUBLE_EQ(10.0, PlayerInstanceAAMPTestPeer::Config(*player).GetConfigValue(eAAMPConfig_ManifestTimeout));
+	EXPECT_EQ(0, PlayerInstanceAAMPTestPeer::Config(*player).GetConfigValue(eAAMPConfig_InitialBuffer));
+	EXPECT_EQ("ExistingApp/1.0", PlayerInstanceAAMPTestPeer::Config(*player).GetConfigValue(eAAMPConfig_UserAgent));
 }

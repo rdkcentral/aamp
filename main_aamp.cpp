@@ -134,9 +134,17 @@ static cJSON* TryParseAsJson(const char* input)
 	return NULL;
 }
 
-PlayerInstanceAAMP::PlayerInstanceAAMP(StreamSink* streamSink
-	, std::function< void(const unsigned char *, int, int, int) > exportFrames
-	, bool powerEvt) : aamp(NULL), sp_aamp(nullptr), mAsyncRunning(false),mConfig(),mAsyncTuneEnabled(false),mScheduler()
+/**
+ * @brief Set up the process-wide player state and return the configuration of a new player session.
+ *
+ * Runs before the PrivateInstanceAAMP base of a PlayerInstanceAAMP is constructed, because that base
+ * needs the session configuration.
+ *
+ * @param[in] player   Player being constructed, for logging only (not yet usable)
+ * @param[in] powerEvt Enable power event handling
+ * @return Session configuration, a copy of the global configuration
+ */
+static std::unique_ptr<AampConfig> PrepareSessionConfig(const void *player, bool powerEvt)
 {
 	// Create very first instance of Aamp Config to read the cfg & Operator file .This is needed for very first
 	// tune only . After that every tune will use the same config parameters
@@ -153,7 +161,7 @@ PlayerInstanceAAMP::PlayerInstanceAAMP(StreamSink* streamSink
 		gpGlobalConfig->ApplyDeviceCapabilities();
 		SetPlayerName(PLAYER_NAME);
 
-		AAMPLOG_MIL("[AAMP_JS][%p]Creating GlobalConfig Instance[%p]",this,gpGlobalConfig);
+		AAMPLOG_MIL("[AAMP_JS][%p]Creating GlobalConfig Instance[%p]",player,gpGlobalConfig);
 		if(!gpGlobalConfig->ReadAampCfgTxtFile())
 		{
 			if(!gpGlobalConfig->ReadAampCfgJsonFile())
@@ -189,18 +197,23 @@ PlayerInstanceAAMP::PlayerInstanceAAMP(StreamSink* streamSink
 #endif
 	// Copy the default configuration to session configuration .
 	// App can modify the configuration set
-	mConfig = *gpGlobalConfig;
+	auto config = std::make_unique<AampConfig>();
+	*config = *gpGlobalConfig;
 
 	// sd_journal logging doesn't work with AAMP/Rialto running in Container, so route to Ethan Logger instead
-	AampLogManager::enableEthanLogRedirection = mConfig.IsUsingRialto();
+	AampLogManager::enableEthanLogRedirection = config->IsUsingRialto();
 
 	PlayerLogManager::SetLoggerInfo(AampLogManager::disableLogRedirection, AampLogManager::enableEthanLogRedirection, AampLogManager::aampLoglevel, AampLogManager::locked);
-	
-	sp_aamp = std::make_shared<PrivateInstanceAAMP>(&mConfig);
-	aamp = sp_aamp.get();
+	return config;
+}
+
+PlayerInstanceAAMP::PlayerInstanceAAMP(StreamSink* streamSink
+	, std::function< void(const unsigned char *, int, int, int) > exportFrames
+	, bool powerEvt) : PrivateInstanceAAMP(PrepareSessionConfig(this, powerEvt)), aamp(this), mAsyncRunning(false),mAsyncTuneEnabled(false),mScheduler()
+{
 	UsingPlayerId playerId(aamp->mPlayerId);
 
-	AAMPLOG_MIL("UseFireboltSDK=%d\n", mConfig.IsConfigSet(eAAMPConfig_UseFireboltSDK));
+	AAMPLOG_MIL("UseFireboltSDK=%d\n", mConfig->IsConfigSet(eAAMPConfig_UseFireboltSDK));
 
 	// start Scheduler Worker for task handling
 	mScheduler.StartScheduler(aamp->mPlayerId);
@@ -223,10 +236,10 @@ PlayerInstanceAAMP::PlayerInstanceAAMP(StreamSink* streamSink
 	{
 		/** Create fake tsbStore and delete all the content if any*/
 		TSB::Store::Config config;
-		config.location			=	mConfig.GetConfigValue(eAAMPConfig_TsbLocation);
-		config.minFreePercentage	=	mConfig.GetConfigValue(eAAMPConfig_TsbMinDiskFreePercentage);
-		config.maxCapacity =  mConfig.GetConfigValue(eAAMPConfig_TsbMaxDiskStorage);
-		TSB::LogLevel level = ConvertTsbLogLevel(mConfig.GetConfigValue(eAAMPConfig_TsbLogLevel)) ;
+		config.location			=	mConfig->GetConfigValue(eAAMPConfig_TsbLocation);
+		config.minFreePercentage	=	mConfig->GetConfigValue(eAAMPConfig_TsbMinDiskFreePercentage);
+		config.maxCapacity =  mConfig->GetConfigValue(eAAMPConfig_TsbMaxDiskStorage);
+		TSB::LogLevel level = ConvertTsbLogLevel(mConfig->GetConfigValue(eAAMPConfig_TsbLogLevel)) ;
 		try
 		{
 			std::shared_ptr<TSB::Store> tSBStore = std::make_shared<TSB::Store>(config, AampLogManager::aampLogger, aamp->mPlayerId, level);
@@ -269,6 +282,8 @@ PlayerInstanceAAMP::~PlayerInstanceAAMP()
 	mAsyncRunning = false;
 	mScheduler.StopScheduler();
 
+	// The engine base of this player is still registered here, so this is never the last instance and the
+	// global cleanup below does not run. Kept as is; fixing it changes the runtime behaviour.
 	bool isLastPlayerInstance = !PrivateInstanceAAMP::IsActiveInstancePresent();
 
 	if (isLastPlayerInstance)
@@ -321,7 +336,7 @@ void PlayerInstanceAAMP::ResetConfiguration()
 	UsingPlayerId playerId(aamp->mPlayerId);
 	AAMPLOG_WARN("Resetting Configuration to default values ");
 	// Copy the default configuration to session configuration .App can modify the configuration set
-	mConfig = *gpGlobalConfig;
+	*mConfig = *gpGlobalConfig;
 
 	// Based on the default condition , reset the AsyncTune scheduler
 	AsyncStartStop();
@@ -506,10 +521,7 @@ void PlayerInstanceAAMP::TuneInternal(const char *mainManifestUrl,
 }
 
 std::string PlayerInstanceAAMP::GetSessionId() const {
-	if (sp_aamp)
-		return sp_aamp->GetSessionId();
-	else
-		return std::string{};
+	return PrivateInstanceAAMP::GetSessionId();
 }
 
 void PlayerInstanceAAMP::detach()
@@ -2821,9 +2833,9 @@ void PlayerInstanceAAMP::StopInternal(bool sendStateChangeEvent, bool forceClean
 	aamp->Stop(sendStateChangeEvent);
 
 	// Revert all custom specific setting, tune specific setting and stream specific setting , back to App/default setting
-	mConfig.RestoreConfiguration(AAMP_CUSTOM_DEV_CFG_SETTING);
-	mConfig.RestoreConfiguration(AAMP_TUNE_SETTING);
-	mConfig.RestoreConfiguration(AAMP_STREAM_SETTING);
+	mConfig->RestoreConfiguration(AAMP_CUSTOM_DEV_CFG_SETTING);
+	mConfig->RestoreConfiguration(AAMP_TUNE_SETTING);
+	mConfig->RestoreConfiguration(AAMP_STREAM_SETTING);
 	aamp->mIsStream4K = false;
 }
 
@@ -2864,19 +2876,19 @@ bool PlayerInstanceAAMP::InitAAMPConfig(const char *jsonStr)
 		{
 			// Valid JSON object/array - process as JSON
 			AAMPLOG_TRACE("Processing configuration as JSON");
-			retVal = mConfig.ProcessConfigJson(cfgdata, AAMP_APPLICATION_SETTING);
+			retVal = mConfig->ProcessConfigJson(cfgdata, AAMP_APPLICATION_SETTING);
 		}
 		else
 		{
 			// Not JSON object/array - process as config string
 			AAMPLOG_TRACE("Processing configuration as config string: %s", jsonStr);
 			std::string cfg(jsonStr);
-			retVal = mConfig.ProcessConfigText(cfg, AAMP_APPLICATION_SETTING);
+			retVal = mConfig->ProcessConfigText(cfg, AAMP_APPLICATION_SETTING);
 		}
 	}
 
 	// Common post-processing for both paths
-	mConfig.DoCustomSetting(AAMP_APPLICATION_SETTING);
+	mConfig->DoCustomSetting(AAMP_APPLICATION_SETTING);
 	if(GETCONFIGOWNER(eAAMPConfig_AsyncTune) == AAMP_APPLICATION_SETTING)
 	{
 		AsyncStartStop();
@@ -2904,7 +2916,7 @@ bool PlayerInstanceAAMP::InitAAMPConfig(const char *jsonStr)
 		cJSON_Delete(cfgdata);
 	}
 
-	if(NULL == aamp->curlhost[0] && mConfig.IsConfigSet(eAAMPConfig_EnableCurlStore))
+	if(NULL == aamp->curlhost[0] && mConfig->IsConfigSet(eAAMPConfig_EnableCurlStore))
 	{
 		for (int i = 0; i < eCURLINSTANCE_MAX; i++)
 		{
@@ -2923,7 +2935,7 @@ bool PlayerInstanceAAMP::InitAAMPConfig(const char *jsonStr)
 std::string PlayerInstanceAAMP::GetAAMPConfig()
 {
 	std::string jsonStr;
-	mConfig.GetAampConfigJSONStr(jsonStr);
+	mConfig->GetAampConfigJSONStr(jsonStr);
 	return jsonStr;
 }
 
