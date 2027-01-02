@@ -43,6 +43,7 @@ public:
 	MOCK_METHOD(int, getProfileIndexByBitrateRampUpOrDown, (int currentProfileIndex, BitsPerSecond currentBandwidth, BitsPerSecond networkBandwidth, int nwConsistencyCnt, const std::string& periodId));
 	MOCK_METHOD(int, getRampedUpProfileIndex, (int currentProfileIndex, const std::string& periodId));
 	MOCK_METHOD(bool, isProfileIndexBitrateLowest, (int currentProfileIndex, const std::string& periodId));
+	MOCK_METHOD(int, getClosestProfileIndexByBandwidth, (BitsPerSecond inputBandwidth));
 };
 
 extern std::shared_ptr<MockABRManager> g_mockABRManager;

@@ -68,7 +68,6 @@
 #define DEFAULT_LICENSE_KEY_ACQUIRE_WAIT_TIME 5000		/**< Wait time in milliseconds for DRM license to ACQUIRE  */
 #define MAX_LICENSE_ACQ_WAIT_TIME 12000  			/**< 12 secs Increase from 10 to 12 sec */
 #define DEFAULT_INIT_BITRATE     2500000            		/**< Initial bitrate: 2.5 mb - for non-4k playback */
-#define DEFAULT_BITRATE_OFFSET_FOR_DOWNLOAD 500000		/**< Offset in bandwidth window for checking buffer download expiry */
 #define DEFAULT_INIT_BITRATE_4K 13000000            		/**< Initial bitrate for 4K playback: 13mb ie, 3/4 profile */
 #define AAMP_LIVE_OFFSET 15             			/**< Live offset in seconds */
 #define AAMP_DEFAULT_LIVE_OFFSET_DRIFT (1)          /**< Default value of allowed live offset drift **/
@@ -156,7 +155,7 @@
 #define DEFAULT_UTC_SYNC_MIN_INTERVAL_SEC	60	/**< Minimum interval between sync attempts */
 #define DEFAULT_EVENT_PROFILING_THRESHOLD_MS 500		/**< Default round-trip threshold (ms) for event profiling; logs only when exceeded */
 
-#define DEFAULT_EARLY_ABORT_PROFILE_BANDWIDTH_PERCENT 80 /**< By default, let's abort early if bps is less than 80% of profile bandwidth */
+#define DEFAULT_EARLY_ABORT_PROFILE_BANDWIDTH_PERCENT 50 /**< Bail out of an LL-DASH video download only if its payload transfer speed is below 50% of the profile bandwidth */
 
 #define DEFAULT_UNDERFLOW_LOW_BUFFER_POLL_MS 500		/**< Polling interval when buffer is low in milliseconds */
 #define DEFAULT_UNDERFLOW_MEDIUM_BUFFER_POLL_MS 1000	/**< Polling interval when buffer is medium in milliseconds */

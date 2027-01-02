@@ -29,6 +29,7 @@
 #include "MockPrivateInstanceAAMP.h"
 #include "MockMediaTrack.h"
 #include "MockMediaProcessor.h"
+#include "MockABRManager.h"
 
 using ::testing::_;
 using ::testing::An;
@@ -100,6 +101,12 @@ protected:
 		double testGetBufferValue(MediaTrack *track)
 		{
 			return GetBufferValue(track);
+		}
+
+		std::vector<StreamInfo> mStreamInfos;
+		virtual StreamInfo* GetStreamInfo(int idx) override
+		{
+			return (idx >= 0 && idx < (int)mStreamInfos.size()) ? &mStreamInfos[idx] : nullptr;
 		}
 
 		MOCK_METHOD(void, clearFirstPTS, (), (override));
@@ -501,4 +508,74 @@ TEST_F(StreamAbstractionAAMP_Test, GetBufferValue_ClampsToZero_WhenLiveEdgeDelta
 
 	EXPECT_DOUBLE_EQ(0.0, mStreamAbstractionAAMP->testGetBufferValue(
 		mStreamAbstractionAAMP->mMockVideoTrack));
+}
+class StreamAbstractionAAMP_RampDownTest : public StreamAbstractionAAMP_Test
+{
+protected:
+	void SetUp() override
+	{
+		StreamAbstractionAAMP_Test::SetUp();
+		g_mockABRManager = std::make_shared<NiceMock<MockABRManager>>();
+		const BitsPerSecond bandwidths[] = {100000, 500000, 1000000, 2000000};
+		for (int i = 0; i < 4; i++)
+		{
+			StreamInfo info;
+			info.bandwidthBitsPerSecond = bandwidths[i];
+			mStreamAbstractionAAMP->mStreamInfos.push_back(info);
+			ON_CALL(*g_mockABRManager, getBandwidthOfProfile(i)).WillByDefault(Return(bandwidths[i]));
+		}
+		mStreamAbstractionAAMP->currentProfileIndex = 3;
+		mPrivateInstanceAAMP->SetLocalAAMPTsb(false);
+		// Buffer above abrMaxBuffer: the buffer based rampdown is a single step, to profile 2
+		mStreamAbstractionAAMP->SetABRMaxBuffer(10);
+		EXPECT_CALL(*mStreamAbstractionAAMP->mMockVideoTrack, GetBufferedDuration())
+			.WillRepeatedly(Return(20.0));
+		EXPECT_CALL(*g_mockABRManager, getRampedDownProfileIndex(3, _))
+			.WillRepeatedly(Return(2));
+	}
+
+	void TearDown() override
+	{
+		g_mockABRManager.reset();
+		StreamAbstractionAAMP_Test::TearDown();
+	}
+};
+
+/**
+ * @brief Without a low bandwidth bail out, the rampdown follows the buffer based logic.
+ */
+TEST_F(StreamAbstractionAAMP_RampDownTest, RampDownProfile_NoBailoutBandwidth_UsesBufferBasedProfile)
+{
+	EXPECT_CALL(*g_mockABRManager, getClosestProfileIndexByBandwidth(_)).Times(0);
+
+	EXPECT_TRUE(mStreamAbstractionAAMP->RampDownProfile(CURLE_OPERATION_TIMEDOUT));
+	EXPECT_EQ(mStreamAbstractionAAMP->currentProfileIndex, 2);
+}
+
+/**
+ * @brief After a low bandwidth bail out, ramp down to the profile the bail out bandwidth sustains, and consume it.
+ */
+TEST_F(StreamAbstractionAAMP_RampDownTest, RampDownProfile_BailoutBandwidth_RampsBelowBufferBasedProfile)
+{
+	mPrivateInstanceAAMP->mBailoutBandwidth = 300000;
+	EXPECT_CALL(*g_mockABRManager, getClosestProfileIndexByBandwidth(300000))
+		.WillOnce(Return(0));
+
+	EXPECT_TRUE(mStreamAbstractionAAMP->RampDownProfile(CURLE_OPERATION_TIMEDOUT));
+	EXPECT_EQ(mStreamAbstractionAAMP->currentProfileIndex, 0);
+	EXPECT_EQ(mPrivateInstanceAAMP->mBailoutBandwidth.load(), 0);
+}
+
+/**
+ * @brief A bail out bandwidth that sustains a higher profile does not undo the buffer based rampdown.
+ */
+TEST_F(StreamAbstractionAAMP_RampDownTest, RampDownProfile_BailoutBandwidthAboveBufferBasedProfile_KeepsBufferBasedProfile)
+{
+	mPrivateInstanceAAMP->mBailoutBandwidth = 2500000;
+	EXPECT_CALL(*g_mockABRManager, getClosestProfileIndexByBandwidth(2500000))
+		.WillOnce(Return(3));
+
+	EXPECT_TRUE(mStreamAbstractionAAMP->RampDownProfile(CURLE_OPERATION_TIMEDOUT));
+	EXPECT_EQ(mStreamAbstractionAAMP->currentProfileIndex, 2);
+	EXPECT_EQ(mPrivateInstanceAAMP->mBailoutBandwidth.load(), 0);
 }

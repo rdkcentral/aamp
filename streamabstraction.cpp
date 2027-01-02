@@ -2361,6 +2361,7 @@ bool StreamAbstractionAAMP::RampDownProfile(int http_error)
 	bool ret = false;
 	int desiredProfileIndex = currentProfileIndex;
 	MediaTrack *abrTrack = GetMediaTrack(GetPrimaryTrackType());
+	BitsPerSecond bailoutBps = aamp->mBailoutBandwidth.exchange(0);
 	if (this->UseIframeTrack())
 	{
 		//We use only second last and lowest profiles for iframes
@@ -2397,6 +2398,19 @@ bool StreamAbstractionAAMP::RampDownProfile(int http_error)
 			else
 			{
 				AAMPLOG_ERR("desiredBw received is 0, which is not expected.. Rampdown failed!!");
+			}
+		}
+		// The download bailed out on low bandwidth; ramp down at least to the profile that the measured
+		// bandwidth sustains, which already allows for the setup time of the retry
+		if (bailoutBps > 0)
+		{
+			int bailoutProfileIndex = aamp->mhAbrManager.getClosestProfileIndexByBandwidth(bailoutBps);
+			BitsPerSecond bailoutProfileBps = aamp->mhAbrManager.getBandwidthOfProfile(bailoutProfileIndex);
+			if (bailoutProfileBps < aamp->mhAbrManager.getBandwidthOfProfile(desiredProfileIndex))
+			{
+				AAMPLOG_WARN("rampdown to profile %d (%" BITSPERSECOND_FORMAT " bps) for bail out bandwidth %" BITSPERSECOND_FORMAT " bps",
+					bailoutProfileIndex, bailoutProfileBps, bailoutBps);
+				desiredProfileIndex = bailoutProfileIndex;
 			}
 		}
 	}
