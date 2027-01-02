@@ -305,6 +305,56 @@ R"(<?xml version="1.0" encoding="utf-8"?>
 	EXPECT_EQ(audioAdaptationSetIndex, 0);
 }
 
+TEST_F(SelectAudioTrackTests, RemarkCodecChangeAfterAbortedTransition)
+{
+	static const char *manifest =
+R"(<?xml version="1.0" encoding="utf-8"?>
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" profiles="urn:mpeg:dash:profile:isoff-live:2011" type="static" mediaPresentationDuration="PT2M0.0S" minBufferTime="PT4.0S">
+	<Period id="0" start="PT0.0S">
+		<AdaptationSet id="3" contentType="audio">
+			<Representation id="0" mimeType="audio/mp4" codecs="mp4a.40.2" bandwidth="64000" audioSamplingRate="48000">
+				<SegmentTemplate timescale="48000" initialization="aac/audio_init.mp4" media="aac/audio_$Number$.m4s" startNumber="1">
+					<SegmentTimeline>
+						<S t="0" d="96000" r="59" />
+					</SegmentTimeline>
+				</SegmentTemplate>
+			</Representation>
+		</AdaptationSet>
+	</Period>
+</MPD>
+)";
+	const std::string fragmentUrl = std::string(TEST_BASE_URL) +
+		"aac/audio_init.mp4";
+	EXPECT_CALL(*g_mockMediaStreamContext,
+		CacheFragment(fragmentUrl, _, _, _, _, true, _, _, _))
+		.WillOnce(Return(true));
+	ASSERT_EQ(InitializeMPD(manifest), eAAMPSTATUS_OK);
+
+	mPrivateInstanceAAMP->mPreviousAudioType = FORMAT_AUDIO_ES_AC3;
+	mPrivateInstanceAAMP->mHasConfiguredAudioType = true;
+	std::vector<AudioTrackInfo> aTracks;
+	std::string trackIndex;
+	int adaptationSetIndex = -1;
+	int representationIndex = -1;
+
+	mStreamAbstractionAAMP_MPD->SelectAudioTrack(aTracks, trackIndex,
+		adaptationSetIndex, representationIndex);
+	EXPECT_EQ(mPrivateInstanceAAMP->mSelectedAudioType, FORMAT_AUDIO_ES_AAC);
+	EXPECT_EQ(mPrivateInstanceAAMP->mPreviousAudioType, FORMAT_AUDIO_ES_AC3);
+	EXPECT_TRUE(mStreamAbstractionAAMP_MPD->ClaimCodecChangedStatus());
+
+	// Re-select AAC after its marked fragment is aborted before Configure().
+	mStreamAbstractionAAMP_MPD->SelectAudioTrack(aTracks, trackIndex,
+		adaptationSetIndex, representationIndex);
+	EXPECT_TRUE(mStreamAbstractionAAMP_MPD->ClaimCodecChangedStatus());
+
+	mPrivateInstanceAAMP->mPreviousAudioType =
+		mPrivateInstanceAAMP->mSelectedAudioType;
+	mStreamAbstractionAAMP_MPD->SelectAudioTrack(aTracks, trackIndex,
+		adaptationSetIndex, representationIndex);
+	EXPECT_FALSE(mStreamAbstractionAAMP_MPD->GetCodecChangedStatus());
+}
+
 /**
  * @brief Test case to validate behavior when no audio tracks are present.
  * This test checks the behavior when the manifest contains
