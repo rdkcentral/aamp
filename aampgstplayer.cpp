@@ -1111,7 +1111,7 @@ void AAMPGstPlayer::SetAudioVolume(int volume)
 /**
  *  @brief Flush cached GstBuffers and set seek position & rate
  */
-void AAMPGstPlayer::Flush(double position, int rate, bool shouldTearDown, bool /*positionIsAuthoritative*/)
+void AAMPGstPlayer::Flush(double position, int rate, bool shouldTearDown, bool /*positionIsAuthoritative*/, bool isEarlyNewTune)
 {
 	if(ISCONFIGSET(eAAMPConfig_SuppressDecode))
 	{
@@ -1123,7 +1123,7 @@ void AAMPGstPlayer::Flush(double position, int rate, bool shouldTearDown, bool /
 	{
 		isAppSeek = true;
 	}
-	bool ret = playerInstance->Flush(position, rate, shouldTearDown, isAppSeek);
+	bool ret = playerInstance->Flush(position, rate, shouldTearDown, isAppSeek, isEarlyNewTune);
 	if(ret)
 	{
 		for (int i = 0; i < AAMP_TRACK_COUNT; i++)

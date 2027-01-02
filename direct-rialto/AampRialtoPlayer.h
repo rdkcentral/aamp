@@ -175,7 +175,8 @@ public:
 		double position = 0,
 		int rate = AAMP_NORMAL_PLAY_RATE,
 		bool shouldTearDown = true,
-		bool positionIsAuthoritative = false) override;
+		bool positionIsAuthoritative = false,
+		bool isEarlyNewTune = false) override;
 
 	/// @copydoc StreamSink::FlushTrack
 	void FlushTrack(AampMediaType mediaType, double position = 0) override;

@@ -140,9 +140,10 @@ public:
      *   @param[in]  shouldTearDown - if pipeline is not in a valid state, tear down pipeline
      *   @param[in]  positionIsAuthoritative - true if position is the definitive resume position,
      *               false if it's a placeholder pending resolution from the next sample
+     *   @param[in]  isEarlyNewTune - whether this is an early flush for a new tune
      *   @return void
      */
-    virtual void Flush(double position = 0, int rate = AAMP_NORMAL_PLAY_RATE, bool shouldTearDown = true, bool positionIsAuthoritative = false){}
+    virtual void Flush(double position = 0, int rate = AAMP_NORMAL_PLAY_RATE, bool shouldTearDown = true, bool positionIsAuthoritative = false, bool isEarlyNewTune = false){}
 
     /**
      *   @brief Flush the audio playbin

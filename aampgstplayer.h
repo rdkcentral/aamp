@@ -167,8 +167,9 @@ public:
 		 * @param[in] rate playback rate
 		 * @param[in] shouldTearDown flag indicates if pipeline should be destroyed if in invalid state
 		 * @param[in] positionIsAuthoritative true when position is the definitive resume position
+		 * @param[in] isEarlyNewTune flag indicates an early flush for a new tune
 		 */
-	void Flush(double position, int rate, bool shouldTearDown, bool positionIsAuthoritative = false) override;
+	void Flush(double position, int rate, bool shouldTearDown, bool positionIsAuthoritative = false, bool isEarlyNewTune = false) override;
 	/**
 		 * @fn Pause
 		 * @param[in] pause flag to pause/play the pipeline
