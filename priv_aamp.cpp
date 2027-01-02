@@ -2831,7 +2831,9 @@ void PrivateInstanceAAMP::ReportAdProgress(double positionMs)
 	// This API reports progress of Ad playback in percentage
 	double pct = -1;
 
-	if (mDownloadsEnabled && !mAdProgressId.empty())
+	if (mDownloadsEnabled &&
+		!mAdProgressId.empty() &&
+		!mPauseResumeSeekInProgress.load())
 	{
 		// Report Ad progress percentage to JSPP
 		double curPosition = 0;
@@ -2843,15 +2845,17 @@ void PrivateInstanceAAMP::ReportAdProgress(double positionMs)
 		{
 			curPosition = static_cast<double>(NOW_STEADY_TS_MS);
 		}
+
 		if (!mSinkPaused.load())
 		{
-			//Update the percentage only if the pipeline is in playing.
-			pct = ((curPosition - static_cast<double>(mAdAbsoluteStartTime)) / static_cast<double>(mAdDuration)) * 100;
+			// Update the percentage only if the pipeline is playing.
+			pct = ((curPosition - static_cast<double>(mAdAbsoluteStartTime)) /
+				static_cast<double>(mAdDuration)) * 100;
+			
 		}
-
 		if (pct < 0)
 		{
-			pct = 0;
+				pct = 0;
 		}
 		if(pct > 100)
 		{
@@ -2872,6 +2876,55 @@ void PrivateInstanceAAMP::ReportAdProgress(double positionMs)
 		AdPlacementEventPtr evt = std::make_shared<AdPlacementEvent>(AAMP_EVENT_AD_PLACEMENT_PROGRESS, mAdProgressId, static_cast<uint32_t>(pct), 0, GetSessionId());
 		// AAMP_EVENT_AD_PLACEMENT_START is async so we need AAMP_EVENT_AD_PLACEMENT_PROGRESS to be async as well to keep them in order
 		mEventManager->SendEvent(evt, AAMP_EVENT_ASYNC_MODE);
+	}
+}
+
+void PrivateInstanceAAMP::SaveAdProgressContext()
+{
+	mPauseResumeAdProgressContext.adId = mAdProgressId;
+	mPauseResumeAdProgressContext.absoluteStartTime = mAdAbsoluteStartTime;
+	mPauseResumeAdProgressContext.duration = mAdDuration;
+	mPauseResumeAdProgressContext.offset = mAdCurOffset;
+	mPauseResumeAdProgressContext.valid =
+		!mAdProgressId.empty() && mAdDuration > 0;
+}
+
+void PrivateInstanceAAMP::RestoreAdProgressContext(int64_t positionMs)
+{
+	const AdProgressContext context = mPauseResumeAdProgressContext;
+	mPauseResumeAdProgressContext.valid = false;
+
+	if (!context.valid || positionMs < 0)
+	{
+		return;
+	}
+
+	const uint64_t position = static_cast<uint64_t>(positionMs);
+	if (position >= context.absoluteStartTime &&
+		position - context.absoluteStartTime < context.duration)
+	{
+		if (mAdProgressId.empty() ||
+			mAdProgressId == context.adId)
+		{
+			mAdProgressId = context.adId;
+			mAdAbsoluteStartTime = context.absoluteStartTime;
+			mAdDuration = context.duration;
+			mAdCurOffset = context.offset;
+			mAdPrevProgressTime = NOW_STEADY_TS_MS;
+			AAMPLOG_INFO("Restored ad progress context for AdId[%s] at position[%" PRIu64 "]",
+				mAdProgressId.c_str(), position);
+		}
+		return;
+	}
+
+	if (mAdProgressId == context.adId)
+	{
+		mAdProgressId.clear();
+		mAdAbsoluteStartTime = 0;
+		mAdDuration = 0;
+		mAdCurOffset = 0;
+		AAMPLOG_INFO("Discarded stale ad progress context for AdId[%s] at position[%" PRIu64 "]",
+			context.adId.c_str(), position);
 	}
 }
 
@@ -6094,17 +6147,20 @@ void PrivateInstanceAAMP::TeardownStream(bool newTune, bool disableDownloads)
 		}
 		streamerIsActive = true;
 	}
-	mAdProgressId = "";
-	std::queue<AAMPEventPtr> emptyEvQ;
+	if (!mPauseResumeSeekInProgress.load())
 	{
-		std::lock_guard<std::mutex> lock(mAdEventQMtx);
-		std::swap( mAdEventsQ, emptyEvQ );
-	}
-	{
-		CDAIObjectMPD *cdaiMpd = dynamic_cast<CDAIObjectMPD *>(mCdaiObject);
-		PrivateCDAIObjectMPD *cdaiPriv = cdaiMpd ? cdaiMpd->GetPrivateCDAIObjectMPD() : nullptr;
-		if (cdaiPriv && cdaiPriv->mVodManifestStitched)
-			cdaiPriv->ResetVodAdEventTracker();
+		mAdProgressId = "";
+		std::queue<AAMPEventPtr> emptyEvQ;
+		{
+			std::lock_guard<std::mutex> lock(mAdEventQMtx);
+			std::swap( mAdEventsQ, emptyEvQ );
+		}
+		{
+			CDAIObjectMPD *cdaiMpd = dynamic_cast<CDAIObjectMPD *>(mCdaiObject);
+			PrivateCDAIObjectMPD *cdaiPriv = cdaiMpd ? cdaiMpd->GetPrivateCDAIObjectMPD() : nullptr;
+			if (cdaiPriv && cdaiPriv->mVodManifestStitched)
+				cdaiPriv->ResetVodAdEventTracker();
+		}
 	}
 	// Injectors of the previous rate have stopped; only fragments injected from now on count for a deferred speed change
 	mDeferredSpeedChange.ClearInjected();
